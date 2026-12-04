@@ -708,10 +708,16 @@ describe("AGENTS_REGISTRY — 0894 documented skills dirs + shared readers", () 
     expect(shared("codex")).toEqual({ project: true, global: true });
   });
 
-  it("grok is registered as Grok CLI with ~/.grok/skills and user-scope shared reads", () => {
+  it("grok is registered as Grok Build CLI with ~/.grok/skills and user-scope shared reads", () => {
     const a = getAgent("grok")!;
     expect(a).toBeDefined();
-    expect(a.displayName).toBe("Grok CLI");
+    expect(a.displayName).toBe("Grok Build CLI");
+    expect(a.parentCompany).toBe("SpaceX");
+    // Cursor became Grok Build: the name changed, the id and folders did not.
+    const cursor = AGENTS_REGISTRY.find((agent) => agent.id === "cursor")!;
+    expect(cursor.displayName).toBe("Grok Build (Cursor)");
+    expect(cursor.parentCompany).toBe("SpaceX");
+    expect(cursor.localSkillsDir).toBe(".cursor/skills");
     expect(a.localSkillsDir).toBe(".grok/skills");
     expect(a.globalSkillsDir).toBe("~/.grok/skills");
     expect(typeof a.detectInstalled).toBe("function");

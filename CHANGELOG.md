@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.21] - 2026-12-04
+
+### Changed
+
+- Name the Cursor and Grok connections Grok Build in the agents registry (#256).
+
 ## [1.2.20] - 2026-11-26
 
 ### Removed

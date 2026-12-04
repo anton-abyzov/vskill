@@ -241,8 +241,10 @@ export const AGENTS_REGISTRY: AgentDefinition[] = [
     installMode: 'filesystem',
   },
   {
+    // Cursor was renamed Grok Build on November 30, 2026 and is owned by SpaceX.
+    // The id, the `cursor` command and the `.cursor` folders did not change.
     id: 'cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build (Cursor)',
     localSkillsDir: '.cursor/skills',
     globalSkillsDir: '~/.cursor/skills',
     // 0894: Cursor reads SKILL.md natively from .cursor/skills, .agents/skills
@@ -252,7 +254,7 @@ export const AGENTS_REGISTRY: AgentDefinition[] = [
     extraGlobalSkillsDirs: ['~/.claude/skills', '~/.codex/skills'],
     isUniversal: true,
     detectInstalled: () => detectBinary('cursor'),
-    parentCompany: 'Anysphere',
+    parentCompany: 'SpaceX',
     featureSupport: { slashCommands: true, hooks: false, mcp: true, customSystemPrompt: true },
     // 0845 T-003: Tier 2 — emits `.cursor/rules/<name>.mdc` via transformer.
     tier: 2,
@@ -862,17 +864,17 @@ export const AGENTS_REGISTRY: AgentDefinition[] = [
     featureSupport: { slashCommands: true, hooks: false, mcp: true, customSystemPrompt: true },
   },
   {
-    // 0894: Grok CLI (xAI). User scope reads `~/.grok/skills` and
+    // 0894: Grok Build CLI, the `grok` command (SpaceX, formerly xAI). User scope reads `~/.grok/skills` and
     // `~/.agents/skills`; project scope documents only `.grok/skills`.
     id: 'grok',
-    displayName: 'Grok CLI',
+    displayName: 'Grok Build CLI',
     localSkillsDir: '.grok/skills',
     globalSkillsDir: '~/.grok/skills',
     readsSharedSkills: { project: false, global: true },
     isUniversal: false,
     detectInstalled: async () =>
       (await detectBinary('grok')) || fsExistsSync(joinPath(osHomedir(), '.grok')),
-    parentCompany: 'xAI',
+    parentCompany: 'SpaceX',
     featureSupport: { slashCommands: true, hooks: false, mcp: true, customSystemPrompt: true },
     tier: 1,
     installMode: 'filesystem',

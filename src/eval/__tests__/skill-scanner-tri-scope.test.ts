@@ -186,7 +186,7 @@ describe("scanSkillsTriScope — global plugin label parity (0802)", () => {
     expect(s?.pluginDisplay).toBe("Claude Code");
   });
 
-  it("Cursor global skills get plugin='.cursor' + pluginDisplay='Cursor'", async () => {
+  it("Cursor global skills get plugin='.cursor' + pluginDisplay='Grok Build (Cursor)'", async () => {
     writeSkill(fakeHome, ".cursor/skills/personal-bar");
 
     const skills = await scanSkillsTriScope(tmpRoot, {
@@ -197,7 +197,7 @@ describe("scanSkillsTriScope — global plugin label parity (0802)", () => {
     const s = skills.find((x) => x.skill === "personal-bar");
     expect(s).toBeDefined();
     expect(s?.plugin).toBe(".cursor");
-    expect(s?.pluginDisplay).toBe("Cursor");
+    expect(s?.pluginDisplay).toBe("Grok Build (Cursor)");
   });
 
   it("agents whose globalSkillsDir is shared (~/.config/agents/skills) fall back to agent.id as plugin label", async () => {

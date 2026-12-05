@@ -14,11 +14,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Platform-specific smoke test for `vskill diff` — validates that the
-  # command runs on Windows PowerShell (AC-US4-05). The JSON smoke uses a
-  # Node stub server so the test is hermetic and does not depend on the
-  # live platform API being deployed.
-  diff-smoke:
+  # Consolidated cross-OS matrix: installs and builds ONCE per OS instead of 4x
+  # (eliminating 9 redundant runner startups including 3x macOS and 3x Windows),
+  # while keeping 100% of diff-smoke, targeted unit tests, keys-store-cli, and
+  # install-smoke across ubuntu-latest, windows-latest, and macos-latest.
+  cross-platform:
+    name: cross-platform (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -50,11 +51,11 @@ jobs:
           grep -- "--json" help.txt
           grep -- "--files" help.txt
 
-      - name: Start compare-endpoint stub server
+      - name: Smoke — vskill diff against compare-endpoint stub
         shell: bash
+        env:
+          VSKILL_API_BASE: http://127.0.0.1:8765
         run: |
-          # Tiny HTTP stub that responds to the compare endpoint.
-          # Written as a single-file Node script; zero native deps.
           cat > stub-server.cjs <<'EOF'
           const http = require("http");
           const server = http.createServer((req, res) => {
@@ -76,47 +77,103 @@ jobs:
           });
           server.listen(8765, "127.0.0.1", () => {
             console.log("stub-server listening on 127.0.0.1:8765");
-            // Write PID to a file so we can kill it later (cross-platform).
-            require("fs").writeFileSync(".stub-server.pid", String(process.pid));
           });
           EOF
           node stub-server.cjs &
-          # Give it a moment to bind.
+          STUB_PID=$!
+          trap 'kill "$STUB_PID" 2>/dev/null || true' EXIT
           node -e "setTimeout(()=>{},400)"
 
-      - name: Smoke — vskill diff <skill> <from> <to> --json (against stub)
-        shell: bash
-        env:
-          VSKILL_API_BASE: http://127.0.0.1:8765
-        run: |
           node dist/bin.js diff anton-abyzov/vskill/scout 1.0.0 1.0.1 --json > out.json
-          # Assert the output is valid JSON and contains the expected keys
           node -e "const d = JSON.parse(require('fs').readFileSync('out.json','utf8')); if (d.source !== 'github') { console.error('bad source:', d.source); process.exit(1); } if (!Array.isArray(d.files) || d.files.length === 0) { console.error('no files'); process.exit(1); } console.log('json smoke ok:', d.files.length, 'file(s)');"
 
-      - name: Smoke — vskill diff --stat (against stub)
-        shell: bash
-        env:
-          VSKILL_API_BASE: http://127.0.0.1:8765
-        run: |
           node dist/bin.js diff anton-abyzov/vskill/scout 1.0.0 1.0.1 --stat
 
-  # Unit tests — Vitest suite across platforms.
-  unit:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "npm"
-      - run: npm ci --ignore-scripts && npm run setup
-      - run: npm run build
-      - run: npx vitest run src/commands/diff.test.ts src/api/client.test.ts
+      - name: Cross-OS unit tests (diff, api client, keys store, onboarding)
+        run: >-
+          npx vitest run
+          src/commands/diff.test.ts
+          src/api/client.test.ts
+          src/eval-server/__tests__/file-backed-store.test.ts
+          src/commands/__tests__/keys.test.ts
+          src/__tests__/first-run-onboarding.test.ts
+
+      - name: Smoke — CLI help surface on all OS (0706 AC-US5-01)
+        shell: bash
+        run: |
+          node dist/bin.js --version
+          node dist/bin.js install --help
+          node dist/bin.js update --help
+          node dist/bin.js studio --help
+
+      - name: Smoke — vskill clone --help (0822 T-015)
+        shell: bash
+        run: |
+          node dist/bin.js clone --help
+          node dist/bin.js clone --help > clone-help.txt
+          grep -- "--target" clone-help.txt
+          grep -- "--path" clone-help.txt
+          grep -- "--plugin" clone-help.txt
+          grep -- "--author" clone-help.txt
+          grep -- "--namespace" clone-help.txt
+          grep -- "--github" clone-help.txt
+          grep -- "--force" clone-help.txt
+          grep -- "--source" clone-help.txt
+          grep -- "--dry-run" clone-help.txt
+
+      - name: Smoke — fixture install runs without crashing (0706 AC-US5-02)
+        shell: bash
+        run: |
+          mkdir -p fixture-skill/.claude-plugin
+          mkdir -p fixture-skill/plugins/smoke-fixture
+          cat > fixture-skill/.claude-plugin/marketplace.json <<'EOF'
+          {
+            "name": "smoke-fixture-marketplace",
+            "owner": { "name": "ci-smoke", "email": "ci@example.com" },
+            "plugins": [
+              {
+                "name": "smoke-fixture",
+                "description": "Test plugin for 0706 windows-compat CI smoke.",
+                "source": "./plugins/smoke-fixture",
+                "version": "0.0.1",
+                "category": "testing"
+              }
+            ]
+          }
+          EOF
+          cat > fixture-skill/plugins/smoke-fixture/SKILL.md <<'EOF'
+          ---
+          name: smoke-fixture
+          description: Test skill for 0706 windows-compat CI smoke.
+          version: 0.0.1
+          ---
+          # Smoke Fixture
+          This file only exists to exercise the install path.
+          EOF
+          mkdir -p throwaway-project
+          cd throwaway-project
+          set +e
+          node ../dist/bin.js install --plugin-dir ../fixture-skill --plugin smoke-fixture -y > install.out 2>&1
+          smoke_exit=$?
+          set -e
+          cat install.out
+          echo "install smoke completed with exit=$smoke_exit"
+          if grep -Eq "No AI agents detected|no agents detected|Installed [A-Za-z0-9_-]+ to|Looking up skill in registry|Skill .* not found in registry|Use owner/repo for GitHub installs" install.out; then
+            output_ok=1
+          else
+            output_ok=0
+          fi
+          if [ "$smoke_exit" -eq 0 ] || [ "$smoke_exit" -eq 2 ]; then
+            if [ "$output_ok" -ne 1 ]; then
+              echo "::error::install smoke exited cleanly but output matches no known branch — likely silent failure (AC-US5-02)"
+              exit 1
+            fi
+          elif [ "$smoke_exit" -eq 1 ] && [ "$output_ok" -eq 1 ]; then
+            echo "install smoke: graceful exit=1 with known-graceful output (AC-US5-02 pass)"
+          else
+            echo "::error::install smoke crashed (exit=$smoke_exit, output_ok=$output_ok) — AC-US5-02 failure"
+            exit 1
+          fi
 
   # Full Vitest suite. The named-file jobs above exist for cross-OS coverage;
   # this one exists so nothing can rot unnoticed. Three publish-route tests sat
@@ -216,155 +273,3 @@ jobs:
 
       - name: Publish-path wiring guard
         run: npx vitest run scripts/__tests__/publish-path-guard.test.ts
-
-  # 0702 T-032 — Cross-platform credential store + `vskill keys` CLI + first-run
-  # onboarding tests. Runs on all three OS so we catch Windows-specific path
-  # handling, chmod-skip, and TTY detection regressions before merge.
-  keys-store-cli:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "npm"
-      - run: npm ci --ignore-scripts && npm run setup
-      - run: npm run build
-      - name: FileBackedStore + keys CLI + onboarding tests
-        run: npx vitest run src/eval-server/__tests__/file-backed-store.test.ts src/commands/__tests__/keys.test.ts src/__tests__/first-run-onboarding.test.ts
-
-  # 0706 T-008 — Windows compatibility smoke tests for install/update/studio.
-  # Verifies the five bug fixes in increment 0706 haven't regressed on
-  # Windows (where the original code shelled out to `which`/`lsof`/`ps`).
-  # Uses `shell: bash` so Git Bash (pre-installed on windows-latest) runs
-  # the same smoke script across all three OSes.
-  install-smoke:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "npm"
-      - run: npm ci --ignore-scripts && npm run setup
-      - run: npm run build
-
-      - name: Smoke — CLI help surface on all OS (0706 AC-US5-01)
-        shell: bash
-        run: |
-          node dist/bin.js --version
-          node dist/bin.js install --help
-          node dist/bin.js update --help
-          node dist/bin.js studio --help
-
-      - name: Smoke — vskill clone --help (0822 T-015)
-        shell: bash
-        run: |
-          # The 'clone' command must register on the bin and surface every
-          # documented flag. This smoke catches Commander-wiring regressions
-          # in src/index.ts before they reach users.
-          node dist/bin.js clone --help
-          node dist/bin.js clone --help > clone-help.txt
-          grep -- "--target" clone-help.txt
-          grep -- "--path" clone-help.txt
-          grep -- "--plugin" clone-help.txt
-          grep -- "--author" clone-help.txt
-          grep -- "--namespace" clone-help.txt
-          grep -- "--github" clone-help.txt
-          grep -- "--force" clone-help.txt
-          grep -- "--source" clone-help.txt
-          grep -- "--dry-run" clone-help.txt
-
-      - name: Smoke — fixture install runs without crashing (0706 AC-US5-02)
-        shell: bash
-        run: |
-          # Build a minimal LOCAL marketplace fixture so `install --plugin-dir`
-          # exercises the canonical installer path (`installPluginDir` in
-          # src/commands/add.ts — where the path-traversal guard, EPERM
-          # fallback, and `detectInstalledAgents()` live). We use the
-          # `--plugin-dir`/`--plugin` flags instead of passing a bare
-          # `SKILL.md` path because the CLI's positional `source` argument
-          # is parsed as `owner/repo[/skill]`, not as a filesystem path —
-          # `../fixture-skill/SKILL.md` would be misread as a GitHub repo
-          # reference and never reach the cross-platform code this test
-          # is meant to guard.
-          mkdir -p fixture-skill/.claude-plugin
-          mkdir -p fixture-skill/plugins/smoke-fixture
-          cat > fixture-skill/.claude-plugin/marketplace.json <<'EOF'
-          {
-            "name": "smoke-fixture-marketplace",
-            "owner": { "name": "ci-smoke", "email": "ci@example.com" },
-            "plugins": [
-              {
-                "name": "smoke-fixture",
-                "description": "Test plugin for 0706 windows-compat CI smoke.",
-                "source": "./plugins/smoke-fixture",
-                "version": "0.0.1",
-                "category": "testing"
-              }
-            ]
-          }
-          EOF
-          cat > fixture-skill/plugins/smoke-fixture/SKILL.md <<'EOF'
-          ---
-          name: smoke-fixture
-          description: Test skill for 0706 windows-compat CI smoke.
-          version: 0.0.1
-          ---
-          # Smoke Fixture
-          This file only exists to exercise the install path.
-          EOF
-          # Run from a throwaway project root so we never mutate real agents.
-          mkdir -p throwaway-project
-          cd throwaway-project
-          # Use -y (documented flag) to skip prompts. Capture exit code so we
-          # can accept any of the three known-graceful outcomes:
-          #   - exit 0: install succeeded (some agent was detected on the
-          #     runner; the cross-platform install code ran end-to-end).
-          #   - exit 2: reserved for future "no agents detected" handling.
-          #   - exit 1 WITH a known-graceful output marker: the CLI ran the
-          #     cross-platform agent-detection probes (`detectBinary`/
-          #     `which`/`lsof`/`ps`) without crashing and exited gracefully
-          #     when no agents were found — exactly what the original
-          #     0706 T-002/T-003 hardening guards against on Windows.
-          # A genuine cross-platform crash (the regression this test exists
-          # to catch) produces an unhandled rejection / stack trace, which
-          # matches none of the graceful markers and therefore still fails.
-          set +e
-          node ../dist/bin.js install --plugin-dir ../fixture-skill --plugin smoke-fixture -y > install.out 2>&1
-          smoke_exit=$?
-          set -e
-          cat install.out
-          echo "install smoke completed with exit=$smoke_exit"
-          # 0706 F-01 hardening: output-shape check. The CLI must produce one
-          # of these markers for any graceful outcome. A silent failure
-          # (exit 0 with empty output, or a stack trace) matches none and
-          # fails the gate.
-          if grep -Eq "No AI agents detected|no agents detected|Installed [A-Za-z0-9_-]+ to|Looking up skill in registry|Skill .* not found in registry|Use owner/repo for GitHub installs" install.out; then
-            output_ok=1
-          else
-            output_ok=0
-          fi
-          if [ "$smoke_exit" -eq 0 ] || [ "$smoke_exit" -eq 2 ]; then
-            if [ "$output_ok" -ne 1 ]; then
-              echo "::error::install smoke exited cleanly but output matches no known branch — likely silent failure (AC-US5-02)"
-              exit 1
-            fi
-          elif [ "$smoke_exit" -eq 1 ] && [ "$output_ok" -eq 1 ]; then
-            # Graceful "no agents detected" on a clean CI runner — the
-            # cross-platform detection code ran without crashing.
-            echo "install smoke: graceful exit=1 with known-graceful output (AC-US5-02 pass)"
-          else
-            echo "::error::install smoke crashed (exit=$smoke_exit, output_ok=$output_ok) — AC-US5-02 failure"
-            exit 1
-          fi

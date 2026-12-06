@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.22] - 2026-12-05
+
+### Changed
+
+- npm releases publish through npm trusted publishing (OIDC) instead of the `NPM_TOKEN` secret, and now carry provenance (#259).
+
 ## [1.2.21] - 2026-12-04
 
 ### Changed

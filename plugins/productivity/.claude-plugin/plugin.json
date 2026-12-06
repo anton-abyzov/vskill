@@ -1,6 +1,6 @@
 {
   "name": "productivity",
-  "description": "Personal productivity automation skills — expert network survey completion, and project-wake for resuming SpecWithCode project threads after an update or restart",
+  "description": "Personal productivity automation skills — expert network survey completion, project-wake for resuming SpecWithCode project threads after an update or restart, and sw-mod-author for writing SpecWithCode Mods from chat",
   "version": "1.0.0",
   "author": {
     "name": "Anton Abyzov",
@@ -22,6 +22,8 @@
     "specwithcode",
     "project-wake",
     "resume",
-    "restart"
+    "restart",
+    "mods",
+    "sw-mod-author"
   ]
 }

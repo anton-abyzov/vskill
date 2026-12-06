@@ -5,10 +5,17 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 # contents: write for `gh release create`; actions: read to find and watch the
-# CI run on the tagged commit.
+# CI run on the tagged commit; id-token: write for npm trusted publishing.
+#
+# Publishing uses npm Trusted Publishing (OIDC): no NPM_TOKEN, no OTP.
+# Configured at npmjs.com/package/vskill/access -> Trusted Publisher:
+#   GitHub Actions, anton-abyzov / vskill, workflow npm-release.yml.
+# NODE_AUTH_TOKEN is never set: with a token in the env npm stops using OIDC.
+# --provenance is not passed: trusted publishing attaches provenance itself.
 permissions:
   contents: write
   actions: read
+  id-token: write
 
 concurrency:
   group: npm-release-${{ github.ref }}
@@ -32,30 +39,10 @@ jobs:
           package-manager-cache: false
       - name: Match the package to the release tag
         run: node -e 'const p=require("./package.json");if(process.env.GITHUB_REF_NAME!==`v${p.version}`)throw new Error("Tag and package version differ")'
-      # Fail in seconds, not after the CI wait and the build, when the token is
-      # dead or belongs to an account that does not own the package. When
-      # publishing moves to an npm Trusted Publisher (no NODE_AUTH_TOKEN), this
-      # probe has to go with the token.
-      - name: Check npm credentials
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if ! user=$(npm whoami --registry https://registry.npmjs.org); then
-            echo "::error::npm whoami failed: NPM_TOKEN is missing, expired or revoked"
-            exit 1
-          fi
-          echo "npm user: $user"
-          # Owner lines are "<user> <email>"; only the user name is compared
-          # and nothing from this list is printed.
-          if ! owners=$(npm owner ls vskill --registry https://registry.npmjs.org); then
-            echo "::error::npm owner ls vskill failed"
-            exit 1
-          fi
-          if ! printf '%s\n' "$owners" | awk '{print $1}' | grep -qxF "$user"; then
-            echo "::error::npm user '$user' is not an owner of vskill"
-            exit 1
-          fi
+      # Trusted publishing needs npm 11.5.1 or newer; Node 22 bundles npm 10.
+      # Same pin as specweave's release.yml.
+      - name: Install an npm that supports trusted publishing
+        run: npm i -g npm@12.0.2 && npm --version
       - name: Locate the npm cache
         id: npm-cache
         run: |
@@ -107,8 +94,6 @@ jobs:
       # badges and runs release:preflight before anything is uploaded.
       - name: Publish the validated package
         run: npm run release -- --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Create release notes
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
         env:

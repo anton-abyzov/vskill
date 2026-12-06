@@ -46,7 +46,11 @@ try {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, npm_config_ignore_scripts: "true" }, // no nested hooks
   });
-  entries = new Set(JSON.parse(raw)[0].files.map((f) => f.path));
+  // npm 10 and 11 print an array of packs; npm 12 prints an object keyed by
+  // package name. Accept both.
+  const parsed = JSON.parse(raw);
+  const pack = Array.isArray(parsed) ? parsed[0] : parsed[pkg.name] ?? Object.values(parsed)[0];
+  entries = new Set(pack.files.map((f) => f.path));
 } catch (err) {
   console.error("[preflight] `npm pack --dry-run --json` failed:");
   console.error(err.stderr?.toString() ?? err.message);

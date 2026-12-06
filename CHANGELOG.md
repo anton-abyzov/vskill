@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.23] - 2026-12-05
+
+### Fixed
+
+- The publish preflight reads `npm pack --json` from npm 12, which prints an object keyed by package name instead of an array. 1.2.22 was tagged but never reached npm because of this.
+
 ## [1.2.22] - 2026-12-05
 
 ### Changed

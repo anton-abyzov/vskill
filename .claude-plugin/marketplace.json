@@ -45,7 +45,7 @@
       "name": "frontend",
       "description": "Frontend development — visual design with browser verification, Figma-to-code workflows, Code Connect publishing, design tokens, design system integration across React, Vue, SwiftUI, and Compose, and scroll-driven layered layouts (ScrollCraft)",
       "source": "./plugins/frontend",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "category": "development"
     },
     {

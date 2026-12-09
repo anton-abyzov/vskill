@@ -1,7 +1,7 @@
 ---
 name: html-report
-description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, SpecWithCode, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons or test matrices (SpecWithCode html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a short result, especially under a concise response style, stays a plain 1-3 line message. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
-version: 1.1.3
+description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, SpecWithCode, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons, test matrices or an animated diagram (SpecWithCode html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a one-line result stays plain; anything longer leads with a diagram or short-cell table, then a few sentences. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
+version: 1.2.0
 license: MIT
 repository: anton-abyzov/vskill
 metadata:
@@ -10,7 +10,9 @@ metadata:
 
 # html-report: reports that read as documents
 
-A report is read, not parsed. A wall of prose with inline code chips is hard to scan; the same facts as a document (properties first, a title, one lead paragraph, short sections) read in seconds. This skill makes that the default for every model and host.
+A report is read, not parsed. A wall of prose with inline code chips is hard to scan; the same facts as a document (properties first, a title, one lead paragraph, a visual, short sections) read in seconds. This skill makes that the default for every model and host.
+
+**Visual first.** After the lead, show the result before you explain it: a diagram reads faster than a paragraph (Andrej Karpathy's ladder for understanding model output: plain short sentences, then a diagram, then an HTML page, then an explainer video). A one-line result stays one plain line; anything with more than one part gets a visual.
 
 ## How the good-looking hosts do it
 
@@ -18,8 +20,8 @@ Claude desktop's polished document look is not an HTML artifact. It is a **markd
 
 So the optimal path is:
 
-1. **Default: structured markdown.** Cheap, works in every model, every host renders it well, and it degrades to clean text anywhere else.
-2. **Visual evidence: a self-contained HTML page** built from `template.html`, only when screenshots, a comparison, a results matrix or a chart say more than prose.
+1. **Default: structured markdown with a diagram.** Cheap, works in every model, every host renders it well (Mermaid fences render in SpecWithCode, GitHub and Obsidian), and it degrades to clean text anywhere else.
+2. **Visual evidence: a self-contained HTML page** built from `template.html` when screenshots, a comparison, a results matrix, a chart or an animated diagram of how something works say more than a Markdown diagram.
 
 ## 1. Structured markdown (default)
 
@@ -37,6 +39,11 @@ tags: [web, sidebar, models]
 
 Thread rows now show the harness first, then the model: "Claude Code · Opus 5.5", "Copilot · Claude Opus 5.5". Before, native threads showed just "Claude".
 
+```mermaid
+flowchart LR
+  A["Before: Claude"] --> B["After: Claude Code · Opus 5.5"]
+```
+
 ## Evidence
 
 - Commit `d7c074f0b` on `feat/thread-harness-label`, not pushed.
@@ -52,9 +59,13 @@ Rules (these match what document viewers accept):
 
 - Frontmatter is **flat**: `key: value` lines, and lists as `[a, b]` or `- a` lines. No nesting, no `|`/`>` block text, no duplicate keys; any of those makes viewers drop the whole table.
 - Keys are lowercase words (`review_cycle` shows as "Review cycle"). Put short facts here: status, branch, version, test totals, blockers, owners, dates. Lists become chips, so use them for tags, people, files.
-- One `# H1`, then **one lead paragraph** of one to three sentences: the outcome. Then `##` sections with bullets, one fact per bullet.
+- One `# H1`, then **one lead paragraph** of one to three sentences: the outcome. Then **the visual**: a Mermaid diagram for a flow, a plan, a state change or a before/after; a table of short cells for findings, status or a comparison. Then `##` sections with bullets, one fact per bullet.
+- Pick the diagram that fits: `flowchart` for flows and before/after, `sequenceDiagram` for who calls whom, `stateDiagram-v2` for states, `gantt` for a plan. Keep it to about 10 nodes with short labels.
+- In SpecWithCode, `show_visual` draws a diagram inline and `whiteboard_write` saves an editable Excalidraw board; link the board in the report.
+- Check every arrow, number and label in a visual against its source. A polished diagram can still be wrong.
+- Write short sentences, one idea each, in common words and the active voice.
 - Use `> [!NOTE]`, `> [!WARNING]` or `> [!CAUTION]` callouts for the one thing the reader must not miss.
-- Tables only for real comparisons; numeric columns right-align on their own.
+- Tables of short cells; put a long explanation under the table, not in a cell. Numeric columns right-align on their own.
 - No raw HTML in markdown; viewers strip it.
 - Call the desktop app SpecWithCode on first mention and "the app" after that, never "Studio" or "SpecWeave Studio". Branch, repo, path and tool names stay literal (`feat/studio-plan-progress`, `studio_thread_list`).
 
@@ -104,6 +115,7 @@ When a host has no way to show a page, still write the file and give its path; n
 ## Before you send
 
 - The first two lines answer "what happened". A reader who stops there knows the result.
+- A report with more than one part shows a diagram or table right after the lead, and its labels match the evidence.
 - Every claim of success has its evidence: a commit, a path, a command and its result.
 - Failures, failing tests and security warnings are quoted exactly, never softened.
 - Nothing invented to fill the template: drop a property or section you have no fact for.

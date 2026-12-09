@@ -26,19 +26,17 @@ const viewports = flag("viewports", "1440x900,390x844").split(",").map((v) => v.
 const settle = Number(flag("settle", "250"));
 const wantFps = !argv.includes("--no-fps");
 
-async function loadPlaywright() {
-  const tried = [], fromCwd = createRequire(path.join(process.cwd(), "package.json"));
-  const candidates = [];
-  if (process.env.PLAYWRIGHT_MODULE) candidates.push(pathToFileURL(path.resolve(process.env.PLAYWRIGHT_MODULE)).href);
-  for (const name of ["playwright", "playwright-core"]) {
-    try { candidates.push(pathToFileURL(fromCwd.resolve(name)).href); } catch (e) { tried.push(`${name} from ${process.cwd()}: ${e.code || e.message}`); }
-    candidates.push(name);
+function loadPlaywright() {
+  // Plain require lookups: the project's node_modules first, then next to this script.
+  const tried = [], fromCwd = createRequire(path.join(process.cwd(), "package.json")), fromHere = createRequire(import.meta.url);
+  const attempts = [];
+  if (process.env.PLAYWRIGHT_MODULE) attempts.push([fromHere, path.resolve(process.env.PLAYWRIGHT_MODULE)]);
+  for (const name of ["playwright", "playwright-core"]) attempts.push([fromCwd, name], [fromHere, name]);
+  for (const [load, name] of attempts) {
+    try { const m = load(name); const c = m.chromium || (m.default && m.default.chromium); if (c) return c; }
+    catch (e) { tried.push(`${name}: ${e.code || e.message}`); }
   }
-  for (const spec of candidates) {
-    try { const m = await import(spec); const c = m.chromium || (m.default && m.default.chromium); if (c) return c; }
-    catch (e) { tried.push(`${spec}: ${e.code || e.message}`); }
-  }
-  console.error("Playwright not found. Run from the project root after `npm i -D playwright-core`, or set PLAYWRIGHT_MODULE.\n" + tried.join("\n"));
+  console.error("Playwright not found. Run from the project root after `npm i -D playwright-core`, or set PLAYWRIGHT_MODULE.\n" + [...new Set(tried)].join("\n"));
   process.exit(2);
 }
 
@@ -62,9 +60,23 @@ const frameTimes = (page, ms, scroll) => page.evaluate(([ms, scroll]) => new Pro
   requestAnimationFrame(step);
 }), [ms, scroll]);
 
+// Text nodes a visitor can see at the current scroll position: [index, length] pairs. A node counts when no
+// ancestor is at opacity 0, visibility hidden or display none. Called at every stop, because CSS reveals
+// (animation-timeline: view()) and content-visibility: auto only show text once it is near the viewport.
+const visibleTextNodes = (page) => page.evaluate(() => {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), seen = []; let node, i = -1;
+  while ((node = walker.nextNode())) {
+    const el = node.parentElement, len = node.nodeValue.replace(/\s+/g, " ").trim().length;
+    if (!len || !el || el.closest("script,style,noscript,template")) continue;
+    i++;
+    if (el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : el.getClientRects().length > 0) seen.push([i, len]);
+  }
+  return seen;
+});
+
 const fpsStat = (d) => { const sum = d.reduce((a, c) => a + c, 0); return { fps: +(1000 * d.length / sum).toFixed(1), longest: +Math.max(...d).toFixed(1), over100ms: d.filter((x) => x > 100).length, frames: d.length }; };
 
-const chromium = await loadPlaywright();
+const chromium = loadPlaywright();
 fs.mkdirSync(outDir, { recursive: true });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
 const report = { url, date: new Date().toISOString(), runs: [], failures: [], warnings: [] };
@@ -87,26 +99,18 @@ for (const [w, h] of viewports) {
     const info = await page.evaluate(() => ({
       total: document.documentElement.scrollHeight, viewport: innerHeight, h1: document.querySelectorAll("h1").length,
       text: document.body.innerText.replace(/\s+/g, " ").trim().length,
-      visibleText: (() => { // characters a visitor can see somewhere on the page: not opacity 0, not visibility hidden
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n = 0, node;
-        while ((node = walker.nextNode())) {
-          const el = node.parentElement, len = node.nodeValue.replace(/\s+/g, " ").trim().length;
-          if (!len || !el || el.closest("script,style,noscript,template")) continue;
-          if (el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : el.getClientRects().length > 0) n += len;
-        }
-        return n;
-      })(),
       gsap: !!window.gsap, triggers: window.ScrollTrigger ? window.ScrollTrigger.getAll().length : 0,
       imagesWithoutSize: [...document.images].filter((i) => !i.getAttribute("width") || !i.getAttribute("height")).length,
       brokenImages: [...document.images].filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.currentSrc.slice(0, 120)),
     }));
-    const max = Math.max(0, info.total - info.viewport), rows = []; let previous = null;
+    const max = Math.max(0, info.total - info.viewport), rows = [], shown = new Map(); let previous = null;
     for (const stop of stops) {
       const y = Math.round(max * stop / 100);
       await scrollNow(page, y); await page.waitForTimeout(settle); await scrollNow(page, y);
       const file = `stop-${id}-${String(stop).padStart(3, "0")}.png`;
       const shot = await page.screenshot({ path: path.join(outDir, file) });
       const hash = crypto.createHash("sha1").update(shot).digest("hex");
+      for (const [index, len] of await visibleTextNodes(page)) shown.set(index, len);
       const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
       rows.push({ stop, y, file, sidewaysScroll: m.sw > m.cw, sameAsPrevious: hash === previous });
       if (m.sw > m.cw) fail(id, `sideways scroll at ${stop}% (${m.sw} > ${m.cw})`);
@@ -127,8 +131,9 @@ for (const [w, h] of viewports) {
     if (info.brokenImages.length) fail(id, `broken image: ${info.brokenImages[0]}`);
     if (info.imagesWithoutSize) warn(id, `${info.imagesWithoutSize} image(s) without width and height`);
     if (info.h1 !== 1) fail(id, `${info.h1} h1 elements`);
+    info.visibleText = [...shown.values()].reduce((a, c) => a + c, 0);   // visible at one stop or more
     if (mode === "motion") motionText = info.text;
-    else if (motionText && info.visibleText < motionText * 0.9) fail(id, `text is missing or hidden: ${info.visibleText} visible characters against ${motionText} in the page with motion`);
+    else if (motionText && info.visibleText < motionText * 0.9) fail(id, `text is missing or never shown: ${info.visibleText} characters visible at some stop, against ${motionText} in the page with motion`);
     if (mode !== "motion" && info.triggers) fail(id, `${info.triggers} ScrollTrigger(s) are active`);
     report.runs.push({ id, width: w, height: h, mode, info, stops: rows, fps, errors, failedRequests: failed });
     console.log(`${id}: ${info.total}px, ${info.triggers} trigger(s), ${errors.length} error(s)` + (fps ? `, ${fps.scroll.fps} fps scrolling` : ""));

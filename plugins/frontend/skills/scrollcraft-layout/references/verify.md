@@ -20,7 +20,7 @@ For each viewport it loads the page three times: with motion, with `prefers-redu
 | Sideways scroll at any stop (`scrollWidth > clientWidth`) | fail |
 | Dead stop: with motion, a stop identical to the one before it | fail |
 | Not exactly one `h1` | fail |
-| Reduced-motion or no-JS render shows under 90% of the page's text (text at `opacity: 0` or `visibility: hidden` counts as missing) | fail |
+| Reduced-motion or no-JS render shows under 90% of the page's text. Text counts as shown when it is visible at one stop or more; text that stays at `opacity: 0`, `visibility: hidden` or `display: none` at every stop is missing | fail |
 | A ScrollTrigger is active under reduced motion | fail |
 | Under 30 fps while scrolling, or a frame over 100 ms | fail |
 | 30 to 50 fps while scrolling | warning |
@@ -28,7 +28,7 @@ For each viewport it loads the page three times: with motion, with `prefers-redu
 
 Exit code 0 is a pass, 1 a failed check, 2 a setup problem.
 
-Limits of the script: a dead stop is found by comparing two screenshots byte for byte, so a `<video>`, a canvas or a script-driven loop that changes between stops hides it. Text hidden by `clip-path`, a transform off screen or a covering plane is not detected. Both are what reading the screenshots is for.
+Limits of the script: a dead stop is found by comparing two screenshots byte for byte, so a `<video>`, a canvas or a script-driven loop that changes between stops hides it. Text hidden by `clip-path`, a transform off screen or a covering plane is not detected, and neither is text in a section that falls between two stops and reveals only while in view (add stops for a long page). Both are what reading the screenshots is for.
 
 ## 2. Read the screenshots
 

@@ -11,7 +11,7 @@ node scripts/scroll-check.mjs ./index.html ./qa --viewports 1440x900,390x844,820
 
 Run it from the project root, with the path to the script inside this skill's folder. It needs Playwright in the project (`npm i -D playwright-core`, plus a Chromium from `npx playwright install chromium`) and looks it up in the working directory first. `PLAYWRIGHT_MODULE` points at an entry file installed elsewhere, `CHROME_PATH` at a specific browser build. Other flags: `--no-fps`, `--settle <ms>`.
 
-For each viewport it loads the page three times: with motion, with `prefers-reduced-motion: reduce`, and with JavaScript off. At every stop it scrolls, completes ScrollTrigger's scrub smoothing, holds CSS and Web Animations at their first frame so the image does not depend on timing, and saves `stop-<width>-<mode>-<percent>.png`. `report.json` holds every number.
+For each viewport it loads the page three times: with motion, with `prefers-reduced-motion: reduce`, and with JavaScript off. At every stop it scrolls, completes ScrollTrigger's scrub smoothing, holds endlessly looping CSS and Web Animations at their first frame so the image does not depend on timing (one-shot animations and transitions run normally, and the loops run again for the frame rate measurement), and saves `stop-<width>-<mode>-<percent>.png`. `report.json` holds every number.
 
 | Check | Result |
 |---|---|
@@ -20,10 +20,11 @@ For each viewport it loads the page three times: with motion, with `prefers-redu
 | Sideways scroll at any stop (`scrollWidth > clientWidth`) | fail |
 | Dead stop: with motion, a stop identical to the one before it | fail |
 | Not exactly one `h1` | fail |
-| Reduced-motion or no-JS render shows under 90% of the page's text. Text counts as shown when it is visible at one stop or more; text that stays at `opacity: 0`, `visibility: hidden` or `display: none` at every stop is missing | fail |
+| Reduced-motion or no-JS render shows under 90% of the page's text. The baseline is the most text the motion or reduced-motion render has (a `<noscript>` notice adds to the no-JS render and is not owed elsewhere). Text counts as shown when it is visible at one stop or more; text that stays at `opacity: 0`, `visibility: hidden` or `display: none` at every stop is missing | fail |
 | A ScrollTrigger is active under reduced motion | fail |
 | Under 30 fps while scrolling, or a frame over 100 ms | fail |
 | 30 to 50 fps while scrolling | warning |
+| The motion render shows under 90% of the page's text across all stops (a beat between two stops, or a missing tween) | warning |
 | An image without `width` and `height` | warning |
 
 Exit code 0 is a pass, 1 a failed check, 2 a setup problem.

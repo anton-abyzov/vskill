@@ -2,7 +2,7 @@
 name: scrollcraft-layout
 description: Build or rework a landing page as a layered, scroll-driven story - one pinned stage where image planes move at different depths, the headline passes between them and every scroll gesture changes something. Covers the interview, the scroll story, splitting or generating scene layers with Nano Banana 3 through the higgsfield CLI, GSAP ScrollTrigger pinning, performance budgets, reduced-motion, no-JS and mobile fallbacks, and headless verification. Use when asked for a layered or multi-layer layout, layers when you scroll, interactive scrolling, parallax or depth on scroll, a pinned scroll sequence, scroll animations, a gorgeous, premium or "not AI slop" landing page, the ScrollCraft approach, or layers made with Nano Banana. Not for app UI, dashboards or docs pages. Pairs with frontend-design for type and colour.
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   author: Anton Abyzov
   tags: scroll, gsap, scrolltrigger, landing-page, parallax, layers, nano-banana, higgsfield, web-design
 ---
@@ -72,7 +72,7 @@ Read [references/build.md](references/build.md) for the markup, the pinning rule
 - **The CSS resting state is the finished page.** With no JavaScript, reduced motion or a failed script, every word and image is visible and in order. Motion starts only after a script confirms the library loaded and the visitor allows motion.
 - **One timeline, one ScrollTrigger per pinned stage**, scrubbed. One scroll value drives every plane.
 - **Animate `transform` and `opacity` only.**
-- **Edge planes do not travel.** The plate and anything touching the viewport edge stay fixed to the stage and are oversized, so a cut edge never enters the frame.
+- **No cut edge may enter the frame.** The plate stays fixed to the stage. A plane that touches a viewport edge and travels gets bleed past that edge, at least as long as its travel.
 - **GSAP and ScrollTrigger are vendored** into the site (or inlined for a single-file delivery), same version, licence header kept. No CDN at runtime.
 - **Budgets are measured, not assumed**: see the table in `build.md`. If the JavaScript budget is exceeded, follow its decision list and report the number; never raise a budget silently.
 - **Mobile is its own composition**, not the desktop one shrunk: fewer planes, shorter pin, no sideways scroll, nothing that needs hover.
@@ -104,7 +104,7 @@ From our own run:
 
 - GSAP core plus ScrollTrigger is about 115 KB raw (46 KB gzip) before any page code. A 90 KB raw budget cannot hold them. Decide the route before building.
 - Detail under 1 px does not exist. A rim or bevel on a 46 px glyph disappeared; the object had to grow to 13% of its layer. Check the smallest rendered size at 390 wide.
-- A layer scaled above 1 under `will-change: transform` goes soft. Lay it out at its largest size and scale down.
+- Text, SVG and other DOM content inside a layer that has `will-change: transform` goes soft when the layer is scaled above 1. Lay that layer out at its largest size and scale down, or drop `will-change`. A bitmap plane only needs enough pixels.
 - "Transparent" requests can come back without alpha, and soft light never cuts out cleanly. Check the file, do not trust the prompt.
 - Separately generated planes do not line up by themselves. Measure positions from the files.
 - An 8k PNG is 50 to 60 MB. Never commit sources; the delivered plane was 13 to 182 KB.

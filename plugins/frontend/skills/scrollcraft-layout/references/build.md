@@ -15,16 +15,26 @@ Use CSS when it can carry the story. Take GSAP when beats must be sequenced on o
 <section class="stage" data-stage="hero">
   <div class="stage__pin">
     <img class="plane" data-plane="00-plate"   src="art/00-plate.webp"   width="2400" height="1350" alt="" fetchpriority="high">
-    <img class="plane" data-plane="20-ridge"   src="art/20-ridge.webp"   width="2400" height="1350" alt="">
+    <img class="plane plane--travel" data-plane="20-ridge"   src="art/20-ridge.webp"   width="2400" height="1540" alt="">
     <h1  class="plane plane--text" data-plane="30-text">The headline</h1>
-    <img class="plane" data-plane="40-subject" src="art/40-subject.webp" width="1600" height="2000" alt="What the subject is">
+    <img class="plane plane--travel" data-plane="40-subject" src="art/40-subject.webp" width="2400" height="1540" alt="What the subject is">
     <img class="plane" data-plane="50-fg"      src="art/50-fg.webp"      width="2400" height="1350" alt="">
     <ol class="beats"> <li>Beat one copy</li> <li>Beat two copy</li> </ol>
   </div>
 </section>
 ```
 
-- DOM order is depth order. No `z-index` arithmetic.
+```css
+.stage__pin { position: relative; height: 100svh; overflow: clip; }
+.plane { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: bottom; margin: 0; }
+.plane--travel { height: calc(100% + 14vh); }   /* bleed below the stage: more than the plane's travel */
+.plane--text { inset: auto 0 45% 0; height: auto; text-align: center; }
+.beats { position: absolute; left: 5%; bottom: 8%; max-width: 30ch; margin: 0; padding: 0; list-style: none; }
+```
+
+Put `plane--travel` on every image plane that touches the bottom edge and moves up (`20-ridge` and `40-subject` here), and export those files with the extra height.
+
+- DOM order is depth order. No `z-index` arithmetic. The beats come last, so they sit above every plane.
 - Decorative planes have `alt=""`. The subject has real alt text. One `h1` on the page.
 - **The CSS without any script is the finished page.** In the resting state the stage is one viewport tall, the planes are stacked as in the master, and the beats are an ordinary readable list below or beside the art. Nothing starts at `opacity: 0` in CSS.
 - The script adds a class to the root only after it has checked two things: the library is there, and the visitor allows motion. Every "start hidden" style is written under that class.
@@ -52,7 +62,7 @@ Looping CSS animations (a pulse, a glint) follow the same gate: they run under `
 2. **Pin length follows the beats**: 80 to 120 vh of scroll per beat. Compute it from the viewport in a function and set `invalidateOnRefresh: true`, so a resize recalculates it.
 3. **Scrub with a little smoothing**: `scrub: 0.6` to `1.2`. `scrub: true` feels mechanical; above 1.5 the page feels late.
 4. **Pin the inner wrapper, not the section**, and leave `pinSpacing` on, so the document keeps its height and anchors, focus order and the scrollbar stay honest.
-5. **Edge planes do not travel.** The plate, and any plane that touches a viewport edge, is fixed to the stage and oversized by its scale plus a margin (for scale 1.03, make it at least 106% wide and centre it). Only inner planes translate.
+5. **No cut edge may enter the frame.** The plate does not translate; it may scale up from 1, which never uncovers an edge. A plane that touches a viewport edge and travels needs bleed past that edge at least as long as its travel (a ridge that rises 6 vh needs more than 6 vh of image below the stage). A plane that scales down, or a foreground plane, is fixed to the edge it touches or oversized by the same reasoning. Check the last stop: a strip of the plane behind showing at an edge is this bug.
 6. **Text is its own plane** between two image planes. It moves by transform; it is never split into letters that a screen reader would read one by one unless the whole word is also in an `aria-label`.
 7. **The first frame equals the resting state.** Use `tl.to()` from the CSS layout or `tl.fromTo()` with the CSS values as the from. A jump when the script takes over is a bug.
 8. **A readout helps**: a small step counter or clock driven by the same progress tells the visitor their scroll is the control.
@@ -137,5 +147,5 @@ Design it as a second composition:
 - No sideways scroll: nothing wider than the viewport outside an `overflow: clip` wrapper. The check fails the page on it.
 - Nothing needs hover. Pointer-following effects are added only under `@media (hover: hover) and (pointer: fine)`.
 - Minimum sizes: body text 16 px, tap targets 44 px, and any detail that carries meaning at least 2 px after scaling. Look at the smallest size the timeline ever gives an object.
-- Layers that scale: lay out at the largest size and animate down toward 1, because a promoted layer scaled above 1 is drawn from its smaller bitmap and goes soft.
+- Layers that scale: a bitmap plane may scale up when its file has twice the pixels of its largest shown size. Text, SVG and other DOM content inside a layer with `will-change: transform` is drawn once at its laid-out size and goes soft above scale 1, so lay such a layer out at its largest size and animate down toward 1, or leave `will-change` off it.
 - `will-change: transform` on the moving planes only, and only while the stage is near the viewport.

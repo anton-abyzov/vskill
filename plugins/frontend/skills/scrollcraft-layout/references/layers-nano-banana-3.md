@@ -22,7 +22,7 @@ higgsfield generate cost nano_banana_3 --resolution 4k --background transparent 
 higgsfield account status                  # balance before and after a batch
 ```
 
-Keep `art/jobs.log` next to the sources, one line per job: time, layer name, model, resolution, estimate, job id, and what `file` says about the result. Log the credit number only, not the account line. A wrapper that does it:
+Keep `art/jobs.log` next to the sources, one line per job: time, layer name, model, estimate, job id, and what `file` says about the result (its pixel size shows the resolution). Log the credit number only, not the account line. A wrapper that does it:
 
 ```bash
 #!/bin/bash
@@ -31,10 +31,12 @@ name=$1; shift
 est=$(higgsfield generate cost nano_banana_3 "$@" 2>&1 | tail -1)
 higgsfield --json generate create nano_banana_3 "$@" > "job-$name.json" || exit 1
 id=$(grep -o '[0-9a-f-]\{36\}' "job-$name.json" | head -1)
+[ -n "$id" ] || { echo "$(date +%H:%M:%S) $name | nano_banana_3 | FAILED to create" >> jobs.log; exit 1; }
 higgsfield --json generate wait "$id" --timeout 25m > "wait-$name.json"
 url=$(grep -o '"result_url": *"https://[^"]*"' "wait-$name.json" | head -1 | sed 's/.*"\(https[^"]*\)"/\1/')
-[ -n "$url" ] && curl -s -o "$name.${url##*.}" "$url"
-echo "$(date +%H:%M:%S) $name | est $est | job $id | $(file -b "$name".* | cut -c1-70)" >> jobs.log
+out="$name.${url##*.}"
+[ -n "$url" ] && curl -s -o "$out" "$url"
+echo "$(date +%H:%M:%S) $name | nano_banana_3 | est $est | job $id | $(file -b "$out" 2>&1 | cut -c1-70)" >> jobs.log
 ```
 
 Independent layers can run in parallel (`job.sh ... &`, then `wait`). In our run, eleven layers took five minutes and estimates were 2 credits at 4k and 6.25 at 8k; treat those as a past reading, not a price list.
@@ -150,12 +152,12 @@ Starting values, ours, to be tuned by eye in the stop screenshots. "Travel" is h
 
 | Plane | Example | Travel | Scale | Notes |
 |---|---|---|---|---|
-| `00` plate | sky, backdrop | 0 | 1.00 to 1.03 | Fixed to the stage, oversized. Variants cross-fade here. |
+| `00` plate | sky, backdrop | 0 | 1.00 to 1.03 | Fixed to the stage. Variants cross-fade here. |
 | `10` far | stars, distant range | 0.15 to 0.3 | 1.00 to 1.04 | |
 | `20` mid | ridge, skyline | 0.5 to 0.6 | 1.02 to 1.06 | |
 | `30` text | the headline (DOM) | 0.7 to 0.9 | 1 | Sits between `20` and `40` so the subject passes in front of it. |
 | `40` subject | person, product, building | 1.0 | 1.04 to 1.08 | The reference plane. |
-| `50` foreground | rocks, leaves, dust | 1.3 to 1.6 | 1.08 to 1.15 | Fixed at the viewport edge it touches, or it shows a cut. Blur it slightly in the art, not in CSS. |
+| `50` foreground | rocks, leaves, dust | 1.3 to 1.6 | 1.08 to 1.15 | Needs bleed past the viewport edge it touches, longer than its travel, or it shows a cut. Blur it slightly in the art, not in CSS. |
 
 Keep the subject's total travel under about 12% of the viewport height. Depth reads from the difference between planes, not from distance. If the planes look like they slide on glass, the differences are too large.
 

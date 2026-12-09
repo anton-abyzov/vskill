@@ -153,7 +153,9 @@ for (const [w, h] of viewports) {
   }
   // Text owed to the visitor: the most any of the three renders has (rendered text at the top, or text
   // shown at one stop or more). Text hidden in every render (a closed <details>) is not owed.
-  const owed = Math.max(...perMode.flatMap((m) => [m.text, m.visibleText]));
+  // <noscript> text exists only with JavaScript off, so the no-JS render does not set the baseline unless it is the only one with text.
+  const scripted = perMode.filter((m) => m.mode !== "no-js").flatMap((m) => [m.text, m.visibleText]);
+  const owed = Math.max(...scripted) || Math.max(...perMode.flatMap((m) => [m.text, m.visibleText]));
   if (!owed) fail(`${w}`, "the page shows no text");
   for (const m of perMode) {
     if (m.visibleText >= owed * 0.9) continue;

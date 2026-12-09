@@ -20,7 +20,7 @@ For each viewport it loads the page three times: with motion, with `prefers-redu
 | Sideways scroll at any stop (`scrollWidth > clientWidth`) | fail |
 | Dead stop: with motion, a stop identical to the one before it | fail |
 | Not exactly one `h1` | fail |
-| Reduced-motion or no-JS render shows under 90% of the page's text. The baseline is the most text any of the three renders has. Text counts as shown when it is visible at one stop or more; text that stays at `opacity: 0`, `visibility: hidden` or `display: none` at every stop is missing | fail |
+| Reduced-motion or no-JS render shows under 90% of the page's text. The baseline is the most text the motion or reduced-motion render has (a `<noscript>` notice adds to the no-JS render and is not owed elsewhere). Text counts as shown when it is visible at one stop or more; text that stays at `opacity: 0`, `visibility: hidden` or `display: none` at every stop is missing | fail |
 | A ScrollTrigger is active under reduced motion | fail |
 | Under 30 fps while scrolling, or a frame over 100 ms | fail |
 | 30 to 50 fps while scrolling | warning |

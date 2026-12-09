@@ -70,6 +70,7 @@ mm.add({ wide: "(min-width: 761px)", narrow: "(max-width: 760px)" }, (c) => {
   [["20-ridge", 0.55, 1.04], ["30-text", 0.8, 1], ["40-subject", 1, 1.06]].forEach(([name, rate, scale]) =>
     tl.to(`[data-plane="${name}"]`, { y: () => -travel() * rate, scale, duration: 1 }, 0));
   tl.to('[data-plane="00-plate"]', { scale: 1.03, duration: 1 }, 0);       // no translate on an edge plane
+  tl.to(".beats li + li", { opacity: 1, duration: 0.15 }, 0.45);            // the second beat arrives mid-stage
 });
 ```
 
@@ -102,7 +103,7 @@ for f in vendor/gsap/*.js js/page.js; do printf "%s gzip " "$f"; gzip -9c "$f" |
 | Page CSS | 25 KB raw | 17.5 KB |
 | Animated properties | `transform`, `opacity` only | held |
 | Layouts while idle | 0 | 0 in 5 s |
-| Frame rate while scrolling | 50 fps or more in the headless check on an idle machine, no frame over 100 ms | 54 to 60 idle, 44 to 46 on a busy machine, longest frame 33 ms |
+| Frame rate while scrolling | 50 fps or more in the headless check on an idle machine, no frame over 100 ms | 54 to 60 over the first 30% of the page; 44 to 46 over the whole page on a busy machine; longest frame 33 ms |
 
 **When the JavaScript budget is exceeded**, go down this list and stop at the first step that brings it under:
 

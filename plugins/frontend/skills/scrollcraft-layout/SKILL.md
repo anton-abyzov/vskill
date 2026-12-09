@@ -1,6 +1,6 @@
 ---
 name: scrollcraft-layout
-description: Build or rework a landing page as a layered, scroll-driven story - one pinned stage where image planes move at different depths, the headline passes between them and every scroll gesture changes something. Covers the interview, the scroll story, splitting or generating scene layers with Nano Banana 3 through the higgsfield CLI, GSAP ScrollTrigger pinning, performance budgets, reduced-motion, no-JS and mobile fallbacks, and headless verification. Use when asked for a layered or multi-layer layout, parallax or depth on scroll, a pinned scroll sequence, scroll animations, a premium or "not AI slop" landing page, the ScrollCraft approach, or layers made with Nano Banana. Not for app UI, dashboards or docs pages. Pairs with frontend-design for type and colour.
+description: Build or rework a landing page as a layered, scroll-driven story - one pinned stage where image planes move at different depths, the headline passes between them and every scroll gesture changes something. Covers the interview, the scroll story, splitting or generating scene layers with Nano Banana 3 through the higgsfield CLI, GSAP ScrollTrigger pinning, performance budgets, reduced-motion, no-JS and mobile fallbacks, and headless verification. Use when asked for a layered or multi-layer layout, layers when you scroll, interactive scrolling, parallax or depth on scroll, a pinned scroll sequence, scroll animations, a gorgeous, premium or "not AI slop" landing page, the ScrollCraft approach, or layers made with Nano Banana. Not for app UI, dashboards or docs pages. Pairs with frontend-design for type and colour.
 metadata:
   version: "2.0.0"
   author: Anton Abyzov
@@ -45,7 +45,7 @@ Gate: every beat names a visible change, and the copy is the brand's existing co
 
 - **Logos, provider marks, product UI, screenshots, numbers and people are real files.** Use the official vector or a real capture, untouched. Never generate, redraw, recolour or "enhance" them.
 - **Generated art is scenery only**: backdrops, atmosphere, terrain, depth planes. A generated product shot must start from real photos of the product and must match it (shape, label text, colours that are sold). A flattering fake costs trust.
-- **Read the design system's imagery rule first.** Weave (spec-weave.com, verified-skill.com, SpecWithCode pages) allows no generated scenes at all: build the planes from real captures and token-drawn diagrams there.
+- **Read the design system's imagery rule first; it outranks this skill.** Weave's README (`design/weave/README.md`, principle 1, "Show the real thing") rules out generated scenes on the pages it governs. There, build the planes from real captures and token-drawn diagrams, and skip the generation half of step 4.
 
 Gate: a list of every image on the page, each marked real (with its source file) or generated (with its job id).
 
@@ -82,10 +82,11 @@ Read [references/build.md](references/build.md) for the markup, the pinning rule
 Read [references/verify.md](references/verify.md). Run the bundled check and read every screenshot yourself:
 
 ```bash
-node scripts/scroll-check.mjs <url-or-html-file> <out-dir>     # path is relative to this skill folder
+# from the project root (Playwright is looked up there); the script is in this skill's folder
+node <skill-folder>/scripts/scroll-check.mjs <url-or-html-file> <out-dir>
 ```
 
-It captures eight scroll stops at 1440 and 390 wide, with motion, with reduced motion and with JavaScript off, and reports console errors, failed requests, sideways scroll, dead stops, missing no-JS content and frame rate. Exit code 1 means a failure to fix. Clips for a review are made frame by frame, not by screen recording (recipe in `verify.md`).
+It captures eight scroll stops at 1440 and 390 wide, with motion, with reduced motion and with JavaScript off, and reports console errors, failed requests, sideways scroll, dead stops, text that is missing or hidden without JavaScript, and frame rate. Exit code 1 means a failure to fix. Clips for a review are made frame by frame, not by screen recording (recipe in `verify.md`).
 
 Gate: exit code 0, and for every stop you can say what changed since the stop before.
 

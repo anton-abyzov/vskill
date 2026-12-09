@@ -102,7 +102,7 @@ higgsfield generate cost   image_background_remover --image-references ./40-subj
 higgsfield generate create image_background_remover --image-references ./40-subject.png --wait
 ```
 
-It suits solid objects. It destroys soft light; use the black-background route for that.
+We have not needed it yet, so treat its output like any other layer: check the edges on the contact sheet. A background remover has no way to keep a glow that fades into the background; use the black-background route for light.
 
 **Luminance to alpha** for light on black, in a canvas (headless Chromium is enough, no image library needed): alpha is the brightest channel, and the colour is divided back so it is not darkened twice.
 
@@ -122,7 +122,7 @@ ctx.putImageData(d, 0, 0);
 
 - **Scene:** every job in a set carries the master in `--image-references`, and the prompt repeats the palette in words, plus what must not appear ("no text, no letters, no logos, no people").
 - **Product:** pass two or three real photos of the product from different angles (phone photos are enough) as repeated `--image-references`. Ask for one new angle or one lighting change per job. Then compare with the photos: shape, proportions, label text letter by letter, colour. Only colourways that are actually sold.
-- **Variants for scroll:** send one finished layer back as the reference with a single instruction ("same image, golden hour light", "recolour the dress to #0F9D6E, change nothing else"). Cross-fade the variant over the original on scroll. Every other plane stays byte for byte the same.
+- **Variants for scroll** (shown in the December video; not yet run by us on Higgsfield): send one finished layer back as the reference with a single instruction ("same image, golden hour light", "recolour the dress to #0F9D6E, change nothing else"), then cross-fade the variant over the original on scroll. Only that plane is regenerated, so the others cannot drift. Check that the variant still registers with the original before using it.
 - **Text and logos:** never in a generated layer. If the model writes letters into the scene, regenerate.
 
 ## 6. Names

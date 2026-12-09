@@ -5,13 +5,15 @@
 //   node scroll-check.mjs <url-or-html-file> <out-dir> [--stops 0,10,25,40,55,70,85,100]
 //                         [--viewports 1440x900,390x844] [--no-fps] [--settle 250]
 //
-// Needs Playwright (`playwright` or `playwright-core`). Set PLAYWRIGHT_MODULE to an entry file
-// when it is installed elsewhere, and CHROME_PATH to use a specific Chromium build.
+// Run it from the project root: Playwright (`playwright` or `playwright-core`) is looked up in the
+// working directory's node_modules first, then next to this script. PLAYWRIGHT_MODULE points at an
+// entry file installed elsewhere, CHROME_PATH at a specific Chromium build.
 // Exit code: 0 pass, 1 a check failed, 2 usage or setup error.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i < 0 ? fallback : argv[i + 1]; };
@@ -25,18 +27,26 @@ const settle = Number(flag("settle", "250"));
 const wantFps = !argv.includes("--no-fps");
 
 async function loadPlaywright() {
-  const tried = [];
-  for (const name of [process.env.PLAYWRIGHT_MODULE, "playwright", "playwright-core"].filter(Boolean)) {
-    try { const m = await import(name.startsWith("/") ? pathToFileURL(name).href : name); return m.chromium || m.default.chromium; }
-    catch (e) { tried.push(`${name}: ${e.code || e.message}`); }
+  const tried = [], fromCwd = createRequire(path.join(process.cwd(), "package.json"));
+  const candidates = [];
+  if (process.env.PLAYWRIGHT_MODULE) candidates.push(pathToFileURL(path.resolve(process.env.PLAYWRIGHT_MODULE)).href);
+  for (const name of ["playwright", "playwright-core"]) {
+    try { candidates.push(pathToFileURL(fromCwd.resolve(name)).href); } catch (e) { tried.push(`${name} from ${process.cwd()}: ${e.code || e.message}`); }
+    candidates.push(name);
   }
-  console.error("Playwright not found. Install it (npm i -D playwright-core) or set PLAYWRIGHT_MODULE.\n" + tried.join("\n"));
+  for (const spec of candidates) {
+    try { const m = await import(spec); const c = m.chromium || (m.default && m.default.chromium); if (c) return c; }
+    catch (e) { tried.push(`${spec}: ${e.code || e.message}`); }
+  }
+  console.error("Playwright not found. Run from the project root after `npm i -D playwright-core`, or set PLAYWRIGHT_MODULE.\n" + tried.join("\n"));
   process.exit(2);
 }
 
 // Scroll to y and finish any ScrollTrigger scrub smoothing, so the frame does not depend on timing.
 const scrollNow = (page, y) => page.evaluate((y) => {
   window.scrollTo(0, y);
+  // Hold looping CSS and Web Animations at their first frame, so two stops differ only by scroll.
+  document.getAnimations().forEach((a) => { if (a.timeline === document.timeline) { a.pause(); a.currentTime = 0; } });
   const ST = window.ScrollTrigger;
   if (ST) { ST.update(); ST.getAll().forEach((s) => { const t = s.getTween && s.getTween(); if (t) t.progress(1); }); }
 }, y);
@@ -77,6 +87,15 @@ for (const [w, h] of viewports) {
     const info = await page.evaluate(() => ({
       total: document.documentElement.scrollHeight, viewport: innerHeight, h1: document.querySelectorAll("h1").length,
       text: document.body.innerText.replace(/\s+/g, " ").trim().length,
+      visibleText: (() => { // characters a visitor can see somewhere on the page: not opacity 0, not visibility hidden
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n = 0, node;
+        while ((node = walker.nextNode())) {
+          const el = node.parentElement, len = node.nodeValue.replace(/\s+/g, " ").trim().length;
+          if (!len || !el || el.closest("script,style,noscript,template")) continue;
+          if (el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : el.getClientRects().length > 0) n += len;
+        }
+        return n;
+      })(),
       gsap: !!window.gsap, triggers: window.ScrollTrigger ? window.ScrollTrigger.getAll().length : 0,
       imagesWithoutSize: [...document.images].filter((i) => !i.getAttribute("width") || !i.getAttribute("height")).length,
       brokenImages: [...document.images].filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.currentSrc.slice(0, 120)),
@@ -109,7 +128,7 @@ for (const [w, h] of viewports) {
     if (info.imagesWithoutSize) warn(id, `${info.imagesWithoutSize} image(s) without width and height`);
     if (info.h1 !== 1) fail(id, `${info.h1} h1 elements`);
     if (mode === "motion") motionText = info.text;
-    else if (motionText && info.text < motionText * 0.9) fail(id, `text is missing: ${info.text} characters against ${motionText} with motion`);
+    else if (motionText && info.visibleText < motionText * 0.9) fail(id, `text is missing or hidden: ${info.visibleText} visible characters against ${motionText} in the page with motion`);
     if (mode !== "motion" && info.triggers) fail(id, `${info.triggers} ScrollTrigger(s) are active`);
     report.runs.push({ id, width: w, height: h, mode, info, stops: rows, fps, errors, failedRequests: failed });
     console.log(`${id}: ${info.total}px, ${info.triggers} trigger(s), ${errors.length} error(s)` + (fps ? `, ${fps.scroll.fps} fps scrolling` : ""));

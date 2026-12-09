@@ -9,9 +9,9 @@ node scripts/scroll-check.mjs <url-or-html-file> <out-dir>
 node scripts/scroll-check.mjs ./index.html ./qa --viewports 1440x900,390x844,820x1180 --stops 0,10,25,40,55,70,85,100
 ```
 
-It needs Playwright (`npm i -D playwright-core`, plus a Chromium from `npx playwright install chromium`). `PLAYWRIGHT_MODULE` points at an entry file installed elsewhere, `CHROME_PATH` at a specific browser build. Other flags: `--no-fps`, `--settle <ms>`.
+Run it from the project root, with the path to the script inside this skill's folder. It needs Playwright in the project (`npm i -D playwright-core`, plus a Chromium from `npx playwright install chromium`) and looks it up in the working directory first. `PLAYWRIGHT_MODULE` points at an entry file installed elsewhere, `CHROME_PATH` at a specific browser build. Other flags: `--no-fps`, `--settle <ms>`.
 
-For each viewport it loads the page three times: with motion, with `prefers-reduced-motion: reduce`, and with JavaScript off. At every stop it scrolls, completes ScrollTrigger's scrub smoothing so the frame does not depend on timing, and saves `stop-<width>-<mode>-<percent>.png`. `report.json` holds every number.
+For each viewport it loads the page three times: with motion, with `prefers-reduced-motion: reduce`, and with JavaScript off. At every stop it scrolls, completes ScrollTrigger's scrub smoothing, holds CSS and Web Animations at their first frame so the image does not depend on timing, and saves `stop-<width>-<mode>-<percent>.png`. `report.json` holds every number.
 
 | Check | Result |
 |---|---|
@@ -20,13 +20,15 @@ For each viewport it loads the page three times: with motion, with `prefers-redu
 | Sideways scroll at any stop (`scrollWidth > clientWidth`) | fail |
 | Dead stop: with motion, a stop identical to the one before it | fail |
 | Not exactly one `h1` | fail |
-| Reduced-motion or no-JS render has under 90% of the text of the motion render | fail |
+| Reduced-motion or no-JS render shows under 90% of the page's text (text at `opacity: 0` or `visibility: hidden` counts as missing) | fail |
 | A ScrollTrigger is active under reduced motion | fail |
 | Under 30 fps while scrolling, or a frame over 100 ms | fail |
 | 30 to 50 fps while scrolling | warning |
 | An image without `width` and `height` | warning |
 
 Exit code 0 is a pass, 1 a failed check, 2 a setup problem.
+
+Limits of the script: a dead stop is found by comparing two screenshots byte for byte, so a `<video>`, a canvas or a script-driven loop that changes between stops hides it. Text hidden by `clip-path`, a transform off screen or a covering plane is not detected. Both are what reading the screenshots is for.
 
 ## 2. Read the screenshots
 
@@ -46,7 +48,7 @@ Fix, rerun, read again. Keep the last set in the delivery.
 The script measures `requestAnimationFrame` intervals for 3 s at rest and 5 s while scrolling the whole page. Read it with these limits:
 
 - It is the main thread in a headless browser, usually on software rendering. It finds regressions and long frames. It is not a phone and not a GPU.
-- It moves with machine load. The same page measured 54 to 60 fps idle and 44 to 46 on a busy machine. Rerun before believing a warning.
+- It moves with machine load. One page measured 54 to 60 fps over its first 30% in one session and 44 to 46 over its whole length on a machine with a load average above 30. Rerun before believing a warning.
 - Compare with a baseline: the same page before the change, in the same session. A gap smaller than the spread between repeated runs is not a result.
 - A long frame at one scroll position usually means a large image decoding or a layer being re-rasterised. Look at what enters the viewport there.
 

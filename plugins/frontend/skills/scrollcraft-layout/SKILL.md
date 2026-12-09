@@ -1,41 +1,116 @@
 ---
 name: scrollcraft-layout
-description: Turn a static site into a premium, multi-layered, scroll-driven experience (the "ScrollCraft" approach from Nate Herk's Claude design-skill video, adapted to Anton's no-npm static sites). Use when Anton asks for "multi-layered layout", "layers when you scroll", "interactive scrolling", "make it gorgeous / premium", "scroll animations", "not AI slop", or to apply the ScrollCraft approach to antonabyzov.com, football.antonabyzov.com, EasyChamp or any landing page. Pairs with the frontend-design skill (aesthetics) and the webapp-testing skill (headless verification).
+description: Build or rework a landing page as a layered, scroll-driven story - one pinned stage where image planes move at different depths, the headline passes between them and every scroll gesture changes something. Covers the interview, the scroll story, splitting or generating scene layers with Nano Banana 3 through the higgsfield CLI, GSAP ScrollTrigger pinning, performance budgets, reduced-motion, no-JS and mobile fallbacks, and headless verification. Use when asked for a layered or multi-layer layout, layers when you scroll, interactive scrolling, parallax or depth on scroll, a pinned scroll sequence, scroll animations, a gorgeous, premium or "not AI slop" landing page, the ScrollCraft approach, or layers made with Nano Banana. Not for app UI, dashboards or docs pages. Pairs with frontend-design for type and colour.
 metadata:
-  version: "1.0.0"
+  version: "2.0.0"
   author: Anton Abyzov
-  tags: scroll, gsap, scrolltrigger, landing-page, parallax, web-design
+  tags: scroll, gsap, scrolltrigger, landing-page, parallax, layers, nano-banana, higgsfield, web-design
 ---
 
 # scrollcraft-layout
 
-Source: transcript of youtube.com/watch?v=QUI6Ug4cHnE (Nate Herk, "I Built The Ultimate Claude Website Design Skill", Aug 2026). Core idea: **the scroll is the story.** Every scroll gesture should correlate with something happening on the page, so the visitor is hooked like short-form content and keeps going. Keep the copy and the brand; change how it unfolds.
+**The scroll is the story.** The visitor's scroll is one number from 0 to 1. Every plane, every line of text and every colour change on the stage is a function of that number, so each gesture visibly does something and the visitor keeps going. Depth is what makes it read as made by hand: planes at different distances, and a headline that a cutout passes in front of.
 
-## 1. Interview first (2 minutes, not 20)
-Answer these before touching code (from the brief or by asking):
-- Vibe on two axes: **premium/trusted/editorial ↔ energetic/hype**, and **real assets ↔ generated world**. Anton's sites default to premium editorial with real photos/videos.
-- The **scroll journey**: what should the visitor feel at second 0, 5, 20, 60? Which single thing must they remember?
-- Real assets available (photos, clips, logos). Generate only fillers that match the palette (Kie/GPT Image via the kie-gemini-omni skill), never photoreal people.
-- "One thing this site does that no site you have seen does."
+The method follows Nate Herk's two ScrollCraft videos (August and December 2026). The text, numbers and scripts here are our own, from a measured build.
 
-## 2. Composition rules that read as premium
-- **Hero must not be bland**: depth (layered background planes, grain, a light source), a magazine-cover lockup (name as object, one line of role, one CTA), a subtle scroll-linked zoom or parallax, real photo/video cut-out on its own layer.
-- **One thing at a time**: long sections become pinned sequences where content swaps as you scroll (a "stage" with 3–6 beats), or horizontal scroll rails for series (career eras, products, goals).
-- **Numbers count up on scroll**, images reveal with scroll (mask/clip), lines draw, text arrives staggered. Slow it down: a scroll-linked animation should take **~60–100 vh of scroll** to complete, not 20. Fast = invisible.
-- **Layers**: at least three planes moving at different rates (background field, mid content, foreground accents). Use `translate3d` only.
-- Typography and spacing carry taste: display + body pairing (no Inter/Roboto/Arial/system-ui/Space Grotesk), generous whitespace, editorial hierarchy, a data voice for metrics.
-- Cards get dynamic hover (tilt/glow following the pointer) but never depend on hover for meaning.
-- Cut what is bland or redundant rather than animating it.
+Work in this order. Each step has a gate; do not start the next one before it passes.
 
-## 3. Implementation (static sites, no npm)
-- Prefer **CSS scroll-driven animations** (`animation-timeline: view()` / `scroll()`, `animation-range`) inside `@supports` and `@media (prefers-reduced-motion: no-preference)`; the resting state is the final state so prints/captures/no-JS are complete.
-- For pinned sequences, horizontal rails and scrubbed image/video sequences use **GSAP 3 + ScrollTrigger from cdnjs** (`cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js` + `ScrollTrigger.min.js`), `scrub: 0.6–1.2`, `pin: true`, `anticipatePin: 1`; smooth scrolling via Lenis only if it stays under 20 KB and is disabled on reduced-motion.
-- Video: `<video muted playsinline preload="metadata" poster>` with `IntersectionObserver` play/pause; scrubbing a clip by scroll only for short (≤ 6 s) hero loops.
-- Performance budget: LCP image ≤ 250 KB, total JS ≤ 90 KB, no layout thrash (transform/opacity only), `content-visibility: auto` on below-fold sections.
-- Accessibility: focus order unchanged by pinning, `prefers-reduced-motion` turns every scroll animation into a static layout, contrast AA, one h1.
+## 1. Interview (five answers, two minutes)
 
-## 4. Verify like the video does ("zoom into keyframes")
-Headless only (Playwright, `PWDEBUG=0`). Scroll the page to 0, 10, 25, 40, 55, 70, 85, 100 % and screenshot each stop at 1440 and 375; read them: is something meaningful happening at every stop, is any text unreadable mid-animation, does any pinned section trap the scroll on mobile, does the sequence read too fast (fewer than two stops show its progress)? Fix, re-shoot, repeat. Also test reduced-motion and a no-JS render.
+Take them from the brief when they are there; ask only for what is missing.
 
-## 5. Delivery checklist
-Hero with depth and one hook · 3+ moving layers · at least one pinned or horizontal sequence · counters/reveals tied to scroll and slowed · copy and brand preserved · reduced-motion and no-JS complete · Lighthouse-minded budgets · scroll-stop screenshots in the QA folder.
+1. **The one thing** the visitor must remember, in one sentence.
+2. **The feel**, on two axes: calm and editorial or energetic; real photography and screenshots or a designed scene.
+3. **The assets that exist**: logo files, product UI captures, product photos, brand tokens. Get paths, not descriptions.
+4. **The subject of the stage**: the one object or scene that carries the depth (a product, a place, a diagram of how the thing works).
+5. **Where it ships**: static file, framework route, single self-contained HTML. This decides vendoring and budgets.
+
+Gate: you can state the one thing and name the stage subject.
+
+## 2. Scroll story before any pixels
+
+Write a beat table and get it approved. Three to six beats per pinned stage, one idea per beat.
+
+| Beat | Scroll | What the visitor sees | What changes | Copy |
+|---|---|---|---|---|
+| 1 | 0 to 0.2 | the subject, whole | slow push-in | headline |
+| 2 | 0.2 to 0.5 | planes separate | far slow, near fast | one line |
+| ... | | | | |
+
+Rules: a beat needs 80 to 120 vh of scroll, since faster than that is invisible. The first beat is complete at scroll 0 with no animation. The last beat ends on the call to action, unpinned. Cut a section that has nothing to show instead of animating it.
+
+Gate: every beat names a visible change, and the copy is the brand's existing copy.
+
+## 3. Assets: real things stay real
+
+- **Logos, provider marks, product UI, screenshots, numbers and people are real files.** Use the official vector or a real capture, untouched. Never generate, redraw, recolour or "enhance" them.
+- **Generated art is scenery only**: backdrops, atmosphere, terrain, depth planes. A generated product shot must start from real photos of the product and must match it (shape, label text, colours that are sold). A flattering fake costs trust.
+- **Read the design system's imagery rule first; it outranks this skill.** Weave's README (`design/weave/README.md`, principle 1, "Show the real thing") rules out generated scenes on the pages it governs. There, build the planes from real captures and token-drawn diagrams, and skip the generation half of step 4.
+
+Gate: a list of every image on the page, each marked real (with its source file) or generated (with its job id).
+
+## 4. Layers
+
+Read [references/layers-nano-banana-3.md](references/layers-nano-banana-3.md) before generating anything. It has the commands, the prompts, the naming scheme, the depth table and the credit log. In short:
+
+- Approve one **master** image at 1k first. Everything else is made against it with `--image-references`, so the light and palette match.
+- **Plane 0 is a clean plate**: the scene with the subjects removed and the ground rebuilt behind them. Without it, moving a cutout shows a hole.
+- Solid objects are requested with a transparent background. Light (glows, flares, thin lines, star fields) is rendered on flat black and turned into alpha. Check every file for a real alpha channel and fall back to `image_background_remover`.
+- Four planes are enough: plate, mid, subject, foreground. Text is a DOM plane between two of them, never baked into an image.
+- Deliver WebP sized for the largest size the plane is shown at. Keep the multi-megabyte sources out of the repository.
+
+Gate: the planes restacked at scroll 0 look like the master, and a contact sheet of the layers on a checkerboard shows no halos.
+
+## 5. Tokens first
+
+Before writing CSS, find the project's design tokens and use them for every colour, space, radius, font and easing. For Anton's sites that is Weave (`design/weave/tokens.json` and `weave.css` in the specweave repository: `--wv-*` variables, `--wv-ease`, `--wv-dur-*`). Add a token to the system when one is missing; do not hard-code a hex in the page. Generated art is prompted with the palette written out, and anything off-palette is regenerated, not colour-corrected in CSS.
+
+## 6. Build
+
+Read [references/build.md](references/build.md) for the markup, the pinning rules, vendoring, budgets and mobile. The rules that decide whether it works:
+
+- **The CSS resting state is the finished page.** With no JavaScript, reduced motion or a failed script, every word and image is visible and in order. Motion starts only after a script confirms the library loaded and the visitor allows motion.
+- **One timeline, one ScrollTrigger per pinned stage**, scrubbed. One scroll value drives every plane.
+- **Animate `transform` and `opacity` only.**
+- **Edge planes do not travel.** The plate and anything touching the viewport edge stay fixed to the stage and are oversized, so a cut edge never enters the frame.
+- **GSAP and ScrollTrigger are vendored** into the site (or inlined for a single-file delivery), same version, licence header kept. No CDN at runtime.
+- **Budgets are measured, not assumed**: see the table in `build.md`. If the JavaScript budget is exceeded, follow its decision list and report the number; never raise a budget silently.
+- **Mobile is its own composition**, not the desktop one shrunk: fewer planes, shorter pin, no sideways scroll, nothing that needs hover.
+
+## 7. Verify headless
+
+Read [references/verify.md](references/verify.md). Run the bundled check and read every screenshot yourself:
+
+```bash
+# from the project root (Playwright is looked up there); the script is in this skill's folder
+node <skill-folder>/scripts/scroll-check.mjs <url-or-html-file> <out-dir>
+```
+
+It captures eight scroll stops at 1440 and 390 wide, with motion, with reduced motion and with JavaScript off, and reports console errors, failed requests, sideways scroll, dead stops, text that is missing or hidden without JavaScript, and frame rate. Exit code 1 means a failure to fix. Clips for a review are made frame by frame, not by screen recording (recipe in `verify.md`).
+
+Gate: exit code 0, and for every stop you can say what changed since the stop before.
+
+## 8. What to watch out for
+
+From both videos:
+
+- Taste is not delegated. State the direction, approve the master and the beat table, and reject what looks generic.
+- A product image that misstates the product loses the sale. Compare every generated product shot with the real photo.
+- Premium comes from depth, large type and restraint, not from a dark background or more effects.
+- Have the agent read its own screenshots, on mobile too. Typical finds: letter tops left showing above a horizon, labels cut off at the viewport edge.
+- Image generation costs credits. Estimate first, log every job, reuse layers.
+
+From our own run:
+
+- GSAP core plus ScrollTrigger is about 115 KB raw (46 KB gzip) before any page code. A 90 KB raw budget cannot hold them. Decide the route before building.
+- Detail under 1 px does not exist. A rim or bevel on a 46 px glyph disappeared; the object had to grow to 13% of its layer. Check the smallest rendered size at 390 wide.
+- A layer scaled above 1 under `will-change: transform` goes soft. Lay it out at its largest size and scale down.
+- "Transparent" requests can come back without alpha, and soft light never cuts out cleanly. Check the file, do not trust the prompt.
+- Separately generated planes do not line up by themselves. Measure positions from the files.
+- An 8k PNG is 50 to 60 MB. Never commit sources; the delivered plane was 13 to 182 KB.
+- Headless frame rate measures the main thread on software rendering. It finds regressions; it is not a phone.
+- Chromium only is not verified. Say which engines were not run.
+
+## Delivery
+
+Report: the beat table, the asset list (real or generated, with job ids and credits used), measured budgets, the check's `report.json`, the stop screenshots, and what was not tested.

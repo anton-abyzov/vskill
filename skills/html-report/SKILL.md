@@ -1,6 +1,6 @@
 ---
 name: html-report
-description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, SpecWithCode, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons, test matrices or an animated diagram (SpecWithCode html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a one-line result stays plain; anything longer leads with a diagram or short-cell table, then a few sentences. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
+description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, SpecWithCode, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons, test matrices or an animated diagram (SpecWithCode html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a one-line result stays plain; a longer one puts a diagram or table after its lead. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
 version: 1.2.0
 license: MIT
 repository: anton-abyzov/vskill
@@ -25,7 +25,7 @@ So the optimal path is:
 
 ## 1. Structured markdown (default)
 
-```markdown
+````markdown
 ---
 title: Show harness on thread rows
 status: done
@@ -53,7 +53,7 @@ flowchart LR
 ## Next
 
 - Push and open the PR once the release branch is cut.
-```
+````
 
 Rules (these match what document viewers accept):
 

@@ -56,6 +56,8 @@ import {
 } from "../installer/bundle-files.js";
 import { getDefaultKeychain } from "../lib/keychain.js";
 import { ensureLockfile, writeLockfile } from "../lockfile/lockfile.js";
+import { withAgents } from "../lockfile/entry-agents.js";
+import { resolveLockVersion, withVersionDeclared } from "../utils/version.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 
 type InstallScope = "project" | "user" | "global";
@@ -466,15 +468,22 @@ function writeMultiInstallLockfile(opts: {
   const lockDir = opts.scope === "user" ? userLockDir() : opts.projectRoot;
   const lock = ensureLockfile(lockDir);
   const files = ["SKILL.md", ...Object.keys(opts.skill.files ?? {})].sort();
-  lock.skills[opts.skill.name] = {
-    version: opts.skill.version || "1.0.0",
-    sha: computeSha(content),
-    tier: "VERIFIED",
-    installedAt: new Date().toISOString(),
-    scope: opts.scope,
-    files,
-    ...sourceFromIdentifier(opts.identifier),
-  };
+  // 1792: record the agents written (merged with an earlier list) and mark a
+  // placeholder version, as the CLI install paths do.
+  const { version, declared } = resolveLockVersion(content, opts.skill.version);
+  const entry = withVersionDeclared<SkillLockEntry>(
+    {
+      version,
+      sha: computeSha(content),
+      tier: "VERIFIED",
+      installedAt: new Date().toISOString(),
+      scope: opts.scope,
+      files,
+      ...sourceFromIdentifier(opts.identifier),
+    },
+    declared,
+  );
+  lock.skills[opts.skill.name] = withAgents(entry, installedAgentIds, lock.skills[opts.skill.name]);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgentIds])];
   writeLockfile(lock, lockDir);
 }

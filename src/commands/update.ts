@@ -26,7 +26,9 @@ import {
   resolveVersion,
   extractFrontmatterVersion,
   setFrontmatterVersion,
+  withVersionDeclared,
 } from "../utils/version.js";
+import { entryAgents } from "../lockfile/entry-agents.js";
 
 /**
  * 0765: Return true when `a` is a strictly greater semver than `b`. Falls
@@ -68,22 +70,41 @@ export function canonicalNameFromParsedSource(
 }
 
 /** Agent fields the update loop needs to find a skill's folders. */
-type UpdateAgent = { localSkillsDir: string } & Partial<Pick<AgentDefinition, "id" | "globalSkillsDir">>;
+type UpdateAgent = { localSkillsDir: string } &
+  Partial<Pick<AgentDefinition, "id" | "globalSkillsDir" | "readsSharedSkills">>;
 
 /**
- * Every folder a skill lives in for one scope: each agent's skills dir plus
- * the shared `.agents/skills` copy (0894: agents that read the shared folder
- * have no link of their own). Project scope resolves under `root`; global
- * scope uses each agent's global dir and ~/.agents/skills.
+ * 1792: whether the shared `.agents/skills` copy belongs to this entry in this
+ * scope. An entry without recorded agents (older locks) stands for every
+ * detected agent, so it keeps the shared copy as before. An entry with
+ * recorded agents owns it only when one of its agents reads the shared folder
+ * in this scope: the rule `add` uses to pick the install folder (0894).
+ */
+export function entryUsesSharedSkills(
+  entry: Pick<SkillLockEntry, "agents">,
+  entryTargets: UpdateAgent[],
+  global: boolean,
+): boolean {
+  if (!Array.isArray(entry.agents) || entry.agents.length === 0) return true;
+  return entryTargets.some((a) => a.readsSharedSkills?.[global ? "global" : "project"] === true);
+}
+
+/**
+ * Every folder a skill lives in for one scope: each agent's skills dir plus,
+ * unless `shared` is false, the shared `.agents/skills` copy (0894: agents
+ * that read the shared folder have no link of their own). Project scope
+ * resolves under `root`; global scope uses each agent's global dir and
+ * ~/.agents/skills.
  */
 export function skillInstallDirs(
   agents: UpdateAgent[],
   root: string,
   name: string,
   global = false,
+  shared = true,
 ): string[] {
   if (!global) {
-    const dirs = new Set([...agents.map((a) => a.localSkillsDir), ".agents/skills"]);
+    const dirs = new Set([...agents.map((a) => a.localSkillsDir), ...(shared ? [".agents/skills"] : [])]);
     return [...dirs].map((dir) => join(root, dir, name));
   }
   const dirs = new Set<string>();
@@ -91,7 +112,7 @@ export function skillInstallDirs(
     if (!a.globalSkillsDir) continue;
     dirs.add(join(resolveAgentGlobalSkillsDir({ id: a.id ?? "", globalSkillsDir: a.globalSkillsDir }, resolveTilde), name));
   }
-  dirs.add(join(os.homedir(), ".agents", "skills", name));
+  if (shared) dirs.add(join(os.homedir(), ".agents", "skills", name));
   return [...dirs];
 }
 
@@ -130,7 +151,10 @@ export function userLevelPluginReinstallCommand(name: string, entry: SkillLockEn
  */
 function userLevelSkillOnDisk(agents: UpdateAgent[], name: string, entry: SkillLockEntry): boolean {
   if (entry.installedPath && existsSync(entry.installedPath)) return true;
-  return skillInstallDirs(agents, os.homedir(), name, true).some((dir) => existsSync(join(dir, "SKILL.md")));
+  // 1792: only the folders of the agents the entry was installed for.
+  const targets = entryAgents(entry, agents as (UpdateAgent & { id: string })[]);
+  return skillInstallDirs(targets, os.homedir(), name, true, entryUsesSharedSkills(entry, targets, true))
+    .some((dir) => existsSync(join(dir, "SKILL.md")));
 }
 
 /**
@@ -177,8 +201,9 @@ export function syncFrontmatterVersionAfterUpdate(
   name: string,
   newVersion: string,
   global = false,
+  shared = true,
 ): void {
-  for (const dir of skillInstallDirs(agents, projectRoot, name, global)) {
+  for (const dir of skillInstallDirs(agents, projectRoot, name, global, shared)) {
     const skillMdPath = join(dir, "SKILL.md");
     if (!existsSync(skillMdPath)) continue;
     let onDisk: string;
@@ -437,10 +462,22 @@ async function updateTarget(
       await printUpdateDeprecations(name, entry, undefined, target.dir);
       continue;
     }
-    if (global && !userLevelSkillOnDisk(detectedAgents, name, entry)) {
+    // An entry whose recorded agents are none of the detected ones falls
+    // through to the "none of them is selected" skip below.
+    if (global && entryAgents(entry, detectedAgents).length > 0 && !userLevelSkillOnDisk(detectedAgents, name, entry)) {
       console.log(dim(`${name}: in ${join(target.dir, "vskill.lock")} but not on disk — skipping; reinstall it with ${cyan("vskill install")} or remove the entry`));
       continue;
     }
+    // 1792: an entry that records its agents is updated for those only
+    // (e.g. a `--agent claude-code` install stays Claude Code only).
+    const entryTargets = entryAgents(entry, agents);
+    if (entryTargets.length === 0) {
+      console.log(dim(`${name}: installed for ${(entry.agents ?? []).join(", ")}; none of them is selected here, skipping`));
+      continue;
+    }
+    // 1792: the shared .agents/skills copy is the entry's only when one of
+    // its agents reads it; a Claude Code only entry leaves it alone.
+    const usesShared = entryUsesSharedSkills(entry, entryTargets, global);
 
     const parsed = parseSource(entry.source ?? "");
     const spin = spinner(`Checking ${name}`);
@@ -516,8 +553,9 @@ async function updateTarget(
         }
 
         if (platformResult && isVersionGreater(platformResult.version, entry.version)) {
-          syncFrontmatterVersionAfterUpdate(agents, projectRoot, name, platformResult.version, global);
-          lock.skills[name] = {
+          syncFrontmatterVersionAfterUpdate(entryTargets, projectRoot, name, platformResult.version, global, usesShared);
+          // 1792: a platform version is declared; clears a placeholder mark.
+          lock.skills[name] = withVersionDeclared({
             ...entry,
             version: platformResult.version,
             // Canonical (string-mode) sha — heals legacy map-mode entries.
@@ -525,7 +563,7 @@ async function updateTarget(
             tier: platformResult.tier || entry.tier,
             installedAt: new Date().toISOString(),
             ...commitField(result.sourceCommitSha),
-          };
+          }, true);
           console.log(
             `${bold(name)}: ${dim(entry.version)} -> ${green(platformResult.version)} ${dim("(metadata-only bump)")}`,
           );
@@ -586,7 +624,7 @@ async function updateTarget(
 
       // 8. Ghost file cleanup (every agent folder plus the canonical
       // .agents/skills copy) + install via canonical installer
-      for (const skillDir of skillInstallDirs(agents, projectRoot, name, global)) {
+      for (const skillDir of skillInstallDirs(entryTargets, projectRoot, name, global, usesShared)) {
         try {
           cleanupGhostFiles(skillDir, entry.files, newFileKeys);
         } catch {
@@ -612,7 +650,7 @@ async function updateTarget(
         installSymlink(
           name,
           result.content,
-          agents,
+          entryTargets,
           { global, projectRoot },
           agentFiles,
         );
@@ -626,7 +664,7 @@ async function updateTarget(
       // Defense-in-depth: enforce SKILL.md naming after update. Project
       // scope only: the user-level dirs hold skills vskill did not install.
       if (!global) {
-        for (const agent of agents) {
+        for (const agent of entryTargets) {
           const agentBase = join(projectRoot, agent.localSkillsDir);
           ensureSkillMdNaming(agentBase);
         }
@@ -638,10 +676,14 @@ async function updateTarget(
       // upstream HEAD is at 1.0.2 frontmatter but we resolved 1.0.3 from
       // the platform), the file stays stale and the Studio header keeps
       // showing the old version after update.
-      syncFrontmatterVersionAfterUpdate(agents, projectRoot, name, newVersion, global);
+      syncFrontmatterVersionAfterUpdate(entryTargets, projectRoot, name, newVersion, global, usesShared);
 
-      // 9. Update lockfile entry — preserve source and all existing fields
-      lock.skills[name] = {
+      // 9. Update lockfile entry — preserve source and all existing fields.
+      // 1792: only an entry marked as placeholder is re-checked; others keep
+      // their shape (no field is added).
+      const versionDeclared = entry.versionDeclared !== false ||
+        !!extractFrontmatterVersion(result.content) || (parsed.type === "registry" && !!result.version);
+      lock.skills[name] = withVersionDeclared({
         ...entry,
         version: newVersion,
         sha: result.sha,
@@ -650,7 +692,7 @@ async function updateTarget(
         files: newFileKeys,
         // 0932: the commit the new content came from (was left stale).
         ...commitField(result.sourceCommitSha),
-      };
+      }, versionDeclared);
 
       updated++;
     } catch (err) {

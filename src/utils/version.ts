@@ -48,6 +48,34 @@ export function extractFrontmatterVersion(
   return versionCandidates(content).find((version) => version !== undefined && SEMVER_RE.test(version));
 }
 
+/** 1792: the placeholder recorded when a source declares no version. */
+export const PLACEHOLDER_VERSION = "1.0.0";
+
+/**
+ * 1792: the version an install records in the lock, and whether the source
+ * declared it. `pinned` (an explicit pin or a registry version) wins, then
+ * the SKILL.md frontmatter version; otherwise the "1.0.0" placeholder with
+ * `declared: false`.
+ */
+export function resolveLockVersion(
+  content: string,
+  pinned?: string | null,
+): { version: string; declared: boolean } {
+  const version = pinned || extractFrontmatterVersion(content);
+  return version ? { version, declared: true } : { version: PLACEHOLDER_VERSION, declared: false };
+}
+
+/**
+ * 1792: mark a lock entry's version as not declared, or clear the mark when
+ * it is. A declared version leaves no field, so entries look as before.
+ */
+export function withVersionDeclared<E extends { versionDeclared?: boolean }>(entry: E, declared: boolean): E {
+  if (!declared) return { ...entry, versionDeclared: false };
+  if (!("versionDeclared" in entry)) return entry;
+  const { versionDeclared: _dropped, ...rest } = entry;
+  return rest as E;
+}
+
 /**
  * Increment the patch component of a semver string.
  * Returns "1.0.1" if the input is not valid semver.

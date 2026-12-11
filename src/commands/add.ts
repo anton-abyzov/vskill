@@ -68,7 +68,8 @@ import { ensureSkillMdNaming, cleanStaleNesting } from "../installer/migrate.js"
 import { getMarketplaceName } from "../marketplace/index.js";
 import { rankSearchResults, formatSkillId, getSkillUrl, getTrustBadge, formatResultLine } from "../utils/skill-display.js";
 import { computeSha } from "../updater/source-fetcher.js";
-import { extractFrontmatterVersion, setFrontmatterVersion } from "../utils/version.js";
+import { extractFrontmatterVersion, setFrontmatterVersion, resolveLockVersion } from "../utils/version.js";
+import { withAgents, agentIds } from "../lockfile/entry-agents.js";
 import { splitVersionSuffix, resolveRegistryVersionOrExit } from "../lib/registry-version.js";
 // 0724 T-006: enable-after-install path. We delegate every enabledPlugins
 // mutation to the claude CLI (ADR 0724-01), and we honour the --no-enable
@@ -687,7 +688,7 @@ async function installMarketplaceRepo(
         { privateRepo: marketplacePrivate },
       );
       printTierDecision(r.name, tierDecision);
-      lockForWrite.skills[r.name] = {
+      lockForWrite.skills[r.name] = withAgents({
         version: pluginVersion,
         sha: "",
         tier: tierDecision.tier,
@@ -705,7 +706,7 @@ async function installMarketplaceRepo(
         // "SKILL.md" (correct for flat-layout plugins) and the per-skill
         // case is covered by the explicit-field path documented in 0737.
         sourceRepoUrl: `https://github.com/${owner}/${repo}`,
-      };
+      }, agentIds(agents), lockForWrite.skills[r.name]);
     }
   }
   writeLockfile(lockForWrite, lockDir);
@@ -1600,7 +1601,7 @@ async function installPluginDir(
     privateRepo: !publicRemote,
   });
   printTierDecision(pluginName, tierDecision);
-  lock.skills[pluginName] = {
+  lock.skills[pluginName] = withAgents({
     version,
     sha,
     tier: tierDecision.tier,
@@ -1609,7 +1610,7 @@ async function installPluginDir(
     source: `local:${resolve(basePath)}`,
     scope: opts.global ? "user" : "project",
     files: ["SKILL.md"],
-  };
+  }, agentIds(selectedAgents), lock.skills[pluginName]);
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
   printPluginDirDeprecations(pluginDir, pluginName); // 1486: name the replacement
@@ -1664,6 +1665,7 @@ interface SkillInstallResult {
   score?: number;
   sha?: string;
   version?: string;
+  versionDeclared?: boolean; // 1792: false when `version` is the placeholder
   /**
    * 0743 — repo-relative path to the SKILL.md (e.g.
    * "plugins/sw/skills/greet-anton/SKILL.md"). Threaded from
@@ -1821,12 +1823,12 @@ async function installOneGitHubSkill(
     return { skillName, installed: false, verdict: "WRITE_ERROR", score: scanResult.score };
   }
 
-  const skillVersion = extractFrontmatterVersion(content) || "1.0.0";
+  const { version: skillVersion, declared: versionDeclared } = resolveLockVersion(content);
   const tierDecision = await decideRegistryTier(`${owner}/${repo}/${skillName}`, content, { privateRepo });
   printTierDecision(skillName, tierDecision);
   return {
     skillName, installed: true, verdict: scanResult.verdict, score: scanResult.score, sha,
-    version: skillVersion, sourceSkillPath, files: installedFiles, tier: tierDecision.tier,
+    version: skillVersion, versionDeclared, sourceSkillPath, files: installedFiles, tier: tierDecision.tier,
   };
 }
 
@@ -2276,7 +2278,7 @@ async function installRepoPlugin(
     privateRepo: await isPrivateOrUnknownRepo(owner, repo),
   });
   printTierDecision(pluginName, tierDecision);
-  lock.skills[pluginName] = {
+  lock.skills[pluginName] = withAgents({
     version: pluginVersion,
     sha,
     tier: tierDecision.tier,
@@ -2284,7 +2286,7 @@ async function installRepoPlugin(
     source: `github:${owner}/${repo}#plugin:${pluginName}`,
     scope: opts.global ? "user" : "project",
     files: skillFileNames,
-  };
+  }, agentIds(selectedAgents), lock.skills[pluginName]);
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
@@ -2686,8 +2688,9 @@ async function addCommandInner(
   const lock = ensureLockfile(lockDir);
   for (const r of results) {
     if (r.installed && r.sha) {
-      lock.skills[r.skillName] = buildGitHubInstallLockEntry({
+      lock.skills[r.skillName] = withAgents(buildGitHubInstallLockEntry({
         version: r.version || "1.0.0",
+        versionDeclared: r.versionDeclared,
         sha: r.sha,
         owner,
         repo,
@@ -2698,7 +2701,7 @@ async function addCommandInner(
         global: !!opts.global,
         files: r.files,
         tier: r.tier ?? "UNSCANNED",
-      });
+      }), agentIds(selectedAgents), lock.skills[r.skillName]);
     }
   }
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
@@ -3161,18 +3164,19 @@ async function installFromRegistry(
   // Update lockfile (global → ~/.agents/, project → project root)
   const lockDir = lockfileRoot(opts);
   const lock = ensureLockfile(lockDir);
-  const registryVersion = detail.version || extractFrontmatterVersion(content) || "1.0.0";
+  const { version: registryVersion, declared: registryDeclared } = resolveLockVersion(content, detail.version);
   const tierDecision = await decideRegistryTier(skillName, content);
   printTierDecision(skillName, tierDecision);
-  lock.skills[skillName] = {
+  lock.skills[skillName] = withAgents({
     version: registryVersion,
+    ...(registryDeclared ? {} : { versionDeclared: false }),
     sha,
     tier: tierDecision.tier,
     installedAt: new Date().toISOString(),
     source: `registry:${skillName}`,
     scope: opts.global ? "user" : "project",
     files: ["SKILL.md"],
-  };
+  }, agentIds(selectedAgents), lock.skills[skillName]);
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
@@ -3421,11 +3425,12 @@ async function installSingleSkillLegacy(
   // (no more 404s on `/blob/HEAD/SKILL.md` for nested-layout repos).
   const lockDir = lockfileRoot(opts);
   const lock = ensureLockfile(lockDir);
-  const ghVersion = opts._pinnedVersion || extractFrontmatterVersion(content) || "1.0.0";
+  const { version: ghVersion, declared: ghDeclared } = resolveLockVersion(content, opts._pinnedVersion);
   const tierDecision = await decideRegistryTier(`${owner}/${repo}/${skillName}`, content, { privateRepo });
   printTierDecision(skillName, tierDecision);
-  lock.skills[skillName] = buildGitHubInstallLockEntry({
+  lock.skills[skillName] = withAgents(buildGitHubInstallLockEntry({
     version: ghVersion,
+    versionDeclared: ghDeclared,
     sha,
     owner,
     repo,
@@ -3436,7 +3441,7 @@ async function installSingleSkillLegacy(
     global: !!opts.global,
     files: bundle.fileList,
     tier: tierDecision.tier,
-  });
+  }), agentIds(selectedAgents), lock.skills[skillName]);
   if (opts._pinnedVersion) lock.skills[skillName].pinnedVersion = opts._pinnedVersion;
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);

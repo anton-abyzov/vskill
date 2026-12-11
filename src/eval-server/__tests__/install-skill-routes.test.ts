@@ -457,6 +457,56 @@ describe("runMultiInstallJob — desktop SSE contract", () => {
         version: "1.2.3",
         source: "marketplace:jorgemuza/orbit#qmetry",
         scope: "project",
+        agents: ["codex"],
+      });
+      expect(lock.skills.qmetry).not.toHaveProperty("versionDeclared");
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("1792: merges the agents an earlier install recorded and marks a missing version", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "multi-install-agents-"));
+    try {
+      await fs.writeFile(
+        path.join(tmp, "vskill.lock"),
+        JSON.stringify({
+          version: 1,
+          agents: ["claude-code"],
+          skills: {
+            noversion: {
+              version: "1.0.0",
+              sha: "x",
+              tier: "VERIFIED",
+              installedAt: "2026-01-01T00:00:00.000Z",
+              source: "github:o/r",
+              agents: ["claude-code"],
+            },
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      const job = await runMultiInstallJob({
+        identifier: "o/r/noversion",
+        skill: {
+          name: "noversion",
+          description: "No version",
+          body: "Body.",
+          originalFrontmatter: "name: noversion\ndescription: No version",
+        },
+        agentIds: ["codex"],
+        scope: "project",
+        projectRoot: tmp,
+      });
+      await waitForDone(job);
+      const lock = JSON.parse(await fs.readFile(path.join(tmp, "vskill.lock"), "utf-8")) as {
+        skills: Record<string, { version: string; versionDeclared?: boolean; agents?: string[] }>;
+      };
+      expect(lock.skills.noversion).toMatchObject({
+        version: "1.0.0",
+        versionDeclared: false,
+        agents: ["claude-code", "codex"],
       });
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });

@@ -6,6 +6,8 @@ import {
   readFrontmatterVersion,
   bumpPatch,
   resolveVersion,
+  resolveLockVersion,
+  withVersionDeclared,
 } from "./version.js";
 
 // ---------------------------------------------------------------------------
@@ -201,5 +203,49 @@ describe("resolveVersion", () => {
     });
 
     expect(result).toBe("1.0.0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1792: resolveLockVersion / withVersionDeclared
+// ---------------------------------------------------------------------------
+describe("resolveLockVersion", () => {
+  const withVersion = "---\nname: s\nmetadata:\n  version: 2.1.0\n---\n# S\n";
+  const without = "---\nname: s\n---\n# S\n";
+
+  it("uses the pinned version first", () => {
+    expect(resolveLockVersion(withVersion, "3.0.0")).toEqual({ version: "3.0.0", declared: true });
+  });
+
+  it("uses the frontmatter version when nothing is pinned", () => {
+    expect(resolveLockVersion(withVersion)).toEqual({ version: "2.1.0", declared: true });
+    expect(resolveLockVersion(withVersion, "")).toEqual({ version: "2.1.0", declared: true });
+    expect(resolveLockVersion(withVersion, null)).toEqual({ version: "2.1.0", declared: true });
+  });
+
+  it("falls back to the 1.0.0 placeholder as not declared", () => {
+    expect(resolveLockVersion(without)).toEqual({ version: "1.0.0", declared: false });
+    expect(resolveLockVersion("# no frontmatter")).toEqual({ version: "1.0.0", declared: false });
+  });
+
+  it("treats a non-semver frontmatter version as not declared, like before", () => {
+    expect(resolveLockVersion("---\nversion: latest\n---\n")).toEqual({ version: "1.0.0", declared: false });
+  });
+});
+
+describe("withVersionDeclared", () => {
+  it("marks an entry as not declared", () => {
+    expect(withVersionDeclared({ version: "1.0.0" }, false)).toEqual({ version: "1.0.0", versionDeclared: false });
+  });
+
+  it("returns a declared entry without the field unchanged", () => {
+    const entry = { version: "2.0.0" };
+    expect(withVersionDeclared(entry, true)).toBe(entry);
+  });
+
+  it("clears an earlier mark once declared", () => {
+    const out = withVersionDeclared({ version: "2.0.0", versionDeclared: false }, true);
+    expect(out).toEqual({ version: "2.0.0" });
+    expect(out).not.toHaveProperty("versionDeclared");
   });
 });

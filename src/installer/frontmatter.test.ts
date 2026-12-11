@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
+import { parse as parseYaml } from "yaml";
 import {
   ensureFrontmatter,
   stripClaudeFields,
+  stripTopLevelKeys,
   validateSkillNameStrict,
   extractDescription,
   quoteYAMLValue,
@@ -455,5 +457,136 @@ describe("ensureFrontmatter — dollar patterns in content", () => {
     const out = ensureFrontmatter(content, "my-skill", true);
     expect(out).toContain('cost: "$1 and $\'"');
     expect(out.startsWith("---\nname: my-skill\n")).toBe(true);
+  });
+});
+
+describe("stripClaudeFields — value blocks", () => {
+  const frontmatterOf = (out: string): Record<string, unknown> => {
+    const m = out.match(/^---\n([\s\S]*?)\n---/);
+    expect(m).toBeTruthy();
+    return parseYaml(m![1], { strict: true, uniqueKeys: true }) as Record<string, unknown>;
+  };
+
+  it("drops a block list under allowed-tools", () => {
+    const content = [
+      "---",
+      "name: s",
+      "version: 1.0.12",
+      "allowed-tools:",
+      "  - Read",
+      "  - Write",
+      "metadata:",
+      "  version: 1.4.0",
+      "---",
+      "body",
+    ].join("\n");
+    const out = stripClaudeFields(content, "s");
+    expect(out).toBe("---\nname: s\nversion: 1.0.12\nmetadata:\n  version: 1.4.0\n---\nbody");
+    const fm = frontmatterOf(out);
+    expect(fm.version).toBe("1.0.12");
+    expect(fm.metadata).toEqual({ version: "1.4.0" });
+  });
+
+  it("drops a column-0 block list", () => {
+    const content = "---\nname: s\nallowed-tools:\n- Read\n- Write\ndescription: d\n---\nbody";
+    const out = stripClaudeFields(content, "s");
+    expect(out).toBe("---\nname: s\ndescription: d\n---\nbody");
+  });
+
+  it("drops a flow list on one line and across lines", () => {
+    expect(stripClaudeFields("---\nname: s\nallowed-tools: [Read, Write]\nversion: 2.0.0\n---\nb", "s")).toBe(
+      "---\nname: s\nversion: 2.0.0\n---\nb",
+    );
+    expect(
+      stripClaudeFields("---\nname: s\nallowed-tools: [Read,\n  Write]\nversion: 2.0.0\n---\nb", "s"),
+    ).toBe("---\nname: s\nversion: 2.0.0\n---\nb");
+  });
+
+  it("drops a folded scalar with its lines", () => {
+    const content = "---\nname: s\nargument-hint: >\n  first line\n\n  second line\ndescription: d\n---\nb";
+    const out = stripClaudeFields(content, "s");
+    expect(out).toBe("---\nname: s\ndescription: d\n---\nb");
+    expect(frontmatterOf(out)).toEqual({ name: "s", description: "d" });
+  });
+
+  it("drops the key when it is the last line before ---", () => {
+    const content = "---\nname: s\ndescription: d\nallowed-tools:\n  - Read\n  - Bash\n---\n# Body";
+    const out = stripClaudeFields(content, "s");
+    expect(out).toBe("---\nname: s\ndescription: d\n---\n# Body");
+  });
+
+  it("keeps nested keys with Claude-only names", () => {
+    const content = "---\nname: s\nmetadata:\n  model: opus\n  context: fork\n  version: 1.4.0\n---\nb";
+    const out = stripClaudeFields(content, "s");
+    expect(out).toBe(content);
+    expect(frontmatterOf(out).metadata).toEqual({ model: "opus", context: "fork", version: "1.4.0" });
+  });
+
+  it("keeps a blank line that separates the dropped block from the next key", () => {
+    const content = "---\nname: s\nallowed-tools:\n  - Read\n\ndescription: d\n---\nb";
+    expect(stripClaudeFields(content, "s")).toBe("---\nname: s\n\ndescription: d\n---\nb");
+  });
+
+  it("drops a column-0 comment inside the dropped block and keeps one before the next key", () => {
+    const content = "---\nname: a\nallowed-tools:\n# tools\n  - Read\nversion: 1.0.0\n---\nb";
+    const out = stripClaudeFields(content, "a");
+    expect(out).toBe("---\nname: a\nversion: 1.0.0\n---\nb");
+    expect(frontmatterOf(out)).toEqual({ name: "a", version: "1.0.0" });
+    const kept = "---\nname: a\nmodel: opus\n# about the version\nversion: 1.0.0\n---\nb";
+    expect(stripClaudeFields(kept, "a")).toBe("---\nname: a\n# about the version\nversion: 1.0.0\n---\nb");
+    expect(stripClaudeFields(out, "a")).toBe(out);
+  });
+
+  it("finds the closing delimiter as a line, not a --- inside a value", () => {
+    const content = "---\nname: a\ndescription: x---y\nmodel: opus\n---\nbody --- text";
+    const out = stripClaudeFields(content, "a");
+    expect(out).toBe("---\nname: a\ndescription: x---y\n---\nbody --- text");
+    expect(frontmatterOf(out)).toEqual({ name: "a", description: "x---y" });
+  });
+
+  it("is idempotent on block values", () => {
+    const content = "---\nname: s\nmodel: opus\nallowed-tools:\n  - Read\n  - Write\nversion: 1.0.12\n---\nb";
+    const first = stripClaudeFields(content, "s");
+    expect(stripClaudeFields(first, "s")).toBe(first);
+  });
+
+  it("parses strictly to the same values as the source minus the stripped keys", () => {
+    const content = [
+      "---",
+      "name: obsidian-brain",
+      "version: 1.0.12",
+      "allowed-tools:",
+      "  - Read",
+      "  - Write",
+      "model: opus",
+      "metadata:",
+      "  version: 1.4.0",
+      "---",
+      "body",
+    ].join("\n");
+    const fm = frontmatterOf(stripClaudeFields(content, "obsidian-brain"));
+    expect(fm).toEqual({ name: "obsidian-brain", version: "1.0.12", metadata: { version: "1.4.0" } });
+  });
+});
+
+describe("stripTopLevelKeys", () => {
+  it("returns the block unchanged for an empty key list", () => {
+    const block = "\nname: s\nmodel: opus\n";
+    expect(stripTopLevelKeys(block, [])).toBe(block);
+  });
+
+  it("only drops the listed keys", () => {
+    expect(stripTopLevelKeys("\nname: s\nmodel: opus\ncontext: fork\n", ["model"])).toBe(
+      "\nname: s\ncontext: fork\n",
+    );
+  });
+
+  it("does not drop a key that only shares a prefix", () => {
+    expect(stripTopLevelKeys("\nmodels: many\nmodel: opus\n", ["model"])).toBe("\nmodels: many\n");
+  });
+
+  it("drops a multiline flow collection whose closing bracket sits at column 0", () => {
+    const block = "\nname: s\nallowed-tools: [\n  Read,\n  Write\n]\nhooks: {\n  a: b\n}  # end\ndescription: d\n";
+    expect(stripTopLevelKeys(block, ["allowed-tools", "hooks"])).toBe("\nname: s\ndescription: d\n");
   });
 });

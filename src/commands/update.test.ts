@@ -123,10 +123,15 @@ vi.mock("../scanner/index.js", () => ({
 // ---------------------------------------------------------------------------
 const mockResolveVersion = vi.hoisted(() => vi.fn().mockReturnValue("2.0.0"));
 const mockExtractFrontmatterVersion = vi.hoisted(() => vi.fn().mockReturnValue(undefined));
-vi.mock("../utils/version.js", () => ({
-  resolveVersion: (...args: unknown[]) => mockResolveVersion(...args),
-  extractFrontmatterVersion: (...args: unknown[]) => mockExtractFrontmatterVersion(...args),
-}));
+vi.mock("../utils/version.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/version.js")>();
+  return {
+    resolveVersion: (...args: unknown[]) => mockResolveVersion(...args),
+    extractFrontmatterVersion: (...args: unknown[]) => mockExtractFrontmatterVersion(...args),
+    withVersionDeclared: actual.withVersionDeclared,
+    setFrontmatterVersion: actual.setFrontmatterVersion,
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Mock output (suppress console noise)
@@ -981,6 +986,20 @@ describe("updateCommand — user-level lock (~/.agents/vskill.lock)", () => {
     expect(legacy.skills["removed-by-hand"].sha).toBe("old-removed-by-hand");
     expect(logs.join("\n")).toContain(`removed-by-hand: in ${join(os.homedir(), "vskill.lock")} but not on disk`);
   });
+
+  it("1792: a shared ~/.agents/skills copy does not count as on disk for a Claude Code only entry", async () => {
+    const lock = lockWith(["claude-only"]);
+    (lock.skills["claude-only"] as Record<string, unknown>).agents = ["claude-code"];
+    mockReadLockfile.mockImplementation((dir?: string) => (dir === globalDir ? lock : null));
+    const shared = join(os.homedir(), ".agents", "skills", "claude-only", "SKILL.md");
+    mockExistsSync.mockImplementation((p: unknown) => String(p) === shared);
+
+    const { updateCommand } = await import("./update.js");
+    await updateCommand(undefined, { global: true });
+
+    expect(mockInstallSymlink).not.toHaveBeenCalled();
+    expect(logs.join("\n")).toContain("claude-only: in");
+  });
 });
 
 describe("updateCommand — user-level plugin entries", () => {
@@ -1137,5 +1156,196 @@ describe("skillInstallDirs", () => {
       join(home, ".cursor", "skills", "foo"),
       join(home, ".agents", "skills", "foo"),
     ]);
+  });
+});
+
+describe("updateCommand — recorded agents and declared version (1792)", () => {
+  const lockWith = (entry: Record<string, unknown>) => ({
+    version: 1,
+    agents: ["claude-code", "cursor"],
+    skills: {
+      frontend: {
+        version: "1.0.0",
+        sha: "aaa111bbb222",
+        tier: "VERIFIED",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        source: "github:test/repo",
+        ...entry,
+      },
+    },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const writtenEntry = () => mockWriteLockfile.mock.calls[0][0].skills.frontend as Record<string, unknown>;
+  const installedIds = () => mockInstallSymlink.mock.calls[0][2].map((a: { id: string }) => a.id);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    githubVisibility.clear();
+    gitOrigins.clear();
+    (await import("../lib/repo-visibility.js"))._resetRepoVisibilityForTests();
+    mockDetectInstalledAgents.mockResolvedValue(MOCK_AGENTS);
+    mockFetchFromSource.mockResolvedValue(UPDATED_FETCH_RESULT);
+    mockResolveVersion.mockReturnValue("2.0.0");
+    mockExtractFrontmatterVersion.mockReturnValue(undefined);
+    mockRunTier1Scan.mockReturnValue({ verdict: "PASS", score: 100, findings: [] });
+    mockInstallSymlink.mockReturnValue([]);
+    mockExistsSync.mockReturnValue(false);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("keeps a Claude Code only entry Claude Code only", async () => {
+    const lock = lockWith({ agents: ["claude-code"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["claude-code"]);
+    expect(writtenEntry().agents).toEqual(["claude-code"]);
+  });
+
+  it("targets every detected agent for an entry without recorded agents, and adds no field", async () => {
+    const lock = lockWith({});
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["claude-code", "cursor"]);
+    expect(writtenEntry()).not.toHaveProperty("agents");
+    expect(writtenEntry()).not.toHaveProperty("versionDeclared");
+  });
+
+  it("ignores recorded agents that are not detected on this machine", async () => {
+    const lock = lockWith({ agents: ["cursor", "gemini-cli"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["cursor"]);
+    expect(writtenEntry().agents).toEqual(["cursor", "gemini-cli"]);
+  });
+
+  it("skips the entry when --agent selects none of its recorded agents", async () => {
+    const lock = lockWith({ agents: ["claude-code"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", { agent: "cursor" });
+
+    expect(mockInstallSymlink).not.toHaveBeenCalled();
+    expect(writtenEntry()).toEqual(lock.skills.frontend);
+  });
+
+  it("keeps versionDeclared false while the source still declares no version", async () => {
+    const lock = lockWith({ versionDeclared: false });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(writtenEntry().versionDeclared).toBe(false);
+  });
+
+  it("clears versionDeclared once the source declares a version", async () => {
+    mockExtractFrontmatterVersion.mockReturnValue("2.0.0");
+    const lock = lockWith({ versionDeclared: false });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(writtenEntry().version).toBe("2.0.0");
+    expect(writtenEntry()).not.toHaveProperty("versionDeclared");
+  });
+});
+
+describe("updateCommand — the shared .agents/skills copy follows the entry's agents (1792)", () => {
+  // Cursor reads the shared folder in both scopes; Claude Code does not.
+  const AGENTS = [
+    MOCK_AGENTS[0],
+    { ...MOCK_AGENTS[1], readsSharedSkills: { project: true, global: true } },
+  ];
+  const lockWith = (entry: Record<string, unknown>) => ({
+    version: 1,
+    agents: ["claude-code", "cursor"],
+    skills: {
+      frontend: {
+        version: "1.0.0",
+        sha: "aaa111bbb222",
+        tier: "VERIFIED",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        source: "github:test/repo",
+        files: ["SKILL.md", "old.md"],
+        ...entry,
+      },
+    },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const sharedPart = join(".agents", "skills", "frontend");
+  const touchedShared = () => [
+    ...mockUnlinkSync.mock.calls.map((c) => String(c[0])),
+    ...mockWriteFileSync.mock.calls.map((c) => String(c[0])),
+  ].filter((p) => p.includes(sharedPart));
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    githubVisibility.clear();
+    gitOrigins.clear();
+    (await import("../lib/repo-visibility.js"))._resetRepoVisibilityForTests();
+    mockDetectInstalledAgents.mockResolvedValue(AGENTS);
+    // The new version drops old.md, so it is a ghost in every copy.
+    mockFetchFromSource.mockResolvedValue({ ...UPDATED_FETCH_RESULT, files: { "SKILL.md": UPDATED_CONTENT } });
+    mockResolveVersion.mockReturnValue("2.0.0");
+    // On-disk SKILL.md says 1.0.0, so the version sync would rewrite it.
+    mockExtractFrontmatterVersion.mockImplementation((s: string) => (s === "on-disk" ? "1.0.0" : undefined));
+    mockReadFileSync.mockReturnValue("on-disk");
+    mockRunTier1Scan.mockReturnValue({ verdict: "PASS", score: 100, findings: [] });
+    mockInstallSymlink.mockReturnValue([]);
+    // Every agent folder, and the shared one, holds a SKILL.md.
+    mockExistsSync.mockImplementation((p: unknown) => String(p).endsWith("SKILL.md"));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("leaves the shared copy alone for a Claude Code only entry", async () => {
+    mockReadLockfile.mockImplementation(() => lockWith({ agents: ["claude-code"] }));
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(mockInstallSymlink).toHaveBeenCalled();
+    expect(touchedShared()).toEqual([]);
+  });
+
+  it("updates the shared copy when the entry's agents include a shared reader", async () => {
+    mockReadLockfile.mockImplementation(() => lockWith({ agents: ["cursor"] }));
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(touchedShared().length).toBeGreaterThan(0);
+  });
+
+  it("still updates the shared copy for an entry without recorded agents", async () => {
+    mockDetectInstalledAgents.mockResolvedValue([MOCK_AGENTS[0]]);
+    mockReadLockfile.mockImplementation(() => lockWith({}));
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(touchedShared().length).toBeGreaterThan(0);
+  });
+});
+
+describe("skillInstallDirs — shared folder opt-out (1792)", () => {
+  it("omits the shared copy when told the entry's agents do not use it", async () => {
+    const { skillInstallDirs } = await import("./update.js");
+    expect(skillInstallDirs([MOCK_AGENTS[0]], "/proj", "foo", false, false)).toEqual([
+      join("/proj", ".claude/skills", "foo"),
+    ]);
+  });
+
+  it("decides shared use from the entry's agents and scope", async () => {
+    const { entryUsesSharedSkills } = await import("./update.js");
+    const shared = { id: "x", localSkillsDir: ".x", readsSharedSkills: { project: true, global: false } };
+    const own = { id: "claude-code", localSkillsDir: ".claude/skills" };
+    expect(entryUsesSharedSkills({}, [own], false)).toBe(true);
+    expect(entryUsesSharedSkills({ agents: ["claude-code"] }, [own], false)).toBe(false);
+    expect(entryUsesSharedSkills({ agents: ["x"] }, [shared], false)).toBe(true);
+    expect(entryUsesSharedSkills({ agents: ["x"] }, [shared], true)).toBe(false);
   });
 });

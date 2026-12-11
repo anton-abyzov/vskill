@@ -3,6 +3,9 @@
 // SKILL.md hash differs, even when the registry (which lags) reports none.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFakeNetwork, type FakeRepo } from "./helpers/fake-network.js";
 
 type Lock = { version: number; agents: string[]; skills: Record<string, Record<string, unknown>>; createdAt: string };
@@ -89,7 +92,13 @@ function lockWith(content: string, commit: string): Lock {
 }
 
 let out: string[];
+// `update` works in the folder it is run from. Run it in an empty one, so the
+// version it writes back never lands in a real `sw-do` skill above this repo.
+const startDir = process.cwd();
+let workDir: string;
 beforeEach(() => {
+  workDir = mkdtempSync(join(tmpdir(), "vskill-update-outdated-"));
+  process.chdir(workDir);
   vi.resetModules();
   state.lock = null;
   state.written = null;
@@ -105,6 +114,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  process.chdir(startDir);
+  rmSync(workDir, { recursive: true, force: true });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

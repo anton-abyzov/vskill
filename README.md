@@ -386,6 +386,12 @@ Full changelog → [github.com/anton-abyzov/vskill/releases](https://github.com/
 
 <br/>
 
+## Related projects
+
+- [Persi, from the makers of SpecWeave](https://persi.dev/): a free desktop app for Mac, Windows and Linux, with iPhone and Android apps. It plans your work and runs coding agents such as Claude Code, Codex, Copilot and Gemini on your own machines and subscriptions.
+
+<br/>
+
 ## Contributing
 
 Issues and PRs welcome at [github.com/anton-abyzov/vskill](https://github.com/anton-abyzov/vskill). To submit a skill to the registry, see [verified-skill.com/docs/submitting](https://verified-skill.com/docs/submitting).

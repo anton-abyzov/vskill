@@ -94,11 +94,11 @@ function lockWith(content: string, commit: string): Lock {
 let out: string[];
 // `update` works in the folder it is run from. Run it in an empty one, so the
 // version it writes back never lands in a real `sw-do` skill above this repo.
-const startDir = process.cwd();
-let workDir: string;
+let workDir: string | undefined;
 beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), "vskill-update-outdated-"));
-  process.chdir(workDir);
+  const dir = workDir;
+  vi.spyOn(process, "cwd").mockImplementation(() => dir);
   vi.resetModules();
   state.lock = null;
   state.written = null;
@@ -114,10 +114,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.chdir(startDir);
-  rmSync(workDir, { recursive: true, force: true });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  if (workDir) rmSync(workDir, { recursive: true, force: true });
+  workDir = undefined;
 });
 
 describe("AC-07: update writes the new sourceCommitSha", () => {

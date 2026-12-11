@@ -584,4 +584,9 @@ describe("stripTopLevelKeys", () => {
   it("does not drop a key that only shares a prefix", () => {
     expect(stripTopLevelKeys("\nmodels: many\nmodel: opus\n", ["model"])).toBe("\nmodels: many\n");
   });
+
+  it("drops a multiline flow collection whose closing bracket sits at column 0", () => {
+    const block = "\nname: s\nallowed-tools: [\n  Read,\n  Write\n]\nhooks: {\n  a: b\n}  # end\ndescription: d\n";
+    expect(stripTopLevelKeys(block, ["allowed-tools", "hooks"])).toBe("\nname: s\ndescription: d\n");
+  });
 });

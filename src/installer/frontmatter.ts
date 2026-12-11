@@ -304,8 +304,9 @@ export function parseTargetAgents(content: string): string[] | undefined {
 /** True when a frontmatter line belongs to the value of the key above it. */
 function isContinuationLine(line: string): boolean {
   // Indented lines (block lists, nested maps, folded or literal scalars, wrapped
-  // flow lists) and column-0 sequence items both belong to the previous key.
-  return /^[ \t]/.test(line) || line === "-" || line.startsWith("- ");
+  // flow lists) and column-0 sequence items both belong to the previous key,
+  // as does a column-0 `]` or `}` closing a multiline flow collection.
+  return /^[ \t]/.test(line) || line === "-" || line.startsWith("- ") || /^[\]}][ \t]*(#.*)?$/.test(line);
 }
 
 /** A blank line or a column-0 YAML comment: neither ends a value block by itself. */

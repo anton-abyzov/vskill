@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.24] - 2026-12-11
+
+### Changed
+
+- The lock file records which agents a skill was installed for (`agents`) and the version the skill itself declares (`versionDeclared`). `vskill update` now leaves the shared `.agents/skills` copy alone for a skill installed for Claude Code only.
+- Stripping Claude-only keys from a skill's frontmatter touches top-level keys only and handles a list that closes with `]` at the start of a line.
+
 ## [1.2.23] - 2026-12-05
 
 ### Fixed

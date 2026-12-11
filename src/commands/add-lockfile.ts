@@ -10,7 +10,7 @@
 import type { SkillLockEntry } from "../lockfile/types.js";
 
 export interface BuildGitHubInstallLockEntryArgs {
-  /** Resolved skill version (frontmatter `version:` or "1.0.0" fallback). */
+  /** Resolved skill version (frontmatter `version:` or "1.0.0" fallback, see resolveLockVersion). */
   version: string;
   /** SHA of the SKILL.md content (for ghost-file detection on update). */
   sha: string;
@@ -41,6 +41,8 @@ export interface BuildGitHubInstallLockEntryArgs {
   files?: string[];
   /** 0932: tier decided against the registry (lib/registry-tier.ts); UNSCANNED when unknown. */
   tier?: "VERIFIED" | "UNSCANNED";
+  /** 1792: `false` when `version` is the placeholder because the source declared none. */
+  versionDeclared?: boolean;
 }
 
 export function buildGitHubInstallLockEntry(
@@ -68,6 +70,9 @@ export function buildGitHubInstallLockEntry(
   }
   if (args.pluginName) {
     entry.sourcePluginName = args.pluginName;
+  }
+  if (args.versionDeclared === false) {
+    entry.versionDeclared = false;
   }
   return entry;
 }

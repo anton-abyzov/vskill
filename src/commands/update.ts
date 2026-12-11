@@ -26,7 +26,9 @@ import {
   resolveVersion,
   extractFrontmatterVersion,
   setFrontmatterVersion,
+  withVersionDeclared,
 } from "../utils/version.js";
+import { entryAgents } from "../lockfile/entry-agents.js";
 
 /**
  * 0765: Return true when `a` is a strictly greater semver than `b`. Falls
@@ -441,6 +443,13 @@ async function updateTarget(
       console.log(dim(`${name}: in ${join(target.dir, "vskill.lock")} but not on disk — skipping; reinstall it with ${cyan("vskill install")} or remove the entry`));
       continue;
     }
+    // 1792: an entry that records its agents is updated for those only
+    // (e.g. a `--agent claude-code` install stays Claude Code only).
+    const entryTargets = entryAgents(entry, agents);
+    if (entryTargets.length === 0) {
+      console.log(dim(`${name}: installed for ${(entry.agents ?? []).join(", ")}; none of them is selected here, skipping`));
+      continue;
+    }
 
     const parsed = parseSource(entry.source ?? "");
     const spin = spinner(`Checking ${name}`);
@@ -516,8 +525,9 @@ async function updateTarget(
         }
 
         if (platformResult && isVersionGreater(platformResult.version, entry.version)) {
-          syncFrontmatterVersionAfterUpdate(agents, projectRoot, name, platformResult.version, global);
-          lock.skills[name] = {
+          syncFrontmatterVersionAfterUpdate(entryTargets, projectRoot, name, platformResult.version, global);
+          // 1792: a platform version is declared; clears a placeholder mark.
+          lock.skills[name] = withVersionDeclared({
             ...entry,
             version: platformResult.version,
             // Canonical (string-mode) sha — heals legacy map-mode entries.
@@ -525,7 +535,7 @@ async function updateTarget(
             tier: platformResult.tier || entry.tier,
             installedAt: new Date().toISOString(),
             ...commitField(result.sourceCommitSha),
-          };
+          }, true);
           console.log(
             `${bold(name)}: ${dim(entry.version)} -> ${green(platformResult.version)} ${dim("(metadata-only bump)")}`,
           );
@@ -586,7 +596,7 @@ async function updateTarget(
 
       // 8. Ghost file cleanup (every agent folder plus the canonical
       // .agents/skills copy) + install via canonical installer
-      for (const skillDir of skillInstallDirs(agents, projectRoot, name, global)) {
+      for (const skillDir of skillInstallDirs(entryTargets, projectRoot, name, global)) {
         try {
           cleanupGhostFiles(skillDir, entry.files, newFileKeys);
         } catch {
@@ -612,7 +622,7 @@ async function updateTarget(
         installSymlink(
           name,
           result.content,
-          agents,
+          entryTargets,
           { global, projectRoot },
           agentFiles,
         );
@@ -626,7 +636,7 @@ async function updateTarget(
       // Defense-in-depth: enforce SKILL.md naming after update. Project
       // scope only: the user-level dirs hold skills vskill did not install.
       if (!global) {
-        for (const agent of agents) {
+        for (const agent of entryTargets) {
           const agentBase = join(projectRoot, agent.localSkillsDir);
           ensureSkillMdNaming(agentBase);
         }
@@ -638,10 +648,14 @@ async function updateTarget(
       // upstream HEAD is at 1.0.2 frontmatter but we resolved 1.0.3 from
       // the platform), the file stays stale and the Studio header keeps
       // showing the old version after update.
-      syncFrontmatterVersionAfterUpdate(agents, projectRoot, name, newVersion, global);
+      syncFrontmatterVersionAfterUpdate(entryTargets, projectRoot, name, newVersion, global);
 
-      // 9. Update lockfile entry — preserve source and all existing fields
-      lock.skills[name] = {
+      // 9. Update lockfile entry — preserve source and all existing fields.
+      // 1792: only an entry marked as placeholder is re-checked; others keep
+      // their shape (no field is added).
+      const versionDeclared = entry.versionDeclared !== false ||
+        !!extractFrontmatterVersion(result.content) || (parsed.type === "registry" && !!result.version);
+      lock.skills[name] = withVersionDeclared({
         ...entry,
         version: newVersion,
         sha: result.sha,
@@ -650,7 +664,7 @@ async function updateTarget(
         files: newFileKeys,
         // 0932: the commit the new content came from (was left stale).
         ...commitField(result.sourceCommitSha),
-      };
+      }, versionDeclared);
 
       updated++;
     } catch (err) {

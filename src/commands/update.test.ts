@@ -123,10 +123,14 @@ vi.mock("../scanner/index.js", () => ({
 // ---------------------------------------------------------------------------
 const mockResolveVersion = vi.hoisted(() => vi.fn().mockReturnValue("2.0.0"));
 const mockExtractFrontmatterVersion = vi.hoisted(() => vi.fn().mockReturnValue(undefined));
-vi.mock("../utils/version.js", () => ({
-  resolveVersion: (...args: unknown[]) => mockResolveVersion(...args),
-  extractFrontmatterVersion: (...args: unknown[]) => mockExtractFrontmatterVersion(...args),
-}));
+vi.mock("../utils/version.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/version.js")>();
+  return {
+    resolveVersion: (...args: unknown[]) => mockResolveVersion(...args),
+    extractFrontmatterVersion: (...args: unknown[]) => mockExtractFrontmatterVersion(...args),
+    withVersionDeclared: actual.withVersionDeclared,
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Mock output (suppress console noise)
@@ -1137,5 +1141,102 @@ describe("skillInstallDirs", () => {
       join(home, ".cursor", "skills", "foo"),
       join(home, ".agents", "skills", "foo"),
     ]);
+  });
+});
+
+describe("updateCommand — recorded agents and declared version (1792)", () => {
+  const lockWith = (entry: Record<string, unknown>) => ({
+    version: 1,
+    agents: ["claude-code", "cursor"],
+    skills: {
+      frontend: {
+        version: "1.0.0",
+        sha: "aaa111bbb222",
+        tier: "VERIFIED",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        source: "github:test/repo",
+        ...entry,
+      },
+    },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const writtenEntry = () => mockWriteLockfile.mock.calls[0][0].skills.frontend as Record<string, unknown>;
+  const installedIds = () => mockInstallSymlink.mock.calls[0][2].map((a: { id: string }) => a.id);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    githubVisibility.clear();
+    gitOrigins.clear();
+    (await import("../lib/repo-visibility.js"))._resetRepoVisibilityForTests();
+    mockDetectInstalledAgents.mockResolvedValue(MOCK_AGENTS);
+    mockFetchFromSource.mockResolvedValue(UPDATED_FETCH_RESULT);
+    mockResolveVersion.mockReturnValue("2.0.0");
+    mockExtractFrontmatterVersion.mockReturnValue(undefined);
+    mockRunTier1Scan.mockReturnValue({ verdict: "PASS", score: 100, findings: [] });
+    mockInstallSymlink.mockReturnValue([]);
+    mockExistsSync.mockReturnValue(false);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("keeps a Claude Code only entry Claude Code only", async () => {
+    const lock = lockWith({ agents: ["claude-code"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["claude-code"]);
+    expect(writtenEntry().agents).toEqual(["claude-code"]);
+  });
+
+  it("targets every detected agent for an entry without recorded agents, and adds no field", async () => {
+    const lock = lockWith({});
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["claude-code", "cursor"]);
+    expect(writtenEntry()).not.toHaveProperty("agents");
+    expect(writtenEntry()).not.toHaveProperty("versionDeclared");
+  });
+
+  it("ignores recorded agents that are not detected on this machine", async () => {
+    const lock = lockWith({ agents: ["cursor", "gemini-cli"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(installedIds()).toEqual(["cursor"]);
+    expect(writtenEntry().agents).toEqual(["cursor", "gemini-cli"]);
+  });
+
+  it("skips the entry when --agent selects none of its recorded agents", async () => {
+    const lock = lockWith({ agents: ["claude-code"] });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", { agent: "cursor" });
+
+    expect(mockInstallSymlink).not.toHaveBeenCalled();
+    expect(writtenEntry()).toEqual(lock.skills.frontend);
+  });
+
+  it("keeps versionDeclared false while the source still declares no version", async () => {
+    const lock = lockWith({ versionDeclared: false });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(writtenEntry().versionDeclared).toBe(false);
+  });
+
+  it("clears versionDeclared once the source declares a version", async () => {
+    mockExtractFrontmatterVersion.mockReturnValue("2.0.0");
+    const lock = lockWith({ versionDeclared: false });
+    mockReadLockfile.mockImplementation(() => lock);
+    const { updateCommand } = await import("./update.js");
+    await updateCommand("frontend", {});
+
+    expect(writtenEntry().version).toBe("2.0.0");
+    expect(writtenEntry()).not.toHaveProperty("versionDeclared");
   });
 });

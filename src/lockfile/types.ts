@@ -35,6 +35,16 @@ export interface SkillLockEntry {
   /** Skill folders a plugin install wrote (`pluginDir` entries); doctor finds the plugin by them. */
   skills?: string[];
   /**
+   * 1792: agent ids this entry was installed for. `update` keeps to them.
+   * Absent on entries written before 1792: every detected agent is a target.
+   */
+  agents?: string[];
+  /**
+   * 1792: `false` when the source declared no version and `version` is the
+   * "1.0.0" placeholder. Absent when the source declared one.
+   */
+  versionDeclared?: boolean;
+  /**
    * Installed from a private GitHub repo. Such skills are only ever updated
    * from that repo: no registry fallback, no registry lookups, no telemetry.
    */

@@ -7,13 +7,14 @@ const SKILL_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
 /** Single lowercase alphanumeric character (valid 1-char skill name) */
 const SINGLE_CHAR_RE = /^[a-z0-9]$/;
 
-/** Claude Code-specific frontmatter fields that non-Claude agents don't support */
-const CLAUDE_FIELD_PATTERNS = [
-  /^user-invoc?k?able\s*:.*\n?/gm,
-  /^allowed-tools\s*:.*\n?/gm,
-  /^model\s*:.*\n?/gm,
-  /^argument-hint\s*:.*\n?/gm,
-  /^context\s*:.*\n?/gm,
+/** Claude Code-specific top-level frontmatter keys that non-Claude agents don't support */
+export const CLAUDE_ONLY_KEYS: readonly string[] = [
+  "user-invocable",
+  "user-invokable",
+  "allowed-tools",
+  "model",
+  "argument-hint",
+  "context",
 ];
 
 /** Detects `name:` field at the start of a line in frontmatter */
@@ -300,6 +301,63 @@ export function parseTargetAgents(content: string): string[] | undefined {
   return agents.length > 0 ? agents : undefined;
 }
 
+/** True when a frontmatter line belongs to the value of the key above it. */
+function isContinuationLine(line: string): boolean {
+  // Indented lines (block lists, nested maps, folded or literal scalars, wrapped
+  // flow lists) and column-0 sequence items both belong to the previous key.
+  return /^[ \t]/.test(line) || line === "-" || line.startsWith("- ");
+}
+
+/** A blank line or a column-0 YAML comment: neither ends a value block by itself. */
+function isBlankOrComment(line: string): boolean {
+  return line.trim() === "" || line.startsWith("#");
+}
+
+/**
+ * Remove top-level YAML keys from a frontmatter block, together with their
+ * value block. Line-based: drops a matching column-0 `key:` line and every
+ * following line that continues its value, until the next top-level line.
+ * Blank lines inside the dropped block go with it; a blank line that only
+ * separates the block from the next key stays. Nested keys (`metadata.model`)
+ * are never touched. The final segment (the text before the closing `---`)
+ * is always kept so the block's trailing newline survives.
+ */
+export function stripTopLevelKeys(block: string, keys: readonly string[]): string {
+  if (keys.length === 0) return block;
+  const keySet = new Set(keys);
+  const lines = block.split("\n");
+  const out: string[] = [];
+  let skipping = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const isLast = i === lines.length - 1;
+
+    if (skipping && !isLast) {
+      if (isContinuationLine(line)) continue;
+      if (isBlankOrComment(line)) {
+        // Drop a blank or column-0 comment line only when the dropped value
+        // continues after it.
+        let j = i + 1;
+        while (j < lines.length - 1 && isBlankOrComment(lines[j])) j++;
+        if (j < lines.length - 1 && isContinuationLine(lines[j])) continue;
+      }
+      skipping = false;
+    } else if (skipping) {
+      skipping = false;
+    }
+
+    const keyMatch = /^([A-Za-z0-9_-]+)[ \t]*:/.exec(line);
+    if (!isLast && keyMatch && keySet.has(keyMatch[1])) {
+      skipping = true;
+      continue;
+    }
+    out.push(line);
+  }
+
+  return out.join("\n");
+}
+
 /**
  * Strip Claude Code-specific frontmatter fields for non-Claude agents.
  * Removes: user-invocable, allowed-tools, model, argument-hint, context.
@@ -313,15 +371,15 @@ export function stripClaudeFields(content: string, skillName: string): string {
     return `---\nname: ${skillName}\ndescription: ${quoteYAMLValue(desc)}\n---\n\n${normalized}`;
   }
 
-  const endIdx = normalized.indexOf("---", 3);
-  if (endIdx === -1) return normalized;
+  // The closing delimiter is a line of its own: a `---` inside a value is not it.
+  const closing = /\n---[ \t]*(?:\n|$)/.exec(normalized.slice(3));
+  if (!closing) return normalized;
+  const endIdx = 3 + closing.index + 1;
 
   let fmBlock = normalized.substring(3, endIdx);
   const body = normalized.substring(endIdx + 3);
 
-  for (const pattern of CLAUDE_FIELD_PATTERNS) {
-    fmBlock = fmBlock.replace(pattern, "");
-  }
+  fmBlock = stripTopLevelKeys(fmBlock, CLAUDE_ONLY_KEYS);
 
   // Collapse consecutive blank lines left by field removal
   fmBlock = fmBlock.replace(/\n{3,}/g, "\n\n");

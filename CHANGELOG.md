@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.25] - 2026-12-16
+
+### Added
+
+- In Skill Studio, open a source skill under Authoring and choose Tests → Improve with exact answers. Compare edits against frozen examples with a local Ollama model, then check the finalist on a separate holdout. The original skill stays unchanged.
+
 ## [1.2.24] - 2026-12-11
 
 ### Changed

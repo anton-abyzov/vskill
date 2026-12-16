@@ -401,3 +401,14 @@ Inside this repo dependency install scripts are disabled (`.npmrc`): run `npm ci
 ## License
 
 MIT
+
+### Local experiments in Skill Studio
+
+Open a source skill in **Tests → Improve with exact answers**. Use this for short canonical outputs such as classification labels. Use regular evaluations for prose, tools and integration work.
+
+1. Enter an installed local Ollama GGUF model name. Studio uses loopback port 11434. It never pulls a model or switches provider. Use a trusted local server with cloud features disabled.
+2. Enter development cases or draft them with the model. Correct the answers against independent evidence. Supply a separate holdout from different real examples. Each set takes 2–4 JSON objects with string fields `prompt` and `expected`, including at least two distinct answers. Remove sensitive content first.
+3. Review and freeze the cases. **Compare edits** runs three trials per case, matching the full reply after trimming outer whitespace and normalizing line endings. Mixed pass/fail results block that version. Each proposal may append one instruction. It must fix at least one case without losing any. The first rejected edit stops the search.
+4. Only after selection, Studio runs the original and finalist on the same holdout. It requires a stable original and a perfect finalist. Inspect any candidate for memorization, unsafe instructions and trade-offs before copying. No skill, benchmark or evaluation file is changed.
+
+The run stops after two proposals, 62 generation calls or ten minutes. You can cancel it. Models see individual holdout prompts during validation only. Rotate those cases before another experiment. Small samples cannot prove generalization. Rerun the broader suite before adopting an edit.

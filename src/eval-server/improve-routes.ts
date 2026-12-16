@@ -4,6 +4,7 @@
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { localExperiment } from "../eval/experiment.js";
 import type { Router } from "./router.js";
 import { sendJson, readBody } from "./router.js";
 import { resolveSkillDir } from "./skill-resolver.js";
@@ -19,6 +20,23 @@ import { submitSkillUpdateEvent } from "./platform-proxy.js";
 
 export function registerImproveRoutes(router: Router, rootArg: string | (() => string)): void {
   const getRoot = typeof rootArg === "function" ? rootArg : () => rootArg;
+  let experimenting = false;
+  router.post("/api/experiments/exact", async (req, res) => {
+    if (experimenting) return sendJson(res, { error: "Another experiment is running." }, 409, req);
+    experimenting = true;
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    try {
+      const input = await readBody(req) as Parameters<typeof localExperiment>[0];
+      const result = await localExperiment(input, controller.signal);
+      if (!res.destroyed) sendJson(res, result, 200, req);
+    } catch (error) {
+      if (!res.destroyed) sendJson(res, { error: error instanceof Error ? error.message : "Experiment failed" }, 400, req);
+    } finally {
+      experimenting = false;
+    }
+  });
+
   // POST /api/skills/:plugin/:skill/improve
   router.post("/api/skills/:plugin/:skill/improve", async (req, res, params) => {
     const root = getRoot();

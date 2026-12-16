@@ -1,3 +1,4 @@
+import { Experiment } from "./Experiment";
 import { useState, useCallback, useEffect, useMemo, useRef, Fragment } from "react";
 import { useWorkspace } from "./WorkspaceContext";
 import { api } from "../../api";
@@ -163,10 +164,16 @@ export function TestsPanel({ embedded = false }: TestsPanelProps = {}) {
     generateEvals(testType ? { testType } : undefined);
   }, [generateEvals]);
 
+  const experiment = canEdit && !embedded && state.skillContent
+    ? <Experiment key={JSON.stringify([state.plugin, state.skill, state.skillContent])} skill={state.skillContent} />
+    : null;
+
   // Empty state (or validation error)
   if (!evals || allCases.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-full gap-4 px-8">
+      <div className="flex flex-col h-full overflow-auto">
+        {experiment}
+      <div className="flex flex-col items-center justify-center gap-4 px-8 my-auto">
         <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ background: evalsError ? "var(--red-muted)" : "var(--accent-muted)" }}>
           {evalsError ? (
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--red)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -269,6 +276,7 @@ export function TestsPanel({ embedded = false }: TestsPanelProps = {}) {
           />
         )}
       </div>
+      </div>
     );
   }
 
@@ -303,6 +311,7 @@ export function TestsPanel({ embedded = false }: TestsPanelProps = {}) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      {experiment}
       {readOnlyBanner}
       <div className="eval-cases-grid">
       {/* Left: Case list */}

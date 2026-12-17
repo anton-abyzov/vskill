@@ -1,6 +1,6 @@
 ---
 name: hillclimb
-description: "Improve anything you can measure, one verified change at a time: CI and build time, test flakiness, bundle size, latency, cost, a prompt, a skill or an agent. Sets a goal metric, guardrails and a noise floor, takes a baseline, then loops: diagnose, predict, change one thing, measure, keep only what beats the noise without breaking a guardrail. Works in any host and model (Claude Code, Codex, Copilot, Gemini, Cursor, OpenCode) with plain shell and files, needs no API key, and ships a zero-dependency comparator. Pairs with whatever eval you have: a test suite, a benchmark, `vskill eval`, or Claude's built-in build-eval. Use when asked to hill-climb, optimize, speed up, tune, make something cheaper or less flaky, run an improvement loop, or check whether a change really helped."
+description: "Improve anything you can measure, one verified change at a time: CI and build time, test flakiness, bundle size, latency, cost, a prompt, a skill or an agent. Sets a goal metric, guardrails and a noise floor, takes a baseline, then loops: diagnose, predict, change one thing, measure, keep only what beats the noise without breaking a guardrail. Works in any host and model (Claude Code, Codex, Copilot, Gemini, Cursor, OpenCode) with plain shell and files, needs no API key, and ships a zero-dependency comparator. Pairs with whatever eval you have: a test suite, a benchmark, `vskill eval`, or an eval builder your host already ships. Use when asked to hill-climb, optimize, speed up, tune, make something cheaper or less flaky, run an improvement loop, or check whether a change really helped."
 version: 1.0.0
 license: MIT
 repository: anton-abyzov/vskill
@@ -21,20 +21,20 @@ Write these five things down in `hillclimb.json` (next to your results, not in m
 1. **Goal metric.** One number and its direction: seconds to green, failures per 100 runs, kB shipped, pass rate. Not two numbers.
 2. **Guardrails.** Metrics that must not get worse while the goal improves: test count, pass rate, coverage of required checks, cost, quality score. A goal with no guardrail gets gamed.
 3. **The eval.** One command that prints a scorecard as flat JSON (`{"p50Seconds": 832, "failureRate": 0.08}`). The same input must give the same scorecard.
-4. **Noise floor.** Run the eval at least 3 times on the unchanged baseline. A gain smaller than the spread between those runs is not a gain.
+4. **Noise floor.** Run the eval at least 3 times on the unchanged baseline. A gain smaller than the spread between those runs (highest minus lowest) is not a gain.
 5. **Off limits.** What may not change: required checks, public behaviour, the eval itself, the held-out cases.
 
 ```json
 {
   "goal": { "metric": "p50Seconds", "direction": "lower", "minGain": 0.05 },
   "guardrails": [
-    { "metric": "failureRate", "direction": "lower", "tolerance": 0.02 },
+    { "metric": "failureRate", "direction": "lower", "absTolerance": 0.02 },
     { "metric": "testsRun", "direction": "higher", "tolerance": 0 }
   ]
 }
 ```
 
-`minGain` and `tolerance` are relative (0.05 is 5%). `tolerance` is how much worse a guardrail may get before the change is refused.
+`minGain` and `tolerance` are relative to the baseline (0.05 is 5%). `absTolerance` is in the metric's own unit; use it for rates and for anything whose baseline can be 0. They say how much worse a guardrail may get before the change is refused. A stated tolerance is exact: `"tolerance": 0` refuses any drop. A guardrail with neither falls back to the baseline's spread.
 
 ## Pick the eval, cheapest first
 
@@ -42,8 +42,8 @@ Write these five things down in `hillclimb.json` (next to your results, not in m
 |---|---|---|
 | Time, size, count, rate, cost | A script over logs, an API or a benchmark | None |
 | Right or wrong against known answers | Your test suite, or exact and rule-based checks | None |
-| A skill's behaviour | `vskill eval run <skill>` with `evals/evals.json` | A judge, through a subscription CLI |
-| A prompt or app on a Claude model | Claude Code: `/claude-api build-eval`, then `/claude-api hillclimb` | A judge, see below |
+| A skill's behaviour | `vskill eval run <plugin>/<skill>` with `evals/evals.json` | A judge, through a subscription CLI |
+| A prompt or an app that calls a model | An eval set with graded cases; if your host ships an eval builder, start from it | A judge, see below |
 | Open-ended quality | A rubric graded by a fixed judge, plus spot checks by a person | A judge |
 
 Prefer a deterministic eval. It is free, repeatable and cannot be flattered. Use a model judge only for what code cannot grade.
@@ -69,7 +69,7 @@ One round, in this order:
 
 Stop when two rounds in a row are `same`, when the goal is met, or when the next idea needs to weaken a guardrail. Then report the baseline, the final scorecard and the rounds table.
 
-`compare.mjs` is in this skill's folder. Baseline and candidate may each be one scorecard or an array of scorecards from repeated runs; with arrays it uses the median and takes the noise floor from the baseline's spread.
+`compare.mjs` is in this skill's folder. Baseline and candidate may each be one scorecard or an array of scorecards from repeated runs; with arrays it uses the median and takes the noise floor from the baseline's spread. The goal must move by more than both `minGain` and that spread. It prints every row with its `delta`, `threshold` and `status`, and exits 3 on bad input.
 
 ## Rules that keep it honest
 
@@ -87,8 +87,8 @@ A deterministic eval needs no model, so any agent can run the loop and nothing i
 
 - **Keep the judge fixed** for the whole climb. A new judge means a new baseline.
 - **Use a different model family for the judge than for the author** when you can, so one model's taste does not grade itself.
-- **Run it on a subscription, not a metered key, unless the owner approved spend.** `vskill eval` picks the provider from `VSKILL_EVAL_PROVIDER`: `claude-cli` (the default), `codex-cli` and `gemini-cli` run the signed-in CLI and need no API key; `anthropic`, `openai` and `openrouter` bill per token. Check how each CLI bills on your account before a long run, and state the provider in the report.
-- **Choosing a Claude model.** The strongest model you have proposes and diagnoses (Opus by default; Fable for the hardest causes). A cheaper fixed model can judge in bulk (Sonnet, or Haiku for simple rubrics). Measure cost per accepted round, not per call.
+- **Run it on a subscription, not a metered key, unless the owner approved spend.** `vskill eval` picks the provider from `VSKILL_EVAL_PROVIDER`: `claude-cli` (the default), `codex-cli` and `gemini-cli` run the signed-in CLI and need no API key; `ollama` and `lm-studio` run local models; `anthropic`, `openai` and `openrouter` bill per token. Check how each CLI bills on your account before a long run, and state the provider in the report.
+- **Choosing models.** The strongest model you have proposes and diagnoses; a cheaper fixed model can judge in bulk. On Claude that is Opus by default (Fable for the hardest causes) with Sonnet or Haiku as the judge; other families split the same way. Measure cost per accepted round, not per call.
 - **Budget first.** Estimate calls per round times rounds before starting, and stop at the budget.
 
 ## Worked example: CI time
@@ -99,7 +99,7 @@ Goal: median seconds from push to all required checks green, lower. Guardrails: 
 2. Diagnose: the slowest job spends 176 of 440 s deleting unused toolchains while 85 GB is free.
 3. Predict: guard the cleanup behind a free-space check, expect about 176 s less on that job and no change to the checks that run.
 4. Change, open the pull request, read its own runs, merge.
-5. Collect at least 30 green runs, compare. `accept` only if the median moved by more than the spread and every required check still ran.
+5. Collect at least 30 runs, failed ones included, so the failure rate is measured and not filtered out. Compare. `accept` only if the median time to green moved by more than the spread, the failure rate did not rise and every required check still ran.
 
 The same shape fits a prompt (goal: pass rate on the tuning set; guardrails: held-out pass rate, tokens per answer), a bundle (goal: kB; guardrails: tests, Lighthouse score) or a flaky suite (goal: failures per 100 runs; guardrails: test count, runtime).
 

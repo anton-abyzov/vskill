@@ -3,7 +3,7 @@
 // Usage: node compare.mjs --spec hillclimb.json --baseline baseline.json --candidate candidate.json
 // A baseline or candidate file holds one flat scorecard object, or an array of them from repeated runs.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const median = (xs) => {
@@ -23,45 +23,61 @@ function samples(cards, metric, label) {
   });
 }
 
-// Relative change in the "better" direction: positive is better, negative is worse.
-function gain(base, cand, direction) {
-  if (direction !== "lower" && direction !== "higher")
-    throw new Error(`direction must be "lower" or "higher", got "${direction}"`);
-  const delta = direction === "lower" ? base - cand : cand - base;
-  if (base === 0) return delta === 0 ? 0 : Math.sign(delta) * Infinity;
-  return delta / Math.abs(base);
-}
+const DIRECTIONS = new Set(["lower", "higher"]);
 
 function fraction(value, name) {
-  const v = value ?? 0;
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new Error(`${name} must be a number of 0 or more`);
-  return v;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    throw new Error(`${name} must be a number of 0 or more`);
+  return value;
+}
+
+function checkMetric(m, name) {
+  if (!m || typeof m !== "object") throw new Error(`${name} must be an object`);
+  if (typeof m.metric !== "string" || m.metric === "") throw new Error(`${name}.metric must be a non-empty string`);
+  if (!DIRECTIONS.has(m.direction)) throw new Error(`${name}.direction must be "lower" or "higher"`);
 }
 
 export function compare(spec, baseline, candidate) {
-  if (!spec?.goal?.metric) throw new Error("spec.goal.metric is required");
-  const rows = [];
+  checkMetric(spec?.goal, "goal");
+  const guardrails = spec.guardrails ?? [];
+  if (!Array.isArray(guardrails)) throw new Error("guardrails must be an array");
+  guardrails.forEach((g, i) => checkMetric(g, `guardrails[${i}]`));
+
+  // Everything is decided on absolute values, so a baseline of 0 needs no special case.
   const measure = (m, kind) => {
     const b = samples(baseline, m.metric, "baseline");
     const c = samples(candidate, m.metric, "candidate");
     const base = median(b);
     const cand = median(c);
-    // Noise floor: half the baseline's spread, relative to its median. Zero with a single run.
-    const noise = base === 0 ? 0 : (Math.max(...b) - Math.min(...b)) / 2 / Math.abs(base);
-    return { kind, metric: m.metric, direction: m.direction, baseline: base, candidate: cand, gain: gain(base, cand, m.direction), noise };
+    const delta = m.direction === "lower" ? base - cand : cand - base; // positive is better
+    return {
+      kind,
+      metric: m.metric,
+      direction: m.direction,
+      baseline: base,
+      candidate: cand,
+      delta,
+      gain: base === 0 ? null : delta / Math.abs(base),
+      noise: Math.max(...b) - Math.min(...b), // the baseline's full spread; 0 with a single run
+    };
   };
 
+  const rows = [];
   const goal = measure(spec.goal, "goal");
-  const need = Math.max(fraction(spec.goal.minGain, "goal.minGain"), goal.noise);
-  goal.status = goal.gain > need ? "better" : goal.gain < -need ? "worse" : "same";
-  goal.threshold = need;
+  const minGain = fraction(spec.goal.minGain ?? 0, "goal.minGain");
+  goal.threshold = Math.max(minGain * Math.abs(goal.baseline), goal.noise);
+  goal.status = goal.delta > goal.threshold ? "better" : goal.delta < -goal.threshold ? "worse" : "same";
   rows.push(goal);
 
-  for (const g of spec.guardrails ?? []) {
+  for (const [i, g] of guardrails.entries()) {
     const row = measure(g, "guardrail");
-    const allow = Math.max(fraction(g.tolerance, `guardrail ${g.metric} tolerance`), row.noise);
-    row.status = row.gain < -allow ? "worse" : "ok";
-    row.threshold = allow;
+    // A stated tolerance is exact, also when it is 0. Only a guardrail with none falls back to the noise.
+    const stated = g.tolerance !== undefined || g.absTolerance !== undefined;
+    row.threshold = stated
+      ? fraction(g.tolerance ?? 0, `guardrails[${i}].tolerance`) * Math.abs(row.baseline) +
+        fraction(g.absTolerance ?? 0, `guardrails[${i}].absTolerance`)
+      : row.noise;
+    row.status = row.delta < -row.threshold ? "worse" : "ok";
     rows.push(row);
   }
 
@@ -81,7 +97,16 @@ function main(argv) {
   return result.verdict === "accept" ? 0 : result.verdict === "same" ? 1 : 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// An installed skill is often a symlink: compare real paths, or a linked run would do nothing and exit 0.
+const isMain = (() => {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {

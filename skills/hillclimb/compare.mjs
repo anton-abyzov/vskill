@@ -59,28 +59,33 @@ export function compare(spec, baseline, candidate) {
       delta,
       gain: base === 0 ? null : delta / Math.abs(base),
       noise: Math.max(...b) - Math.min(...b), // the baseline's full spread; 0 with a single run
+      // Float slack, so 0.08 to 0.10 counts as exactly 0.02 and not 0.020000000000000004.
+      eps: 1e-9 * Math.max(1, Math.abs(base), Math.abs(cand)),
     };
   };
 
+  // True when a move is past the row's threshold by more than float slack.
+  const over = (row, move) => move > row.threshold + row.eps;
   const rows = [];
   const goal = measure(spec.goal, "goal");
   const minGain = fraction(spec.goal.minGain ?? 0, "goal.minGain");
   goal.threshold = Math.max(minGain * Math.abs(goal.baseline), goal.noise);
-  goal.status = goal.delta > goal.threshold ? "better" : goal.delta < -goal.threshold ? "worse" : "same";
+  goal.status = over(goal, goal.delta) ? "better" : over(goal, -goal.delta) ? "worse" : "same";
   rows.push(goal);
 
   for (const [i, g] of guardrails.entries()) {
     const row = measure(g, "guardrail");
     // A stated tolerance is exact, also when it is 0. Only a guardrail with none falls back to the noise.
-    const stated = g.tolerance !== undefined || g.absTolerance !== undefined;
+    const stated = g.tolerance != null || g.absTolerance != null;
     row.threshold = stated
       ? fraction(g.tolerance ?? 0, `guardrails[${i}].tolerance`) * Math.abs(row.baseline) +
         fraction(g.absTolerance ?? 0, `guardrails[${i}].absTolerance`)
       : row.noise;
-    row.status = row.delta < -row.threshold ? "worse" : "ok";
+    row.status = over(row, -row.delta) ? "worse" : "ok";
     rows.push(row);
   }
 
+  for (const row of rows) delete row.eps;
   const broken = rows.filter((r) => r.status === "worse").map((r) => r.metric);
   const verdict = broken.length ? "worse" : goal.status === "better" ? "accept" : "same";
   return { verdict, broken, rows };

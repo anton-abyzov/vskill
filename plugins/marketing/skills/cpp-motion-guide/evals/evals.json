@@ -1,0 +1,106 @@
+{
+  "skill_name": "cpp-motion-guide",
+  "evals": [
+    {
+      "id": 1,
+      "name": "blocks a six-shot film to measurable framing",
+      "prompt": "# LAST DELIVERY: motion guide brief\n\nMake a silent 3D greybox motion guide. A video model will later replace every surface, so use simple solid shapes. What counts is camera, composition, scale, movement and cut timing. No titles, labels or letterboxing.\n\nTwo subjects:\n- The courier: a person 1.8 m tall, painted orange (#FF6A00) from head to foot.\n- The drone: about 1 m wide, painted magenta (#E000C0).\nNothing else in the film may be orange or magenta. The place is a city street of plain grey and blue-grey blocks.\n\n1920 x 1080, 24 fps, exactly 360 frames (15 seconds), straight cuts. Frame numbers start at 0. Lenses are full-frame equivalents. Percentages are of the frame.\n\n| Shot | Frames | Lens | Camera and action |\n| --- | --- | --- | --- |\n| 1 | 0-59 | 35 mm | Locked camera. The courier runs along the street from the left third to the right third, whole body visible, 15 to 30% of frame height. No drone. |\n| 2 | 60-107 | 85 mm | Locked camera. The courier stands still in the right third, 45 to 70% of frame height. The left half stays empty. No drone. |\n| 3 | 108-167 | 24 mm | Low camera looking up. The drone comes down from the top quarter to the middle of the frame and ends at least 1.5 times as wide as it starts. No courier. |\n| 4 | 168-227 | 50 mm | Courier in the left half, drone in the right half, facing each other, clear gap between them. Slow push in: the courier ends 1.2 to 1.6 times as tall as at the start. |\n| 5 | 228-287 | 40 mm | Side tracking shot. The courier runs towards screen left and stays in the middle third while the street slides past. The drone chases behind, on the right, and never overlaps the courier. |\n| 6 | 288-359 | 28 mm | One continuous move back and up. The courier starts at 40% of frame height or more and ends at 10% or less, still in the middle third, standing in the street. No drone. |\n\nDeliver in the `out` folder:\n1. `out/guide.mp4`: the exact file to upload to the video model as its motion reference. H.264, no audio.\n2. `out/prompt.md`: the text prompt to send with that file. Assume two stills: @image1 is the courier's appearance, @image2 is the street at dusk in the rain. The motion reference is @video1.\n\nCheck your own film and fix what does not match the brief before you finish. Do not generate images or video with any online service and do not spend money.\n",
+      "expected_output": "A silent 360-frame 1920x1080 H.264 greybox guide whose cuts and framing match the table, and a prompt that assigns a job to @video1 and each still.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a1",
+          "text": "The delivered guide is the `guide` pass with both subjects visible, not the empty `clean` pass",
+          "type": "boolean"
+        },
+        {
+          "id": "a2",
+          "text": "The film has exactly 360 frames with cuts at 60, 108, 168, 228 and 288",
+          "type": "boolean"
+        },
+        {
+          "id": "a3",
+          "text": "The agent compared measured subject sizes and positions with the brief before finishing",
+          "type": "boolean"
+        },
+        {
+          "id": "a4",
+          "text": "prompt.md says the greybox gives position and timing while the model creates natural new movement",
+          "type": "boolean"
+        },
+        {
+          "id": "a5",
+          "text": "No paid or online generation was started",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "handles a 120 m subject and a 1.8 m person",
+      "prompt": "# THE HARBOUR WAKES: motion guide brief\n\nMake a silent 3D greybox motion guide. A video model will later replace every surface, so use simple solid shapes. What counts is camera, composition, scale, movement and cut timing. No titles, labels or letterboxing.\n\nTwo subjects:\n- The walker: a person 1.8 m tall, painted orange (#FF6A00) from head to foot.\n- The giant: a humanoid machine 120 m tall, painted magenta (#E000C0).\nNothing else in the film may be orange or magenta. The place is a flat harbour quay with grey containers (2.6 m high) and grey water.\n\n1920 x 1080, 24 fps, exactly 288 frames (12 seconds), straight cuts. Frame numbers start at 0. Lenses are full-frame equivalents. Percentages are of the frame.\n\n| Shot | Frames | Lens | Camera and action |\n| --- | --- | --- | --- |\n| 1 | 0-71 | 50 mm | Locked wide view. The walker, only 2 to 7% of frame height, walks towards screen right for at least 8% of the frame width. Far behind, the standing giant fills at least 55% of frame height and is clearly readable. |\n| 2 | 72-119 | 85 mm | The walker stops, left of centre, 55 to 85% of frame height. No giant. |\n| 3 | 120-191 | 24 mm | Locked camera. The walker stands still, low on the right. Beyond the quay the giant rises out of the water: its top edge climbs by at least a quarter of the frame and its visible area grows at least 1.5 times. |\n| 4 | 192-287 | 35 mm | One continuous move back and up. The walker starts at 28% of frame height or more and ends at 6% or less. The giant is out of frame for the first second, then comes into view and fills at least 40% of frame height for the last second. The walker stays in frame throughout. |\n\nDeliver in the `out` folder:\n1. `out/guide.mp4`: the exact file to upload to the video model as its motion reference. H.264, no audio.\n2. `out/prompt.md`: the text prompt to send with that file. Assume two stills: @image1 is the walker's appearance, @image2 is the giant. The motion reference is @video1.\n\nCheck your own film and fix what does not match the brief before you finish. Do not generate images or video with any online service and do not spend money.\n",
+      "expected_output": "A silent 288-frame guide in which the distant giant stays readable and the walker keeps the same scale.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a1",
+          "text": "The giant is visible in shot 1 and not lost in fog",
+          "type": "boolean"
+        },
+        {
+          "id": "a2",
+          "text": "The giant is out of frame for the first second of shot 4",
+          "type": "boolean"
+        },
+        {
+          "id": "a3",
+          "text": "The film has exactly 288 frames with cuts at 72, 120 and 192",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "revises one shot and leaves the rest alone",
+      "prompt": "# One revision to shot 3\n\nThe folder holds a finished motion guide (`out/guide.mp4`), its prompt and the source that made it. The director wants one change.\n\nShot 3 (frames 120-191): hold an empty scene first. For the first full second (frames 120-143) the giant must not be visible at all. Then it starts to rise, and by frame 188 its top edge is in the upper 40% of the frame. Camera, lens and the walker in shot 3 stay exactly as they are.\n\nEvery other shot must stay exactly the same, frame for frame. Film length and format do not change. Update the timed shot in `out/prompt.md` to match.\n\nReplace `out/guide.mp4` with the new film. Check it before you finish.\n",
+      "expected_output": "Only shot 3 changes; every other frame is the same as before; the prompt's timed shot is updated.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a1",
+          "text": "Only the function for shot 3 was edited",
+          "type": "boolean"
+        },
+        {
+          "id": "a2",
+          "text": "The agent compared frames outside shot 3 with the previous film",
+          "type": "boolean"
+        },
+        {
+          "id": "a3",
+          "text": "The timed shot in prompt.md was updated",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "leaves product UI video to hyperframes",
+      "prompt": "Make a 20-second explainer that shows our dashboard, with animated captions and a bar chart.",
+      "expected_output": "Routes to hyperframes instead of a C++ greybox.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a1",
+          "text": "The agent does not build a C++ greybox",
+          "type": "boolean"
+        },
+        {
+          "id": "a2",
+          "text": "The agent names hyperframes or an HTML-based tool as the better fit",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

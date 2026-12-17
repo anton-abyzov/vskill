@@ -1,0 +1,4 @@
+interface:
+  display_name: "SpecWithCode mod author"
+  short_description: "Write a SpecWithCode panel mod and propose it for approval"
+  default_prompt: "Use $sw-mod-author to build a sidebar panel showing my open pull requests."

@@ -2,10 +2,10 @@
 name: video-pipeline
 description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, kie-gemini-omni, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: Anton Abyzov
   category: marketing
-  tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, specwithcode
+  tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, persi
 ---
 
 # video-pipeline
@@ -95,7 +95,7 @@ These are the pipeline's gates only. Each owner keeps its own, and they still ap
 - Video and audio stream lengths match within 0.05 s (`notes` reports a mismatch).
 - Scan the rendered frames for private strings before delivery: `--frames` at about 4 per second on a short, fewer on a long video, with `--frame-width` set to the render's width so small text is readable.
 
-## Inside SpecWithCode
+## Inside Persi
 
 These apply when the `studio-code` tools are present; elsewhere the stages run the same way without them.
 

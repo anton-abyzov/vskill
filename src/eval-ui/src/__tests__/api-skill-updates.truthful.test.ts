@@ -101,7 +101,7 @@ describe("pin and fleet client", () => {
     expect(ok.results).toEqual([{ machine: "m1", ok: true, installedVersion: "1.0.0" }]);
 
     mockFetch.mockResolvedValue(
-      new Response(JSON.stringify({ ok: false, notAvailable: true, error: "fleet skills is not available on this SpecWithCode yet." }), { status: 501 }),
+      new Response(JSON.stringify({ ok: false, notAvailable: true, error: "fleet skills is not available in this Persi version yet." }), { status: 501 }),
     );
     const na = await api.pushSkillToFleet("p", "foo", "1.0.0", true);
     expect(na).toEqual(expect.objectContaining({ ok: false, notAvailable: true }));

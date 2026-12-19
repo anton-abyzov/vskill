@@ -13,7 +13,7 @@ interface Props {
  * skill, shown under the Update action in the skill detail.
  *
  * - Pin / Unpin edits the vskill.lock entry Studio resolves for the root.
- * - "Push to all machines" appears only when the SpecWithCode CLI
+ * - "Push to all machines" appears only when the Persi CLI
  *   (`specweave-studio`) is on this machine. It installs the chosen version on
  *   every fleet machine through `specweave-studio fleet skills --all` and
  *   lists each machine's result.
@@ -199,7 +199,7 @@ export function SkillVersionControls({ skill }: Props) {
           </div>
           {fleet && !fleet.skillsSupported && !pushResults && !pushError && (
             <div style={{ color: "var(--text-tertiary)", fontSize: 11 }} data-testid="skill-push-fleet-note">
-              {fleet.message ?? "This SpecWithCode may not support fleet skills yet."}
+              {fleet.message ?? "This Persi version may not support fleet skills yet."}
             </div>
           )}
           {pushError && (

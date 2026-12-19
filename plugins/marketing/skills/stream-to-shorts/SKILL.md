@@ -2,7 +2,7 @@
 name: stream-to-shorts
 description: "Turn a multi-hour livestream or other unscripted recording into many fast vertical shorts. Covers a census of what the stream really contains, scored moment mining, shorts-mode cuts (speech at 0.0 s, pauses cut to 0.3 s, a change on screen every 1.5 s), a stacked layout (face, title bar, full-bleed screen), word-by-word captions, voice-first audio, per-platform exports, independent checks before scheduling, a spaced schedule and a retention log. Ships scripts for the cut, captions, contact sheets, layout, privacy, audio and caption checks, exports, a schedule planner and a post helper that redacts credentials. Use for 'cut shorts from my stream', 'clips from this VOD', 'reels from the livestream', 'my shorts are too slow'. Not for scripted recordings with retakes (hyperframes-best-practices), one designed reel (hyperframes) or one long video (video-pipeline)."
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
   author: Anton Abyzov
   category: marketing
   tags: video, shorts, livestream, vertical, captions, ffmpeg, whisper, scheduling, retention, privacy
@@ -188,7 +188,7 @@ python3 <SKILL_DIR>/scripts/retention_log.py decide retention-log.csv --account 
 
 After each fire time, confirm the post is live on the right account with the right file and title, and record its URL. Read the numbers at 24 and 72 hours and let the decision rule say what happens next: double down on a winner, give a loser a new first 2 seconds on platforms where it has not run, release or drop a held variant. Judge the format after 20 to 30 clips, not after one; the only earlier stop is a median viewed vs swiped under 60% after 10 posts. `references/retention.md` has the columns and the rule.
 
-## Inside SpecWithCode
+## Inside Persi
 
 These apply when the `studio-code` tools are present.
 

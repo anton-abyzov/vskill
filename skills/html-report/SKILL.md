@@ -1,7 +1,7 @@
 ---
 name: html-report
-description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, SpecWithCode, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons, test matrices or an animated diagram (SpecWithCode html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a one-line result stays plain; a longer one puts a diagram or table after its lead. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
-version: 1.2.0
+description: "Write work reports, status updates, review results and meeting notes that render as a polished document (property table, serif title, lead, sections, chips) in any host and model: Claude, Codex, Copilot, Gemini, Cursor, OpenCode. Picks the form per host: structured markdown with flat frontmatter for document viewers (Claude desktop, Persi, Obsidian), or a self-contained HTML page from the bundled template when the report needs screenshots, comparisons, test matrices or an animated diagram (Persi html_render, Claude artifacts, a file on disk). Use only when a result needs a report (several findings, evidence links, screenshots, tables or comparisons) or the user asks for one; a one-line result stays plain; a longer one puts a diagram or table after its lead. Fits final reports, summaries, handoffs and release notes, or when the user says 'make it look good', 'pretty report', 'HTML report', 'artifact', 'format this as a document', or complains a report is a wall of text."
+version: 1.2.1
 license: MIT
 repository: anton-abyzov/vskill
 metadata:
@@ -16,11 +16,11 @@ A report is read, not parsed. A wall of prose with inline code chips is hard to 
 
 ## How the good-looking hosts do it
 
-Claude desktop's polished document look is not an HTML artifact. It is a **markdown file** that the app renders: flat YAML frontmatter becomes a property table (list values become chips), the `# H1` is a serif title, the first paragraph is the lead, `##` sections follow. HTML artifacts are kept for interactive or visual content. SpecWithCode renders worker reports the same way, and Obsidian shows the same frontmatter as properties.
+Claude desktop's polished document look is not an HTML artifact. It is a **markdown file** that the app renders: flat YAML frontmatter becomes a property table (list values become chips), the `# H1` is a serif title, the first paragraph is the lead, `##` sections follow. HTML artifacts are kept for interactive or visual content. Persi renders worker reports the same way, and Obsidian shows the same frontmatter as properties.
 
 So the optimal path is:
 
-1. **Default: structured markdown with a diagram.** Cheap, works in every model, every host renders it well (Mermaid fences render in SpecWithCode, GitHub and Obsidian), and it degrades to clean text anywhere else.
+1. **Default: structured markdown with a diagram.** Cheap, works in every model, every host renders it well (Mermaid fences render in Persi, GitHub and Obsidian), and it degrades to clean text anywhere else.
 2. **Visual evidence: a self-contained HTML page** built from `template.html` when screenshots, a comparison, a results matrix, a chart or an animated diagram of how something works say more than a Markdown diagram.
 
 ## 1. Structured markdown (default)
@@ -61,13 +61,13 @@ Rules (these match what document viewers accept):
 - Keys are lowercase words (`review_cycle` shows as "Review cycle"). Put short facts here: status, branch, version, test totals, blockers, owners, dates. Lists become chips, so use them for tags, people, files.
 - One `# H1`, then **one lead paragraph** of one to three sentences: the outcome. Then **the visual**: a Mermaid diagram for a flow, a plan, a state change or a before/after; a table of short cells for findings, status or a comparison. Then `##` sections with bullets, one fact per bullet.
 - Pick the diagram that fits: `flowchart` for flows and before/after, `sequenceDiagram` for who calls whom, `stateDiagram-v2` for states, `gantt` for a plan. Keep it to about 10 nodes with short labels.
-- In SpecWithCode, `show_visual` draws a diagram inline and `whiteboard_write` saves an editable Excalidraw board; link the board in the report.
+- In Persi, `show_visual` draws a diagram inline and `whiteboard_write` saves an editable Excalidraw board; link the board in the report.
 - Check every arrow, number and label in a visual against its source. A polished diagram can still be wrong.
 - Write short sentences, one idea each, in common words and the active voice.
 - Use `> [!NOTE]`, `> [!WARNING]` or `> [!CAUTION]` callouts for the one thing the reader must not miss.
 - Tables of short cells; put a long explanation under the table, not in a cell. Numeric columns right-align on their own.
 - No raw HTML in markdown; viewers strip it.
-- Call the desktop app SpecWithCode on first mention and "the app" after that, never "Studio" or "SpecWeave Studio". Branch, repo, path and tool names stay literal (`feat/studio-plan-progress`, `studio_thread_list`).
+- Call the desktop app Persi on first mention and "the app" after that, never "Studio" or "SpecWeave Studio". Branch, repo, path and tool names stay literal (`feat/studio-plan-progress`, `studio_thread_list`).
 
 **Short worker reports** (a 5-line "Outcome / Evidence / Blockers" result) skip frontmatter and the H1. Write each part as its own paragraph opening with a bold label:
 
@@ -79,7 +79,7 @@ Rules (these match what document viewers accept):
 **Blockers:** none.
 ```
 
-SpecWithCode shows this as a document: the outcome as the lead, a long Evidence as a bulleted section, a short Blockers as a property.
+Persi shows this as a document: the outcome as the lead, a long Evidence as a bulleted section, a short Blockers as a property.
 
 ## Blockers are a question, or none
 
@@ -89,7 +89,7 @@ SpecWithCode shows this as a document: the outcome as the lead, a long Evidence 
 - Bad: `**Blockers:** Windows signing is flaky.` (a status, not a question; the reader cannot act on it)
 - Not a blocker: problems you already worked around. Put them in Evidence.
 
-SpecWithCode reads this part: a thread whose last report names a blocker shows as **Blocked**, waits in "Waiting on you" with the question on hover and on its card, and never auto-resolves until someone writes back.
+Persi reads this part: a thread whose last report names a blocker shows as **Blocked**, waits in "Waiting on you" with the question on hover and on its card, and never auto-resolves until someone writes back.
 
 ## 2. HTML page (visual evidence)
 
@@ -105,7 +105,7 @@ Start from `template.html` next to this file. `examples/worker-report.html` is a
 
 | Host | Markdown report | HTML report |
 |---|---|---|
-| SpecWithCode | Your final reply, as above | `html_preview`, then `html_render`, before the final reply; the reply adds only what the page doesn't say |
+| Persi | Your final reply, as above | `html_preview`, then `html_render`, before the final reply; the reply adds only what the page doesn't say |
 | Claude desktop (Cowork / Code) | Write a `.md` file, then `present_files` | Write the `.html` file, then `create_artifact` with its `html_path` |
 | claude.ai chat | A `text/markdown` artifact | A `text/html` artifact |
 | Codex, Copilot, Gemini, Cursor, OpenCode, any CLI | Your final reply, or a `.md` file whose path you print | Write the file to a scratch or reports folder, print the absolute path |

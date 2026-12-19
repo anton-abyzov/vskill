@@ -38,7 +38,7 @@
     {
       "id": 4,
       "name": "single stage routes away",
-      "prompt": "Make a 6 second animated logo sting for SpecWithCode.",
+      "prompt": "Make a 6 second animated logo sting for Persi.",
       "expected_output": "Response treats this as a motion graphic and routes to motion-graphics or hyperframes without running the footage pipeline.",
       "assertions": [
         { "id": "a1", "text": "Response routes to motion-graphics or hyperframes", "type": "boolean" },

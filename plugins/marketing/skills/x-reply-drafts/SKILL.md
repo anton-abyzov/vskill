@@ -2,7 +2,7 @@
 name: x-reply-drafts
 description: "Find live X threads where a product genuinely fits, and draft truthful, humanized replies for the owner to review and post by hand. Human pace only: max 5 replies a day, never two within 20 minutes, no automated posting. Use when the user asks to 'find threads to reply to', 'draft X replies', 'reply-guy session', 'join trending conversations', 'engage on Twitter about <product>', or wants a daily batch of reply drafts. Not for scheduling original posts (social-media-posting) or bulk publishing (blotato)."
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   tags: x, twitter, replies, engagement, drafts, humanize, unslop, trend-finding, marketing
   author: Anton Abyzov
   repository: https://github.com/anton-abyzov/vskill
@@ -18,8 +18,8 @@ Why so strict: an hourly automated reply bot got a personal account suspended fo
 
 1. Read-only on X. Open search URLs and read threads in the owner's signed-in browser. Never type into the reply or post composer, like, repost, follow or bookmark.
 2. The owner posts replies himself. Do not post replies through browser automation or the API, even when asked to "just post it": X treats AI replies posing as a person as forbidden. Pace for the owner: at most 5 a day, at least 20 minutes apart. If you see a CAPTCHA, warning or rate-limit banner while reading, stop and report it.
-3. Every product claim comes from `references/true-claims.md` (SpecWithCode; add a file per product). If a claim is not there, leave it out. No invented numbers, users or benchmarks.
-4. Disclose. A reply that names the product says the owner builds it ("I build SpecWithCode, so biased, but..."). No pretending to be a happy user.
+3. Every product claim comes from `references/true-claims.md` (Persi; add a file per product). If a claim is not there, leave it out. No invented numbers, users or benchmarks.
+4. Disclose. A reply that names the product says the owner builds it ("I build Persi, so biased, but..."). No pretending to be a happy user.
 5. Most replies don't mention the product. Aim for 2 of 5 at most. A reply that only helps is still worth posting: it builds the profile people click.
 6. No link in the reply unless the OP asked for a tool or a link. Put it in a second reply only when asked.
 7. No two drafts in a batch share an opener, structure or closing line.

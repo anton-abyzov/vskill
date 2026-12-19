@@ -18,7 +18,7 @@
 //   vskill install owner/repo/skill@X -y [--global]
 // which installs and pins (0932). `pin: false` clears the pin afterwards.
 //
-// push-fleet runs the SpecWithCode CLI with a fixed argv:
+// push-fleet runs the Persi CLI with a fixed argv:
 //   specweave-studio fleet skills --all --skill owner/repo/skill --version X [--no-pin] --json
 // The skill name and version are pattern-checked before any spawn.
 // ---------------------------------------------------------------------------
@@ -33,7 +33,7 @@ import { runVskill, runCommand, lastLine, stripAnsi, type VskillRunResult } from
 import { findSkillLockEntry, writePin, type SkillLockMatch } from "./skill-lock-lookup.js";
 import { isSafeSkillName } from "./skill-update-routes.js";
 
-/** Same shape SpecWithCode's fleet contract accepts (StudioFleetSkillName). */
+/** Same shape Persi's fleet contract accepts (StudioFleetSkillName). */
 export const FLEET_SKILL_NAME_RE =
   /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
@@ -102,7 +102,7 @@ export interface FleetStatus {
 }
 
 export const FLEET_SKILLS_UNAVAILABLE =
-  "fleet skills is not available on this SpecWithCode yet. Update SpecWithCode, then try again.";
+  "fleet skills is not available in this Persi version yet. Update Persi, then try again.";
 
 export interface FleetDeps {
   /** Finds the CLI; default checks PATH, then ~/.local/bin. */
@@ -283,7 +283,7 @@ export function parseFleetSkillsOutput(stdout: string): FleetMachineResult[] | n
 
 /**
  * True when the CLI answered with help, an "unknown command" error, or only
- * its version line: on a SpecWithCode without `fleet skills`, the global
+ * its version line: on a Persi version without `fleet skills`, the global
  * `--version` flag wins and it prints `specweave-studio vX.Y.Z`, exit 0.
  */
 export function looksLikeUnknownCommand(run: VskillRunResult): boolean {

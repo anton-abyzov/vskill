@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 1126 AC-02 / AC-03: pin toggle in the skill detail, and "Push to all
-// machines" only when the SpecWithCode CLI is on this machine.
+// machines" only when the Persi CLI is on this machine.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -166,11 +166,11 @@ describe("SkillVersionControls", () => {
   it("shows the not-available message from the server", async () => {
     m.getSkillPinState.mockResolvedValue(pinState);
     m.getFleetStatus.mockResolvedValue({ available: true, skillsSupported: false, machines: null });
-    m.pushSkillToFleet.mockResolvedValue({ ok: false, notAvailable: true, error: "fleet skills is not available on this SpecWithCode yet." });
+    m.pushSkillToFleet.mockResolvedValue({ ok: false, notAvailable: true, error: "fleet skills is not available in this Persi version yet." });
     const h = await mount();
     try {
       await h.click("[data-testid='skill-push-fleet-button']");
-      expect(h.container.querySelector("[data-testid='skill-push-fleet-error']")?.textContent).toContain("not available on this SpecWithCode yet");
+      expect(h.container.querySelector("[data-testid='skill-push-fleet-error']")?.textContent).toContain("not available in this Persi version yet");
     } finally {
       h.unmount();
     }

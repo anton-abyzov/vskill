@@ -1,5 +1,5 @@
 // 1126 P1-3 / P2-8 / AC-03: pin and unpin, install an exact version, and push
-// a version to every fleet machine through the SpecWithCode CLI.
+// a version to every fleet machine through the Persi CLI.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

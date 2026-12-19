@@ -2,7 +2,7 @@
 name: x-reply-drafts
 description: "Find live X threads where a product genuinely fits, and draft truthful, humanized replies for the owner to review and post by hand. Human pace only: max 5 replies a day, never two within 20 minutes, no automated posting. Use when the user asks to 'find threads to reply to', 'draft X replies', 'reply-guy session', 'join trending conversations', 'engage on Twitter about <product>', or wants a daily batch of reply drafts. Not for scheduling original posts (social-media-posting) or bulk publishing (blotato)."
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   tags: x, twitter, replies, engagement, drafts, humanize, unslop, trend-finding, marketing
   author: Anton Abyzov
   repository: https://github.com/anton-abyzov/vskill

@@ -37,7 +37,7 @@ The take rules that stage 3 routes to cover scripted recordings with retakes. Cl
 Keep `.work/pipeline.json` in the video's project folder and update it when a stage finishes, before starting the next one:
 
 ```json
-{"video": "specwithcode-handoff-reel", "stages": {
+{"video": "persi-handoff-reel", "stages": {
   "measure": {"status": "done", "artifact": ".work/analysis.json"},
   "cut": {"status": "approved", "artifact": "master.mp4", "note": "6 takes kept, 1.1x"},
   "graphics": {"status": "in_progress", "artifact": "compositions/"}}}

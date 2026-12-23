@@ -75,6 +75,7 @@ describe("looksLikeCode", () => {
     ["an MDX page", "import { Tabs } from './tabs';\n\n# Title\n\nSome words about the topic.\nMore words here.\nAnd a closing line.\n"],
     ["YAML", "name: x\nsteps:\n  - run: npm test\n"],
     ["a requirements file", "requests==2.31.0\nnumpy>=1.26\n"],
+    ["an HTML page with an inline script", "<!DOCTYPE html>\n<html>\n<script>\nconst a = 1;\nconst b = 2;\nfunction f() {\n  return a + b;\n}\n</script>\n</html>\n"],
   ])("does not read %s as code", (_label, text) => {
     expect(looksLikeCode(text)).toBe(false);
   });

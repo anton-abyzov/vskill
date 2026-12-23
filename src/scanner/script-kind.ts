@@ -163,7 +163,8 @@ const SNIFF_LINES = 200;
  * least two statement lines, at least 60% of the meaningful lines (not blank,
  * not comments) read as statements, and at least one line only a program has
  * ('use strict', const x =, function f(, import ... from, def f():, set -e,
- * ...). JSON, CSS, YAML, MDX and prose stay prose.
+ * ...). Markup (a first line starting with "<"), JSON, CSS, YAML, MDX and
+ * prose stay prose.
  */
 export function looksLikeCode(text: string): boolean {
   if (text.startsWith("#!")) return true;
@@ -175,6 +176,8 @@ export function looksLikeCode(text: string): boolean {
     const line = raw.trim();
     if (line === "") continue;
     if (/^(?:```|~~~)/.test(line)) return false;
+    // Markup (HTML, SVG, XML) holds inline scripts and data URIs, not a program.
+    if (seen === 0 && line.startsWith("<")) return false;
     if (++seen > SNIFF_LINES) break;
     if (COMMENT_LINE.test(line)) continue;
     meaningful++;

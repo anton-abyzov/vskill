@@ -90,6 +90,8 @@ export interface BundleIdentity {
   treeHash?: string | null;
 }
 
+const APPROVED_TREE_TIERS: ReadonlySet<string> = new Set(["VERIFIED", "CERTIFIED"]);
+
 /** Match installed content against already-fetched registry versions. */
 export function matchRegistryVersion(
   versions: RegistryVersion[],
@@ -100,7 +102,9 @@ export function matchRegistryVersion(
   if (versions.length === 0) return { tier: "UNSCANNED", reason: "not_published" };
   const treeHash = isGitTreeHash(bundle.treeHash) ? bundle.treeHash.toLowerCase() : null;
   if (treeHash) {
-    const byTree = versions.find((v) => isGitTreeHash(v.bundleHash) && v.bundleHash.toLowerCase() === treeHash);
+    // Only an approved version's tree is a verified verdict (install-trust.ts verifiedTreeVersion).
+    const byTree = versions.find((v) =>
+      APPROVED_TREE_TIERS.has(v.certTier) && isGitTreeHash(v.bundleHash) && v.bundleHash.toLowerCase() === treeHash);
     if (byTree) return { tier: "VERIFIED", matchedVersion: byTree.version, latestVersion };
   }
   const hashes = skillContentHashes(content);

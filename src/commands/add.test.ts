@@ -139,6 +139,7 @@ const mockReadLocalBundle = vi.fn();
 // What the local scan says about a bundle when the platform has no verdict:
 // executable content unless a test says the bundle is docs only.
 const mockBundleFacts = vi.fn();
+const INERT_FACTS = { clean: true, docsOnly: true, reasons: [] };
 vi.mock("./bundle-gate.js", () => ({
   gateBundle: (...args: unknown[]) => mockGateBundle(...args),
   bundleFacts: (...args: unknown[]) => mockBundleFacts(...args),
@@ -351,6 +352,9 @@ beforeEach(() => {
 });
 
 describe("addCommand with --plugin option (plugin directory support)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   beforeEach(() => {
     // Plugin path hits blocklist check first — return null (not blocked)
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
@@ -954,6 +958,9 @@ describe("addCommand blocklist check (GitHub path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand blocklist check (plugin path)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   it("blocks plugin installation when plugin is on the blocklist", async () => {
     mockCheckLocalInstallSafety.mockResolvedValue({
       blocked: true,
@@ -1038,6 +1045,9 @@ describe("addCommand blocklist check (plugin path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand --force with blocked skill", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -1611,6 +1621,9 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand source format routing", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -1889,6 +1902,9 @@ describe("addCommand source format routing", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand registry install (no slash in source)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
@@ -2279,6 +2295,9 @@ describe("addCommand nested directory fix (TC-016)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand with --repo flag (remote plugin install)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -2998,6 +3017,9 @@ describe("addCommand with --repo --all flag (bulk install)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand project root consistency", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -3198,6 +3220,9 @@ describe("addCommand error handling in discovery flow", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand flat name identifier guidance", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -4083,6 +4108,9 @@ describe("addCommand unregistered plugin discovery", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveViaSearch (flat name search disambiguation)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -4554,6 +4582,9 @@ describe("private repos never reach verified-skill.com", () => {
   });
 
   describe("--plugin-dir install telemetry", () => {
+    // 1996: plugin, local and registry installs settle even without review
+    // findings; these tests are about copying, so the bundle is inert.
+    beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
     function setupPluginDir(remote: string | null, toplevel?: string): void {
       mockExecFileSync.mockImplementation((cmd: string, args: string[], o?: { cwd?: string }) => {
         // The plugin dir is its own checkout unless a parent toplevel is given.

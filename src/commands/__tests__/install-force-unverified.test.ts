@@ -93,8 +93,8 @@ describe("settlePluginReview", () => {
 
   it("--allow-unverified installs them, with or without --force", async () => {
     const { settlePluginReview } = await import("../install-trust.js");
-    await expect(settlePluginReview("o", "r", true, { force: true, allowUnverified: true }, [], commands)).resolves.toBeUndefined();
-    await expect(settlePluginReview("o", "r", true, { allowUnverified: true }, [], commands)).resolves.toBeUndefined();
+    await expect(settlePluginReview("o", "r", true, { force: true, allowUnverified: true }, [], commands)).resolves.toBeInstanceOf(Set);
+    await expect(settlePluginReview("o", "r", true, { allowUnverified: true }, [], commands)).resolves.toBeInstanceOf(Set);
   });
 });
 

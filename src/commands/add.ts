@@ -27,6 +27,7 @@ import { ensureLockfile, writeLockfile, readLockfile, removeSkillFromLock } from
 import { buildGitHubInstallLockEntry } from "./add-lockfile.js";
 import { prepareGitHubSkillBundle } from "./add-github-bundle.js";
 import {
+  bundleFacts,
   commandReviewFindings,
   gateBundle,
   readLocalBundle,
@@ -588,6 +589,9 @@ async function installMarketplaceRepo(
 
   // ── Step 1: Agent selection + skill file install ──────────
   const branch = await getDefaultBranch(owner, repo);
+  // 1996: read the plugins at the branch's commit, so each skill folder has
+  // a Git tree a verified-skill.com verdict can match.
+  const readRef = (await getBranchHeadSha(owner, repo, branch)) ?? branch;
   let agents = await detectInstalledAgents();
   const selections = await promptInstallOptions(agents, opts);
   agents = selections.agents;
@@ -612,6 +616,19 @@ async function installMarketplaceRepo(
   // 0932: SKILL.md bodies per plugin, for the registry tier decision.
   const pluginSkillContents = new Map<string, Array<{ name: string; content: string }>>();
   const pluginBundles = new Map<string, Array<{ name: string; bundle: PluginSkillBundle }>>();
+  // 1996: a plugin listed in the repo's own marketplace.json is not vouched
+  // for by anyone. Every skill folder goes through the same gate as a single
+  // skill install before anything of the plugin is written, and a plugin is
+  // labelled verified only when verified-skill.com approved each folder's
+  // exact Git tree. --force overrides hard-fail findings only.
+  const marketplacePrivate = await isPrivateOrUnknownRepo(owner, repo);
+  const pluginVerified = new Map<string, boolean>();
+  const settlePlugin = async (name: string, entries: Array<{ name: string; bundle: PluginSkillBundle }>): Promise<void> => {
+    const approved = await settlePluginReview(owner, repo, marketplacePrivate, opts, entries.map(({ name: skill, bundle }) => ({
+      name: skill, gate: bundle.gate, executables: bundle.executables, treeHash: bundle.treeHash, treeHashGap: bundle.treeHashGap,
+    })), []);
+    pluginVerified.set(name, entries.length > 0 && entries.every((e) => approved.has(e.name)));
+  };
   for (const plugin of allPluginsToInstall) {
     // 0826: a marketplace plugin whose `source` is `"./"` lives at the repo
     // root — the previous guard (`if (!pluginPath) … failed`) short-circuited
@@ -644,15 +661,17 @@ async function installMarketplaceRepo(
         // failed or blocked folder leaves nothing of this plugin on disk.
         const fetched: Array<{ name: string; content: string; bundle: PluginSkillBundle }> = [];
         for (const sd of skillDirs) {
-          const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}${pathSegment}/skills/${sd.name}/SKILL.md`;
+          const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
           const contentRes = await githubFetch(rawUrl);
           if (!contentRes.ok) continue;
           const content = await contentRes.text();
           const bundle = await fetchPluginSkillBundle(
-            owner, repo, branch, `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}/SKILL.md`, !!opts.force, content,
+            owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}/SKILL.md`, !!opts.force, content,
           );
           fetched.push({ name: sd.name, content, bundle });
         }
+        installSpin.stop();
+        await settlePlugin(plugin.name, fetched);
         for (const { name, content, bundle } of fetched) {
           // `name:` must equal the folder: Codex and the Agent Skills spec
           // ignore a namespaced `plugin/skill` name. A matching name is left
@@ -667,13 +686,15 @@ async function installMarketplaceRepo(
         }
       } else {
         // Flat layout: {pluginPath}/SKILL.md directly in the plugin root
-        const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}${pathSegment}/SKILL.md`;
+        const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/SKILL.md`;
         const contentRes = await githubFetch(rawUrl);
         if (contentRes.ok) {
           const content = await contentRes.text();
           const bundle = await fetchPluginSkillBundle(
-            owner, repo, branch, `${pluginPath ? `${pluginPath}/` : ""}SKILL.md`, !!opts.force, content,
+            owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}SKILL.md`, !!opts.force, content,
           );
+          installSpin.stop();
+          await settlePlugin(plugin.name, [{ name: plugin.name, bundle }]);
           const processedContent = ensureFrontmatter(content, plugin.name);
           for (const baseDir of uniqueInstallBases(opts, agents)) {
             writePluginSkill(join(baseDir, plugin.name), processedContent, bundle);
@@ -686,7 +707,7 @@ async function installMarketplaceRepo(
 
       installSpin.stop();
       if (installedSkillNames.length > 0) {
-        const tier = plugin.isUnregistered ? "unverified" : "verified";
+        const tier = pluginVerified.get(plugin.name) ? "verified" : "unverified";
         console.log(green(`  ✓ ${bold(plugin.name)}`) + dim(` (${installedSkillNames.join(", ")}) [${tier}]`));
         for (const s of pluginSkillContents.get(plugin.name) ?? []) printDeprecationsIn(s.content, s.name); // 1486
         results.push({ name: plugin.name, installed: true, method: plugin.isUnregistered ? "extraction-unregistered" : "extraction" });
@@ -697,13 +718,13 @@ async function installMarketplaceRepo(
     } catch (err) {
       installSpin.stop();
       console.error(red(`  ✗ ${plugin.name}: ${(err as Error).message}`));
+      if (err instanceof InstallRefusal) process.exitCode = err.exitCode;
       results.push({ name: plugin.name, installed: false, method: "failed" });
     }
   }
 
   // Update lockfile
   const lockForWrite = ensureLockfile(lockDir);
-  const marketplacePrivate = await isPrivateOrUnknownRepo(owner, repo);
   for (const r of results) {
     if (r.installed) {
       const isUnregistered = r.method === "extraction-unregistered";
@@ -1520,10 +1541,10 @@ async function installPluginDir(
     console.error(red(`\n${refusal}`));
     process.exit(1);
   }
-  // A local folder has no platform verdict: review findings make it
+  // A local folder has no platform verdict: unless it is inert it is
   // unverified content (prompt, or --allow-unverified in a run that cannot
   // ask). --force overrides hard-fail findings only.
-  if ((gate.review?.length ?? 0) > 0) {
+  {
     const localArgs = {
       owner: "local", repo: "folder", skillName: pluginName, label: pluginName, privateRepo: true,
       force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,
@@ -2258,8 +2279,9 @@ async function installRepoPlugin(
   );
 
   // Only a hard-fail finding refuses outright. Each skill folder was gated
-  // with its own files above; review findings in a skill or a command are
-  // settled against verified-skill.com (install-trust.ts settlePluginReview).
+  // with its own files above; every skill folder, and the commands unless
+  // they are inert, are settled like a single skill install
+  // (install-trust.ts settlePluginReview).
   const combinedHardFail = hardFailIds(scanResult.findings);
   if (combinedHardFail.length > 0 && !opts.force) {
     throw new Error(`Scan FAIL (${combinedHardFail.join(", ")}). Refusing to install. Use --force to install anyway.`);
@@ -2268,13 +2290,13 @@ async function installRepoPlugin(
     const commandReview = commands
       .map((c) => ({ path: `commands/${c.name}`, findings: commandReviewFindings(c.content) }))
       .filter((c) => c.findings.length > 0);
-    const reviewSkills = skills.filter((s) => (s.bundle?.gate?.review?.length ?? 0) > 0);
-    if (reviewSkills.length > 0 || commandReview.length > 0) {
-      await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, reviewSkills.map((s) => ({
-        name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
-        treeHashGap: s.bundle!.treeHashGap,
-      })), commandReview);
-    }
+    const commandFacts = commands.length > 0
+      ? bundleFacts(gateBundle(Object.fromEntries(commands.map((c) => [`commands/${c.name}`, c.content]))))
+      : undefined;
+    await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, skills.filter((s) => s.bundle).map((s) => ({
+      name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
+      treeHashGap: s.bundle!.treeHashGap,
+    })), commandReview, commandFacts);
   }
 
   // Detect agents
@@ -3228,7 +3250,8 @@ async function installFromRegistry(
     process.exit(1);
   }
   // --force overrides hard-fail findings only, never the unverified decision.
-  if ((registryGate.review?.length ?? 0) > 0) {
+  // Unless the content is inert, it needs a yes or --allow-unverified.
+  {
     const registryArgs = {
       owner: "registry", repo: "inline", skillName, label: skillName, privateRepo: true,
       force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,

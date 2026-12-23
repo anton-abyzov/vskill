@@ -2,8 +2,9 @@
 // platform's hard-fail rules (or a platform CRITICAL). Other HIGH or CRITICAL
 // findings install when verified-skill.com approved exactly this Git tree,
 // and are otherwise unverified content (exit 3 in a run that cannot ask,
-// unless --allow-unverified). Medium findings and findings in markdown
-// reference files never refuse.
+// unless --allow-unverified), reference docs included: round 6 ended the
+// "listed only" demotion of HIGH findings in markdown references. Medium
+// findings never refuse.
 //
 // The loader-campaign fixtures stay refused with exit 1 when the platform is
 // unreachable and when it has a verdict for a different tree. GitHub and
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakeNetwork, folderTreeHash, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
 import { BENIGN, MALICIOUS, fixtureContents, fixtureSlug } from "./helpers/loader-fixtures.js";
-import { HONEST_BUNDLES, hasScript, type HonestBundle } from "./helpers/honest-bundles.js";
+import { HONEST_BUNDLES, type HonestBundle } from "./helpers/honest-bundles.js";
 
 vi.mock("../../lib/keychain.js", () => ({
   getDefaultKeychain: () => ({ getGitHubToken: () => null, getVskillToken: () => null }),
@@ -250,7 +251,7 @@ describe("review findings install only with a verdict for this exact tree", () =
   });
 });
 
-describe("medium findings and markdown reference findings never refuse", () => {
+describe("medium findings never refuse", () => {
   it.each(LISTED.map((b) => [b.slug, b] as const))("installs %s with a verdict for its tree", async (slug, b) => {
     const repo = repoWith(slug, b.files, b.executables);
     useNetwork({ repos: [repo], registry: registryFor(repo, slug, "same") });
@@ -259,12 +260,10 @@ describe("medium findings and markdown reference findings never refuse", () => {
     expect(text()).toContain("Listed (does not block)");
   });
 
-  it.each(LISTED.filter((b) => !hasScript(b)).map((b) => [b.slug, b] as const))(
-    "installs docs-only %s with the platform unreachable",
-    async (slug, b) => {
-      useNetwork({ repos: [repoWith(slug, b.files)], registryDown: true });
-      await install(slug);
-      expect(existsSync(join(skillDir(slug), "SKILL.md"))).toBe(true);
-    },
-  );
+  it("a HIGH finding in a reference doc is a review finding, never a hard refusal (round 6)", async () => {
+    const b = REVIEW.find((r) => r.slug === "minify-guide")!;
+    useNetwork({ repos: [repoWith(b.slug, b.files)], registryDown: true });
+    await expect(install(b.slug)).rejects.toThrow("exit:3");
+    expectNothingWritten(b.slug);
+  });
 });

@@ -1,10 +1,10 @@
 // Minimal, inert bundles shaped like honest published skills the install gate
 // refused before AC-18 was settled. Each is written from scratch (no
 // third-party text) to carry one finding of the kind that was refused:
-//   review  - a HIGH or CRITICAL finding outside the hard-fail set: installs
-//             when the platform approved this exact folder, else unverified;
-//   listed  - a MEDIUM finding, or a finding in a markdown reference file:
-//             never refuses.
+//   review  - a HIGH or CRITICAL finding outside the hard-fail set, in any
+//             file (reference docs included since round 6): installs when
+//             the platform approved this exact folder, else unverified;
+//   listed  - a MEDIUM finding: never refuses.
 // Nothing here is run; scripts are plain text in the bundle.
 
 export interface HonestBundle {
@@ -82,7 +82,7 @@ export const HONEST_BUNDLES: HonestBundle[] = [
   {
     slug: "minify-guide",
     shape: "a fetch with a template URL in a reference doc (DE-001 in markdown)",
-    group: "listed",
+    group: "review",
     ruleIds: ["DE-001"],
     files: {
       "SKILL.md": skillMd("minify-guide", "Explains JavaScript minification", "Read references/rule.md before changing a build."),
@@ -92,7 +92,7 @@ export const HONEST_BUNDLES: HonestBundle[] = [
   {
     slug: "shop-app",
     shape: "a store admin API call in a reference doc (DE-001 in markdown, two published skills)",
-    group: "listed",
+    group: "review",
     ruleIds: ["DE-001"],
     files: {
       "SKILL.md": skillMd("shop-app", "Builds store apps", "Read references/app-development.md for the admin API."),
@@ -103,7 +103,7 @@ export const HONEST_BUNDLES: HonestBundle[] = [
   {
     slug: "video-notes",
     shape: "a child_process import in a reference implementation (CI-005 in markdown)",
-    group: "listed",
+    group: "review",
     ruleIds: ["CI-005"],
     files: {
       "SKILL.md": skillMd("video-notes", "Notes on video transcription", "Read references/transcription.md for the pipeline."),

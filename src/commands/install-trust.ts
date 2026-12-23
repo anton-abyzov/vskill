@@ -31,6 +31,7 @@ import {
   type PlatformSecurityGateArgs,
   type PlatformSecurityGateResult,
   type PlatformVerdict,
+  type UnverifiedBundleFacts,
 } from "../lib/platform-security.js";
 import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, type RegistryVersion } from "../lib/registry-version.js";
 import { getDefaultBranch } from "../discovery/github-tree.js";
@@ -244,12 +245,14 @@ export interface PluginReviewSkill {
 }
 
 /**
- * The settle step for a GitHub plugin (`--repo --plugin`): each skill folder
- * with review findings is checked against verified-skill.com like a single
- * skill install (security answer, then the approved Git tree), and review
- * findings in the plugin's commands, which no registry hash covers, go
- * through the unverified decision (--force does not skip it). Throws
- * InstallRefusal.
+ * The settle step for GitHub plugin installs (`--repo --plugin` and
+ * marketplace plugins): every skill folder goes through the same gate as a
+ * single skill install (security answer, the approved Git tree, else the
+ * unverified decision, where only an inert folder installs with no
+ * question). The plugin's commands, which no registry hash covers, go
+ * through the unverified decision unless they are inert. --force does not
+ * skip either. Throws InstallRefusal. Returns the skills verified-skill.com
+ * approved for their exact tree: only those may be labelled verified.
  */
 export async function settlePluginReview(
   owner: string,
@@ -258,16 +261,18 @@ export async function settlePluginReview(
   flags: { force?: boolean; allowUnverified?: boolean; yes?: boolean },
   skills: readonly PluginReviewSkill[],
   commandReview: readonly BlockingFile[],
-): Promise<void> {
+  commandFacts?: UnverifiedBundleFacts,
+): Promise<Set<string>> {
   const base = { owner, repo, privateRepo, force: !!flags.force, allowUnverified: !!flags.allowUnverified, yes: !!flags.yes };
+  const verifiedTree = new Set<string>();
   for (const s of skills) {
-    if ((s.gate.review ?? []).length === 0) continue;
     const args = { ...base, skillName: s.name };
     const raw = await platformSecurityVerdict(args);
     if (raw.state === "blocked") {
       throw new InstallRefusal(`Refusing to install ${s.name}: verified-skill.com reports CRITICAL findings.`, 1);
     }
     const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
+    if (raw.state === "ok" && verifiedTreeVersion(lookup, s.treeHash)) verifiedTree.add(s.name);
     const settled = await settleBundle(args, raw, s.gate, {
       executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: raw.state === "ok",
     });
@@ -275,14 +280,15 @@ export async function settlePluginReview(
       throw new InstallRefusal(`Not installing the plugin: ${s.name} is unverified. Use --allow-unverified to install it on the local scan alone.`, UNVERIFIED_EXIT_CODE);
     }
   }
-  if (commandReview.length === 0) return;
+  if (commandReview.length === 0 && (!commandFacts || (commandFacts.docsOnly && commandFacts.clean))) return verifiedTree;
   const findings = commandReview.map((b) => `${b.path}: ${b.findings.slice(0, 4).join("; ")}`);
   const decision = await decideUnverifiedInstall(
     { ...base, skillName: "commands", label: `${owner}/${repo} plugin commands` },
     "plugin commands have no verified-skill.com verdict",
-    { clean: false, docsOnly: false, reasons: [], findings },
+    { clean: false, docsOnly: false, reasons: commandFacts?.reasons ?? [], findings },
   );
   if (decision === "blocked") {
     throw new InstallRefusal("Not installing the plugin: its commands are unverified. Use --allow-unverified to install them on the local scan alone.", UNVERIFIED_EXIT_CODE);
   }
+  return verifiedTree;
 }

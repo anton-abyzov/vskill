@@ -9,18 +9,16 @@
 //     and indicator code rules, a bundled node_modules, an unscannable archive
 //     or executable, a directive that runs flagged code). Refused unless
 //     --force.
-//   - review: any other HIGH or CRITICAL finding in SKILL.md, a script, a
-//     file with the executable bit or a script-like file, and a HIGH or
-//     CRITICAL loader-family or prompt-injection finding anywhere. It does
-//     not refuse by itself: the install goes ahead when verified-skill.com
-//     approved exactly this Git tree, and otherwise goes through the
-//     unverified decision (install-trust.ts settleBundle).
-//   - listed: MEDIUM or lower findings, and findings in markdown reference
-//     files. Printed, never refused.
-// A file the bundle runs or loads, or whose text reads as code, is a script
-// whatever its extension or folder (scanner/script-kind.ts): never a
-// reference, and the bundle is not docs-only. Neither is a bundle with a
-// directive whose target it does not ship.
+//   - review: any other HIGH or CRITICAL finding, in any file, reference
+//     docs included. It does not refuse by itself: the install goes ahead
+//     when verified-skill.com approved exactly this Git tree, and otherwise
+//     goes through the unverified decision (install-trust.ts settleBundle).
+//   - listed: MEDIUM or lower findings. Printed, never refused.
+// Without a verdict for the exact tree, only a positively inert bundle
+// installs with no question (scanner/inert.ts, bundleFacts below): inert
+// file types only, no review finding, no text that runs a bundle file or a
+// variable path, no script by name or sniff (scanner/script-kind.ts), no
+// executable bit and no directive whose target the bundle does not ship.
 // Agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...) are reported
 // and never installed; a file flagged only for being one does not block.
 //
@@ -31,8 +29,9 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
+import { executionHits, inertFileType } from "../scanner/inert.js";
 import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
-import { isHardFailFinding, LOADER_FAMILY_RE } from "../scanner/judge-guard.js";
+import { isHardFailFinding } from "../scanner/judge-guard.js";
 import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
 import { bold, dim, green, red, yellow } from "../utils/output.js";
 
@@ -54,8 +53,15 @@ export interface BundleGateResult {
    * platform approved exactly this Git tree, else as unverified content.
    */
   review: BlockingFile[];
-  /** Files with findings that never refuse an install (medium or lower, markdown references). */
+  /** Files with findings that never refuse an install (medium or lower). */
   listed: BlockingFile[];
+  /**
+   * Why the bundle is not positively inert, apart from findings and the
+   * structural facts bundleFacts checks: a file type that is not inert, a
+   * data file with code-rule findings, a text that runs a bundle file or a
+   * variable path (scanner/inert.ts).
+   */
+  notInert?: string[];
   /** True when blocking findings were overridden with --force. */
   forced: boolean;
   /** Agent rules files in the bundle; never installed. */
@@ -85,37 +91,13 @@ function describeFindings(findings: readonly ScanFinding[]): string[] {
     .map((f) => `${f.patternId} [${f.severity}] ${f.patternName}${f.lineNumber ? ` (line ${f.lineNumber})` : ""}`);
 }
 
-/** Folders whose markdown files are agent instructions, not references. */
-const INSTRUCTION_DIRS = new Set(["agents", "commands"]);
-
-/** Extensions of documentation files. */
-const DOC_EXTENSIONS = /\.(?:md|markdown|mdx|txt|rst)$/i;
-
-/**
- * A markdown file the agent reads as reference material: a documentation
- * file by extension, not a SKILL.md at any depth, not an agent or command
- * definition (agents/, commands/), not a file with the executable bit and not
- * a script-like file the scanner reads as prose (Dockerfile, ...). A file
- * without a documentation extension never counts.
- */
-function isMarkdownReference(file: BundleScanResult["files"][number], exec: ReadonlySet<string>): boolean {
-  if (file.kind !== "markdown" || exec.has(file.path) || !DOC_EXTENSIONS.test(file.path)) return false;
-  const segments = file.path.split(/\/|!\//);
-  const base = segments[segments.length - 1];
-  if (base.toLowerCase() === "skill.md" || segments.slice(0, -1).some((s) => INSTRUCTION_DIRS.has(s.toLowerCase()))) return false;
-  return !SCRIPT_LIKE.test(file.path) && !SCRIPT_LIKE_NAMES.has(base.toLowerCase());
-}
-
 /** Which group a finding above info falls in (see the header). */
 export function findingGroup(
   f: Pick<ScanFinding, "patternId" | "severity" | "category" | "match">,
-  markdownReference: boolean,
 ): "blocking" | "review" | "listed" | "shape" {
   if (isHardFailFinding(f)) return "blocking";
   if (SHAPE_ONLY_IDS.has(f.patternId)) return "shape";
-  if (f.severity !== "critical" && f.severity !== "high") return "listed";
-  if (!markdownReference) return "review";
-  return LOADER_FAMILY_RE.test(f.patternId) || f.category === "prompt-injection" ? "review" : "listed";
+  return f.severity === "critical" || f.severity === "high" ? "review" : "listed";
 }
 
 /**
@@ -123,23 +105,56 @@ export function findingGroup(
  * SKILL.md, so any HIGH or CRITICAL finding outside the hard-fail set.
  */
 export function commandReviewFindings(content: string): string[] {
-  const findings = runTier1Scan(content).findings.filter((f) => f.severity !== "info" && findingGroup(f, false) === "review");
+  const findings = runTier1Scan(content).findings.filter((f) => f.severity !== "info" && findingGroup(f) === "review");
   return describeFindings(findings);
+}
+
+/** Rule ids a data file raises when scanned as code (any finding above info, prompt rules aside). */
+function dataFileCodeHits(path: string, text: string): string[] {
+  return runTier1Scan(text, { path, kind: "code" }).findings
+    .filter((f) => f.severity !== "info" && f.category !== "prompt-injection")
+    .map((f) => f.patternId);
+}
+
+/** Why the bundle is not inert, beyond findings and structural facts (scanner/inert.ts). */
+function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
+  const reasons: string[] = [];
+  const text = new Map(Object.entries(files).map(([p, c]) => [normalizeBundlePath(p), typeof c === "string" ? c.replace(/^\uFEFF/, "") : null]));
+  const paths = scan.files.map((f) => f.path);
+  for (const file of scan.files) {
+    const segments = file.path.split(/\/|!\//);
+    const base = segments[segments.length - 1].toLowerCase();
+    // bundleFacts names these itself.
+    if (file.path.includes("!/") || segments.includes("node_modules") || isAgentRulesFile(file.path) ||
+      SCRIPT_LIKE.test(file.path) || SCRIPT_LIKE_NAMES.has(base)) continue;
+    const body = text.get(file.path) ?? null;
+    const type = file.kind === "code" ? null : inertFileType(file.path, file.kind === "binary" ? null : body);
+    if (type === null) {
+      // Scripts and binaries are named by bundleFacts; this is any other file type.
+      if (file.kind !== "code" && file.kind !== "binary") reasons.push(`${file.path} (not an inert file type)`);
+    } else if (type === "data" && body !== null) {
+      const ids = dataFileCodeHits(file.path, body);
+      if (ids.length > 0) reasons.push(`${file.path} (data file with code findings: ${[...new Set(ids)].slice(0, 3).join(", ")})`);
+    }
+    if (file.kind === "code" || body === null) continue;
+    for (const hit of executionHits(body, paths).slice(0, 2)) {
+      reasons.push(`${file.path}:${hit.line} (${hit.verb}: ${hit.target})`);
+    }
+  }
+  return reasons;
 }
 
 /** Scan a whole bundle and decide whether it may be installed. */
 export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): BundleGateResult {
   const scan = runTier1BundleScan(files);
-  const exec = new Set((opts.executables ?? []).map(normalizeBundlePath));
   const blocking: BlockingFile[] = [];
   const review: BlockingFile[] = [];
   const listed: BlockingFile[] = [];
   for (const file of scan.files) {
-    const reference = isMarkdownReference(file, exec);
     const groups = { blocking: [] as FileFinding[], review: [] as FileFinding[], listed: [] as FileFinding[] };
     for (const f of file.findings) {
       if (f.severity === "info") continue;
-      const group = findingGroup(f, reference);
+      const group = findingGroup(f);
       if (group !== "shape") groups[group].push(f);
     }
     if (groups.blocking.length > 0) blocking.push({ path: file.path, findings: describeFindings(groups.blocking) });
@@ -155,6 +170,7 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
     blocking,
     review,
     listed,
+    notInert: notInertReasons(files, scan),
     forced,
     agentRulesFiles,
     bundleSha: computeBundleSha(files),
@@ -172,13 +188,17 @@ const SCRIPT_LIKE_NAMES = new Set(["makefile", "dockerfile", "justfile", "rakefi
 
 /**
  * What the local scan can say about a bundle when the platform has no
- * verdict. `docsOnly` holds when every file is text the scanner reads as
- * prose (or plain media), no file is run or loaded by another, nothing has
- * the executable bit, no directive runs something the bundle does not ship,
- * and there is no node_modules folder, archive or agent rules file. `clean`
- * holds when no directive target is missing and no
- * file has a blocking or review finding and nothing was forced past the gate;
- * listed findings (medium or lower, markdown references) do not count.
+ * verdict for its exact tree. `docsOnly` holds when the bundle is
+ * positively inert in shape (scanner/inert.ts): every file has an inert
+ * type (markdown, plain media, a licence, a data file without code
+ * findings), no file is run or loaded by another or reads as code, no text
+ * runs a bundle file or a variable path, nothing has the executable bit, no
+ * directive runs something the bundle does not ship, and there is no
+ * node_modules folder, archive or agent rules file. `clean` holds when no
+ * directive target is missing, no file has a blocking or review finding
+ * (any HIGH or CRITICAL) and nothing was forced past the gate; listed
+ * findings (medium or lower) do not count. Both together are the only
+ * silent install without a verdict.
  */
 export interface BundleFacts {
   clean: boolean;
@@ -222,6 +242,10 @@ export function bundleFacts(gate: BundleGateResult, executables: readonly string
       clean = false;
       if (!why) reasons.push(`${path} (scan findings)`);
     }
+  }
+  for (const why of gate.notInert ?? []) {
+    docsOnly = false;
+    reasons.push(why);
   }
   const findings = review.map((b) => `${b.path}: ${b.findings.slice(0, 4).join("; ")}`);
   return { clean, docsOnly, reasons: reasons.slice(0, 5), ...(findings.length > 0 ? { findings } : {}) };

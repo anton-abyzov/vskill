@@ -338,7 +338,8 @@ interface BundleUpdateArgs {
 async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<boolean> {
   const parsed = args.parsed;
   const github = parsed.type === "github";
-  if (!github && (gate.review?.length ?? 0) === 0) return true;
+  // 1996: a source without a verdict (plugin, local) goes through the
+  // unverified decision too; only an inert bundle passes with no question.
   const gateArgs = {
     owner: parsed.type === "github" ? parsed.owner : "local",
     repo: parsed.type === "github" ? parsed.repo : "source",
@@ -835,8 +836,9 @@ async function updateTarget(
       // plugin, local) go through the install gate before anything is
       // written. A hard-fail finding refuses. Other HIGH or CRITICAL findings
       // need a verdict for a Git tree, which none of these sources carries
-      // (inline registry content included, as on install): unverified, and
-      // --allow-unverified when the run cannot ask.
+      // (inline registry content included, as on install): unless the
+      // bundle is inert it is unverified, and needs --allow-unverified when
+      // the run cannot ask.
       const extraFiles = Object.fromEntries(
         Object.entries(result.files ?? {}).filter(([p]) => p !== "SKILL.md"),
       );
@@ -853,7 +855,7 @@ async function updateTarget(
         process.exitCode = 1;
         continue;
       }
-      if ((gate.review?.length ?? 0) > 0) {
+      {
         const decision = await decideUnverifiedInstall(
           { owner: "local", repo: "source", skillName: name, label: name, privateRepo: true, force: false, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes },
           parsed.type === "registry"
@@ -862,7 +864,7 @@ async function updateTarget(
           bundleFacts(gate),
         );
         if (decision === "blocked") {
-          console.log(red(`  Refusing to update ${name}: unverified and it ships findings that need a verdict; rerun with --allow-unverified to update on the local scan alone.`));
+          console.log(red(`  Refusing to update ${name}: unverified and not inert; rerun with --allow-unverified to update on the local scan alone.`));
           process.exitCode = UNVERIFIED_EXIT_CODE;
           continue;
         }

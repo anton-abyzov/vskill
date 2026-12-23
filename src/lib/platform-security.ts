@@ -13,13 +13,15 @@
 //    whose visibility GitHub would not confirm (rate limit, outage) is
 //    "unverified".
 // 2. decideUnverifiedInstall, after the whole-bundle scan, for an unverified
-//    skill. The local scan has already blocked on its own findings. A
-//    docs-only bundle (no script-like file, no executable bit, no
-//    node_modules, archive or agent rules file) that scanned completely clean
-//    installs in every mode, with a line saying the platform did not verify
-//    it. A bundle with executable content installs with --allow-unverified,
-//    after a yes at a terminal (default No), and never in a non-interactive
-//    run (no TTY, CI, or -y); that refusal exits with UNVERIFIED_EXIT_CODE.
+//    skill. The local scan has already blocked on its own findings. Only a
+//    positively inert bundle (scanner/inert.ts: inert file types only, no
+//    HIGH or CRITICAL finding anywhere, no text that runs a bundle file or
+//    a variable path, no script, executable bit, node_modules, archive or
+//    agent rules file) installs with no question, with a line saying the
+//    platform did not verify it. Anything else installs with
+//    --allow-unverified, after a yes at a terminal (default No), and never
+//    in a non-interactive run (no TTY, CI, or -y); that refusal exits with
+//    UNVERIFIED_EXIT_CODE. --force never stands in for --allow-unverified.
 // ---------------------------------------------------------------------------
 
 import { checkPlatformSecurity } from "../security/index.js";
@@ -132,11 +134,11 @@ export async function decideUnverifiedInstall(
   const name = args.label ?? platformSkillName(args.owner, args.repo, args.skillName);
   console.log(yellow(`  Unverified: ${why}.`));
   if (facts?.docsOnly && facts.clean) {
-    console.log(yellow("  Not verified by the platform; local scan clean (docs only: no scripts, executables or agent rules files)."));
+    console.log(yellow("  Not verified by the platform; local scan clean (inert: docs and data only, no findings, nothing it runs)."));
     return "ok";
   }
   if (facts && facts.reasons.length > 0) {
-    console.log(dim(`  Executable content: ${facts.reasons.join(", ")}`));
+    console.log(dim(`  Not inert: ${facts.reasons.join(", ")}`));
   }
   if (facts?.findings && facts.findings.length > 0) {
     console.log(yellow("  Findings that need a verified-skill.com verdict for this exact folder:"));

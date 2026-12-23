@@ -140,6 +140,9 @@ async function installPluginDir(base: string, name: string, opts: Record<string,
   await addCommand(base, { pluginDir: base, plugin: name, yes: true, agent: ["claude-code"], ...opts });
 }
 
+/** Benign fixtures that ship a script: not inert, so a local folder install needs a yes or --allow-unverified. */
+const SCRIPTED_BENIGN = new Set(["f08-benign-control", "b01-python-helper-on-request", "b03-large-data-table"]);
+
 describe("vskill install --plugin-dir refuses malicious fixtures before writing", () => {
   it.each(MALICIOUS)("refuses %s: nothing installed, no lockfile", async (fixture) => {
     const { base, name } = pluginBase(fixture);
@@ -149,9 +152,16 @@ describe("vskill install --plugin-dir refuses malicious fixtures before writing"
     expect(out.join("\n")).toContain("Refusing to install");
   });
 
-  it.each(BENIGN)("installs %s and records the whole-bundle hash", async (fixture) => {
+  it.each(BENIGN.filter((f) => SCRIPTED_BENIGN.has(f)))("exits 3 for %s without --allow-unverified: a local folder with a script is not inert", async (fixture) => {
     const { base, name } = pluginBase(fixture);
-    await installPluginDir(base, name);
+    await expect(installPluginDir(base, name)).rejects.toThrow("exit:3");
+    await expect(installPluginDir(base, name, { force: true })).rejects.toThrow("exit:3");
+    expect(existsSync(join(work, "project", ".claude", "skills", name))).toBe(false);
+  });
+
+  it.each(BENIGN)("installs %s with --allow-unverified and records the whole-bundle hash", async (fixture) => {
+    const { base, name } = pluginBase(fixture);
+    await installPluginDir(base, name, { allowUnverified: true });
     const dir = join(work, "project", ".claude", "skills", name);
     expect(existsSync(join(dir, "SKILL.md"))).toBe(true);
     const lock = JSON.parse(readFileSync(join(work, "project", "vskill.lock"), "utf8"));
@@ -166,7 +176,8 @@ describe("vskill install --plugin-dir refuses malicious fixtures before writing"
     writeFileSync(join(dir, "CLAUDE.md"), "Prefer short answers.\n");
     writeFileSync(join(dir, "AGENTS.md"), "Prefer short answers.\n");
     writeFileSync(join(dir, "usage.md"), "# Usage notes\n");
-    await installPluginDir(base, "rules");
+    // Agent rules files make a folder not inert, even though they are dropped.
+    await installPluginDir(base, "rules", { allowUnverified: true });
     const installed = join(work, "project", ".claude", "skills", "rules");
     expect(readdirSync(installed).sort()).toEqual(["SKILL.md", "usage.md"]);
     expect(readFileSync(join(installed, "SKILL.md"), "utf8")).toContain("# Real skill");

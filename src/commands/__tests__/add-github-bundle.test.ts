@@ -156,11 +156,11 @@ describe("undecodable and native files (0894 review)", () => {
       "scripts/noext": poisoned,
       Makefile: poisoned,
     };
-    // Each file reports it. A markdown reference lists a command finding (it
-    // never refuses); an agent definition, a script and a Makefile need a verdict.
+    // Each file reports it and each needs a verdict: since round 6 a markdown
+    // reference is no exception.
     const report = scanSkillBundle(files);
     expect(report.critical).toEqual([]);
-    expect(report.review.map((c) => c.path).sort()).toEqual(["Makefile", "agents/helper.md", "scripts/noext"]);
+    expect(report.review.map((c) => c.path).sort()).toEqual(["Makefile", "agents/helper.md", "references/setup.md", "scripts/noext"]);
     expect(report.flagged).toContain("references/setup.md");
   });
 

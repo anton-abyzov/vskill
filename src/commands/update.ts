@@ -20,7 +20,10 @@ import { filterAgents } from "../utils/agent-filter.js";
 import { runTier1Scan } from "../scanner/index.js";
 import { parseSource } from "../resolvers/source-resolver.js";
 import { isPrivateSource, unconfirmedSkipNote } from "../lib/private-source.js";
-import { fetchFromSource, computeSha } from "../updater/source-fetcher.js";
+import { fetchFromSource, fetchGitHubSourceBundle, computeSha, type FetchedBundle } from "../updater/source-fetcher.js";
+import { gateBundle, blockingSummary, withoutAgentRulesFiles } from "./bundle-gate.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
+import { decideRegistryTier, printTierDecision } from "../lib/registry-tier.js";
 import { collectDeprecations, deprecationNotice, readDeprecation } from "../lib/deprecation.js";
 import {
   resolveVersion,
@@ -291,6 +294,122 @@ function cleanupGhostFiles(
   }
 }
 
+interface BundleUpdateArgs {
+  name: string;
+  entry: SkillLockEntry;
+  /** SKILL.md as fetched. */
+  content: string;
+  /** SKILL.md identity sha (computeSha of content). */
+  sha: string;
+  /** The map-mode sha an older update wrote; accepted on compare and healed. */
+  legacySha?: string | null;
+  sourceCommitSha?: string;
+  bundle: FetchedBundle;
+  parsed: ReturnType<typeof parseSource>;
+  privateSource: boolean;
+  entryTargets: AgentDefinition[];
+  projectRoot: string;
+  global: boolean;
+  usesShared: boolean;
+}
+
+/**
+ * Update one entry from its whole fetched bundle. Unchanged means the bundle
+ * hash equals the lock's `bundleSha` (an entry written before bundle hashes
+ * existed is unchanged only when SKILL.md matches and the folder holds
+ * nothing else; otherwise it is rescanned and rewritten once). A changed
+ * bundle is scanned file by file and refused when anything blocks: there is
+ * no override here (`--force` on update only lifts pins); reinstall with
+ * `vskill install --force` to take a blocked version. Returns the new entry,
+ * or null when the lock entry stays as it is.
+ */
+async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillLockEntry; updated: boolean } | null> {
+  const { name, entry, content, bundle } = args;
+  const onlySkillMd = Object.keys(bundle.files).length === 0;
+  const skillMdSame = args.sha === entry.sha || (!!args.legacySha && args.legacySha === entry.sha);
+  const unchanged = entry.bundleSha
+    ? entry.bundleSha === bundle.bundleSha
+    : skillMdSame && onlySkillMd;
+  if (unchanged) {
+    const commitMoved = !!args.sourceCommitSha && args.sourceCommitSha !== entry.sourceCommitSha;
+    console.log(dim(`${name}: already up to date`));
+    if (entry.bundleSha === bundle.bundleSha && entry.sha === args.sha && !commitMoved) return null;
+    return { entry: { ...entry, sha: args.sha, bundleSha: bundle.bundleSha, ...commitField(args.sourceCommitSha) }, updated: false };
+  }
+
+  if (!entry.bundleSha && skillMdSame) {
+    console.log(`${bold(name)}: ${dim("recording the whole skill folder (one-time rescan of every bundled file)")}`);
+  } else {
+    console.log(
+      `${bold(name)}: ${dim((entry.bundleSha ?? entry.sha ?? "unknown").replace(/^v1:/, "").slice(0, 8))} -> ` +
+        green(bundle.bundleSha.replace(/^v1:/, "").slice(0, 8)),
+    );
+  }
+
+  const gate = gateBundle({ "SKILL.md": content, ...bundle.files }, { executables: bundle.executables });
+  const color = gate.verdict === "PASS" ? green : gate.verdict === "CONCERNS" ? yellow : red;
+  console.log(`  Scan: ${color(gate.verdict)} (${gate.score}/100, ${gate.scan.files.length} files)`);
+  if (gate.blocking.length > 0) {
+    console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} bundled file(s):`));
+    console.log(red(blockingSummary(gate)));
+    console.log(dim("  The installed copy was left as it is. `vskill install --force` takes this version anyway (not recommended)."));
+    process.exitCode = 1;
+    return null;
+  }
+  for (const p of gate.agentRulesFiles) console.log(yellow(`  Not installed: ${p} (agent rules file)`));
+
+  const agentFiles = withoutAgentRulesFiles(bundle.files);
+  const newFileKeys = bundle.fileList.filter((p) => !isAgentRulesFile(p)).sort();
+  try {
+    installSymlink(
+      name,
+      content,
+      args.entryTargets,
+      { global: args.global, projectRoot: args.projectRoot },
+      Object.keys(agentFiles).length > 0 ? agentFiles : undefined,
+      {
+        executables: new Set(bundle.executables.filter((p) => !isAgentRulesFile(p))),
+        anyPath: true,
+        previousFiles: entry.files,
+      },
+    );
+  } catch (err) {
+    console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
+    return null;
+  }
+
+  const newVersion = resolveVersion({
+    frontmatterVersion: extractFrontmatterVersion(content),
+    currentVersion: entry.version,
+    // A changed bundle is a new version even when SKILL.md is the same; the
+    // one-time rescan of an entry without a bundle hash is not.
+    hashChanged: args.sha !== entry.sha || !!entry.bundleSha,
+    isFirstInstall: false,
+  });
+  syncFrontmatterVersionAfterUpdate(args.entryTargets, args.projectRoot, name, newVersion, args.global, args.usesShared);
+
+  const canonical = args.privateSource ? null : canonicalNameFromParsedSource(args.parsed, name);
+  const tier = await decideRegistryTier(canonical, content, {
+    privateRepo: args.privateSource,
+    treeHash: bundle.treeHash,
+  });
+  printTierDecision(name, tier);
+  const versionDeclared = entry.versionDeclared !== false || !!extractFrontmatterVersion(content);
+  return {
+    entry: withVersionDeclared({
+      ...entry,
+      version: newVersion,
+      sha: args.sha,
+      bundleSha: bundle.bundleSha,
+      tier: tier.tier,
+      installedAt: new Date().toISOString(),
+      files: newFileKeys,
+      ...commitField(args.sourceCommitSha),
+    }, versionDeclared),
+    updated: true,
+  };
+}
+
 /** 0932: `{ sourceCommitSha }` when the fetch named a commit, else nothing. */
 function commitField(sha: string | undefined): { sourceCommitSha?: string } {
   return sha ? { sourceCommitSha: sha } : {};
@@ -526,6 +645,33 @@ async function updateTarget(
 
       await printUpdateDeprecations(name, entry, result.content);
 
+      // The whole skill folder (GitHub single-skill entries): its hash says
+      // whether ANY bundled file changed, not only SKILL.md, and the update
+      // scans every file of it before writing. See updateFromBundle.
+      let bundle: FetchedBundle | null = null;
+      try {
+        bundle = await fetchGitHubSourceBundle(parsed, entry, result);
+      } catch (err) {
+        console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${(err as Error).message}); not updated`));
+        continue;
+      }
+      if (bundle?.degraded) {
+        console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${bundle.degraded}); not updated`));
+        continue;
+      }
+      if (bundle) {
+        const next = await updateFromBundle({
+          name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
+          legacySha: result.files ? computeSha(result.files) : null,
+          bundle, parsed, privateSource, entryTargets, projectRoot, global, usesShared,
+        });
+        if (next) {
+          lock.skills[name] = next.entry;
+          if (next.updated) updated++;
+        }
+        continue;
+      }
+
       // 4. SHA comparison — skip if unchanged
       // 0765: BUT the platform may have published a newer logical version
       // (content-identical re-publish, version bump only) that the source
@@ -603,6 +749,21 @@ async function updateTarget(
         continue;
       }
 
+      // 1996: a fetcher that returns more than SKILL.md (plugin, local)
+      // gets the same per-file gate as install before anything is written.
+      const extraFiles = Object.fromEntries(
+        Object.entries(result.files ?? {}).filter(([p]) => p !== "SKILL.md"),
+      );
+      if (Object.keys(extraFiles).length > 0) {
+        const gate = gateBundle({ ...extraFiles, "SKILL.md": result.content });
+        if (gate.blocking.length > 0) {
+          console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} file(s):`));
+          console.log(red(blockingSummary(gate)));
+          process.exitCode = 1;
+          continue;
+        }
+      }
+
       // 6. Resolve version
       const newVersion = resolveVersion({
         serverVersion: parsed.type === "registry" ? result.version : undefined,
@@ -637,7 +798,7 @@ async function updateTarget(
       if (result.files) {
         const extra: Record<string, string> = {};
         for (const [relPath, fileContent] of Object.entries(result.files)) {
-          if (relPath !== "SKILL.md") {
+          if (relPath !== "SKILL.md" && !isAgentRulesFile(relPath)) {
             extra[relPath] = fileContent;
           }
         }
@@ -666,7 +827,7 @@ async function updateTarget(
       if (!global) {
         for (const agent of entryTargets) {
           const agentBase = join(projectRoot, agent.localSkillsDir);
-          ensureSkillMdNaming(agentBase);
+          ensureSkillMdNaming(agentBase, { caseOnly: true });
         }
       }
 
@@ -683,8 +844,11 @@ async function updateTarget(
       // their shape (no field is added).
       const versionDeclared = entry.versionDeclared !== false ||
         !!extractFrontmatterVersion(result.content) || (parsed.type === "registry" && !!result.version);
+      const { bundleSha: _staleBundleSha, ...entryWithoutBundle } = entry;
       lock.skills[name] = withVersionDeclared({
-        ...entry,
+        // The bundle hash, if any, described the old files; only a fetcher
+        // that returned the whole bundle may record a new one.
+        ...entryWithoutBundle,
         version: newVersion,
         sha: result.sha,
         tier: result.tier,

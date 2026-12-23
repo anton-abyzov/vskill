@@ -78,6 +78,8 @@ const mockComputeSha = vi.hoisted(() => vi.fn((input: unknown) => {
 vi.mock("../updater/source-fetcher.js", () => ({
   fetchFromSource: (...args: unknown[]) => mockFetchFromSource(...args),
   computeSha: (...args: unknown[]) => mockComputeSha(...args),
+  // The whole-bundle path is covered in update-bundle.test.ts.
+  fetchGitHubSourceBundle: async () => null,
 }));
 
 // ---------------------------------------------------------------------------
@@ -114,7 +116,8 @@ vi.mock("../installer/canonical.js", () => ({
 const mockRunTier1Scan = vi.hoisted(() =>
   vi.fn().mockReturnValue({ verdict: "PASS", score: 100, findings: [] }),
 );
-vi.mock("../scanner/index.js", () => ({
+vi.mock("../scanner/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../scanner/index.js")>()),
   runTier1Scan: (...args: unknown[]) => mockRunTier1Scan(...args),
 }));
 

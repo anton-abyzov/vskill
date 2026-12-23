@@ -14,6 +14,8 @@ import type { ParsedSource } from "../resolvers/source-resolver.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
+import { bundleTreeHash, fetchGitHubSkillBundle } from "../discovery/github-skill-bundle.js";
+import { computeBundleSha } from "../lockfile/bundle-hash.js";
 
 export interface FetchResult {
   /** Skill content. For plugin-dir sources: combined content of all skills. */
@@ -35,6 +37,23 @@ export interface FetchResult {
    * could not say (rate limit, network) or for non-GitHub sources.
    */
   sourceCommitSha?: string;
+  /** Repo-relative path of the SKILL.md that was read (GitHub sources). */
+  skillMdPath?: string;
+}
+
+/** The whole skill folder an update would install, for the bundle hash and scan. */
+export interface FetchedBundle {
+  /** Every file except SKILL.md, keyed by path relative to the skill folder. */
+  files: Record<string, string | Uint8Array>;
+  executables: string[];
+  /** Sorted relative paths, SKILL.md included. */
+  fileList: string[];
+  /** computeBundleSha over SKILL.md (as fetched) plus `files`; the hash install records. */
+  bundleSha: string;
+  /** Set when only part of the folder could be read; the hash then says nothing. */
+  degraded?: string;
+  /** `git-tree:<sha>` of the folder when it can be compared with the registry (see bundleTreeHash). */
+  treeHash?: string;
 }
 
 // githubFetch carries the same token resolution as install (VSKILL_GITHUB_TOKEN,
@@ -148,16 +167,14 @@ async function fetchGitHubFlat(
   // would otherwise 404 on both fallback paths and the update would silently
   // claim "could not fetch update from any source".
   let content: string | null = null;
-  if (entry.sourceSkillPath) {
-    content = await fetchRaw(`${base}/${entry.sourceSkillPath}`);
-  }
-  // Try skill-specific path next
-  if (!content) {
-    content = await fetchRaw(`${base}/skills/${skillName}/SKILL.md`);
-  }
-  // Fallback to root SKILL.md
-  if (!content) {
-    content = await fetchRaw(`${base}/SKILL.md`);
+  let skillMdPath: string | undefined;
+  for (const candidate of [entry.sourceSkillPath, `skills/${skillName}/SKILL.md`, "SKILL.md"]) {
+    if (!candidate) continue;
+    content = await fetchRaw(`${base}/${candidate}`);
+    if (content) {
+      skillMdPath = candidate;
+      break;
+    }
   }
   if (!content) return null;
 
@@ -171,6 +188,38 @@ async function fetchGitHubFlat(
     tier: entry.tier,
     files,
     ...(sourceCommitSha ? { sourceCommitSha } : {}),
+    ...(skillMdPath ? { skillMdPath } : {}),
+  };
+}
+
+/**
+ * The whole folder of a single-skill GitHub entry, read at the commit the
+ * fetch resolved (or its branch), so `update` and `outdated` can compare the
+ * bundle hash and rescan every file. Null for other sources; an object with
+ * `degraded` when the folder could only be read in part; throws when a file
+ * could not be downloaded.
+ */
+export async function fetchGitHubSourceBundle(
+  parsed: ParsedSource,
+  entry: SkillLockEntry,
+  fetched: Pick<FetchResult, "content" | "skillMdPath" | "sourceCommitSha">,
+): Promise<FetchedBundle | null> {
+  if (parsed.type !== "github" || !fetched.skillMdPath) return null;
+  const ref = fetched.sourceCommitSha || entry.sourceBranch || (await getDefaultBranch(parsed.owner, parsed.repo));
+  const bundle = await fetchGitHubSkillBundle({
+    owner: parsed.owner,
+    repo: parsed.repo,
+    ref,
+    skillMdPath: fetched.skillMdPath,
+  });
+  const treeHash = bundleTreeHash(bundle, fetched.content);
+  return {
+    files: bundle.files,
+    executables: bundle.executables,
+    fileList: bundle.fileList,
+    bundleSha: computeBundleSha({ "SKILL.md": fetched.content, ...bundle.files }),
+    ...(bundle.degraded ? { degraded: bundle.degraded } : {}),
+    ...(treeHash ? { treeHash } : {}),
   };
 }
 

@@ -29,7 +29,7 @@ import {
 import { readAuthored, removeAuthoredSkill } from "../lockfile/authored.js";
 import { filterPublicEntries, unconfirmedSkipNote } from "../lib/private-source.js";
 import { bold, dim, green, red, yellow, cyan, table } from "../utils/output.js";
-import { computeSha, fetchGitHubSourceSkill } from "../updater/source-fetcher.js";
+import { computeSha, fetchGitHubSourceBundle, fetchGitHubSourceSkill } from "../updater/source-fetcher.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { collectDeprecations, deprecationJson, deprecationNotice, type DeprecationFinding } from "../lib/deprecation.js";
 
@@ -274,7 +274,9 @@ async function outdatedFromView(view: LockView): Promise<
  * 0932: for each unpinned single-skill GitHub entry, read the SKILL.md its
  * repo serves now (raw only, no REST call) and report the ones whose hash
  * differs from the lock's `sha`. Keyed by the full owner/repo/skill name.
- * Read failures are skipped: the registry answer stands.
+ * An entry that records a whole-bundle hash is also outdated when any other
+ * file of its folder changed (one tree listing per such entry). Read
+ * failures are skipped: the registry answer stands.
  */
 async function githubSourceChanges(
   entries: Array<[string, SkillLockEntry]>,
@@ -288,7 +290,11 @@ async function githubSourceChanges(
         if (!fetched) return;
         // F4: accept the legacy files-map sha too, as `update` does.
         const legacy = fetched.files ? computeSha(fetched.files) : null;
-        if (fetched.sha === entry.sha || legacy === entry.sha) return;
+        if (fetched.sha === entry.sha || legacy === entry.sha) {
+          if (!entry.bundleSha) return;
+          const bundle = await fetchGitHubSourceBundle(parseSource(entry.source), entry, fetched);
+          if (!bundle || bundle.degraded || bundle.bundleSha === entry.bundleSha) return;
+        }
         const version = fetched.version && fetched.version !== entry.version ? fetched.version : null;
         changes.set(resolveFullName(name, entry.source), { installed: entry.version, version });
       } catch {

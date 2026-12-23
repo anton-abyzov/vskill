@@ -5,6 +5,12 @@
 export interface SkillLockEntry {
   version: string;
   sha: string;
+  /**
+   * Hash of the whole skill bundle as fetched (every file, SKILL.md
+   * included; see lockfile/bundle-hash.ts). `sha` covers SKILL.md only.
+   * Absent on entries written before it existed.
+   */
+  bundleSha?: string;
   tier: string;
   installedAt: string;
   source: string;

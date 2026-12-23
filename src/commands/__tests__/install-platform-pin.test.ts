@@ -96,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  process.exitCode = 0;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

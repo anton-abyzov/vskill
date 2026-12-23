@@ -131,7 +131,7 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
 const PASS_GATE = {
-  ok: true, verdict: "PASS", score: 100, blocking: [], forced: false, agentRulesFiles: [],
+  ok: true, verdict: "PASS", score: 100, blocking: [], review: [], listed: [], forced: false, agentRulesFiles: [],
   bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
 };
 const mockGateBundle = vi.fn();
@@ -146,6 +146,7 @@ vi.mock("./bundle-gate.js", () => ({
   reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
     gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
   withoutAgentRulesFiles: <T,>(files: T) => files,
+  commandReviewFindings: () => [],
 }));
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);
@@ -321,8 +322,13 @@ function makeAgent(overrides: Record<string, unknown> = {}) {
 // Tests
 // ---------------------------------------------------------------------------
 
+afterEach(() => {
+  process.exitCode = 0;
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  process.exitCode = 0;
   // GitHub answers GET /repos/{owner}/{repo} with a public repo unless a test
   // says otherwise (the real getDefaultBranch records visibility from it).
   _resetRepoVisibilityForTests();
@@ -1559,10 +1565,14 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
       text: async () => "# Skill content",
     }) as unknown as typeof fetch;
 
-    // Second scan fails
+    // Second scan fails on a hard-fail rule (only those refuse outright)
     mockRunTier1Scan
       .mockReturnValueOnce(makeScanResult())
-      .mockReturnValueOnce(makeScanResult({ verdict: "FAIL", score: 10 }))
+      .mockReturnValueOnce(makeScanResult({
+        verdict: "FAIL",
+        score: 10,
+        findings: [{ patternId: "LC-001", patternName: "Loader", severity: "critical", category: "code-execution", match: "x", lineNumber: 1, context: "" }],
+      }))
       .mockReturnValueOnce(makeScanResult());
 
     await addCommand("owner/repo", {});

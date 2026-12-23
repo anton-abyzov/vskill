@@ -25,16 +25,19 @@
 
 import {
   decideUnverifiedInstall,
+  platformSecurityVerdict,
   platformSkillName,
+  UNVERIFIED_EXIT_CODE,
   type PlatformSecurityGateArgs,
   type PlatformSecurityGateResult,
   type PlatformVerdict,
 } from "../lib/platform-security.js";
 import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, type RegistryVersion } from "../lib/registry-version.js";
 import { getDefaultBranch } from "../discovery/github-tree.js";
+import { isGitTreeHash } from "../lib/git-object-hash.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
-import { dim } from "../utils/output.js";
-import { bundleFacts, type BundleGateResult } from "./bundle-gate.js";
+import { dim, green, yellow } from "../utils/output.js";
+import { bundleFacts, type BlockingFile, type BundleGateResult } from "./bundle-gate.js";
 
 export interface DefaultPin {
   /** The registry's answer, for the lock tier; undefined when it was not asked. */
@@ -131,9 +134,82 @@ export function withCoverage(verdict: PlatformVerdict, uncovered: string | null)
   return verdict.state === "ok" && uncovered ? { state: "unverified", why: uncovered } : verdict;
 }
 
+/** Certification tiers the registry writes for a published (approved) version. */
+const APPROVED_TIERS: ReadonlySet<string> = new Set(["VERIFIED", "CERTIFIED"]);
+
 /**
- * The last step of the platform gate, once the bundle has been scanned.
- * "ok" for a verdict that was not unverified.
+ * The registry version whose approved bundle hash is exactly this folder's
+ * Git tree, or null. A missing tree hash (root folder, branch ref, degraded
+ * fetch, local folder) or a lookup that failed never matches.
+ */
+export function verifiedTreeVersion(
+  lookup: RegistryLookup | undefined,
+  treeHash: string | null | undefined,
+): RegistryVersion | null {
+  if (!lookup?.ok || !isGitTreeHash(treeHash)) return null;
+  const tree = treeHash.toLowerCase();
+  return lookup.versions.find((v) =>
+    APPROVED_TIERS.has(v.certTier) && isGitTreeHash(v.bundleHash) && v.bundleHash.toLowerCase() === tree) ?? null;
+}
+
+export interface SettleBundleOptions {
+  executables?: readonly string[];
+  /** `git-tree:<sha>` of the folder that was scanned and will be installed. */
+  treeHash?: string | null;
+  /** The registry's answer for this skill (the pin's lookup). */
+  lookup?: RegistryLookup;
+  /** The security endpoint answered with a non-critical, completed scan (before the coverage check). */
+  platformOk?: boolean;
+}
+
+/**
+ * The last step of the install gate, once the bundle has been scanned and its
+ * hard-fail findings refused (bundle-gate.ts).
+ *
+ * Review findings (HIGH or CRITICAL outside the hard-fail set) do not refuse
+ * by themselves. When verified-skill.com approved exactly this Git tree and
+ * its security answer is clean, the install goes ahead with a verdict line.
+ * Otherwise the bundle is unverified content with scripts: a prompt listing
+ * the findings at a terminal, and in a non-interactive run a refusal (exit
+ * UNVERIFIED_EXIT_CODE) unless --allow-unverified. --force takes the findings
+ * as accepted but never stands in for --allow-unverified.
+ *
+ * Without review findings this is settleUnverified.
+ */
+export async function settleBundle(
+  args: PlatformSecurityGateArgs,
+  verdict: PlatformVerdict,
+  gate: BundleGateResult,
+  opts: SettleBundleOptions = {},
+): Promise<PlatformSecurityGateResult> {
+  if (verdict.state === "blocked") return "blocked";
+  const review = gate?.review ?? [];
+  if (review.length === 0) return settleUnverified(args, verdict, gate, opts.executables);
+  const approved = opts.platformOk ? verifiedTreeVersion(opts.lookup, opts.treeHash) : null;
+  if (approved) {
+    console.log(
+      green(
+        `  verified-skill.com verdict: version ${approved.version} approved for this exact folder ` +
+          `(${approved.bundleHash!.slice(0, 21)}); installing with the findings above listed.`,
+      ),
+    );
+    return "ok";
+  }
+  if (args.force) {
+    console.log(yellow(`  --force: accepting findings in ${review.length} file(s) that verified-skill.com has no verdict for.`));
+    return settleUnverified(args, verdict, gate, opts.executables);
+  }
+  const why = verdict.state === "unverified"
+    ? verdict.why
+    : opts.treeHash
+      ? "verified-skill.com has no approved version with this exact folder"
+      : "this install cannot be tied to one Git tree, so no verified-skill.com verdict covers it";
+  return decideUnverifiedInstall(args, why, bundleFacts(gate, opts.executables ?? []));
+}
+
+/**
+ * The platform step for a bundle without review findings, once it has been
+ * scanned. "ok" for a verdict that was not unverified.
  */
 export async function settleUnverified(
   args: PlatformSecurityGateArgs,
@@ -143,4 +219,68 @@ export async function settleUnverified(
 ): Promise<PlatformSecurityGateResult> {
   if (verdict.state !== "unverified") return "ok";
   return decideUnverifiedInstall(args, verdict.why, bundleFacts(gate, executables));
+}
+
+/** An install refused with a specific exit code (1 for a refusal, 3 for unverified). */
+export class InstallRefusal extends Error {
+  readonly exitCode: number;
+  constructor(message: string, exitCode: number) {
+    super(message);
+    this.name = "InstallRefusal";
+    this.exitCode = exitCode;
+  }
+}
+
+export interface PluginReviewSkill {
+  name: string;
+  gate: BundleGateResult;
+  executables: readonly string[];
+  treeHash: string | null;
+}
+
+/**
+ * The settle step for a GitHub plugin (`--repo --plugin`): each skill folder
+ * with review findings is checked against verified-skill.com like a single
+ * skill install (security answer, then the approved Git tree), and review
+ * findings in the plugin's commands, which no registry hash covers, go
+ * through the unverified decision unless --force. Throws InstallRefusal.
+ */
+export async function settlePluginReview(
+  owner: string,
+  repo: string,
+  privateRepo: boolean,
+  flags: { force?: boolean; allowUnverified?: boolean; yes?: boolean },
+  skills: readonly PluginReviewSkill[],
+  commandReview: readonly BlockingFile[],
+): Promise<void> {
+  const base = { owner, repo, privateRepo, force: !!flags.force, allowUnverified: !!flags.allowUnverified, yes: !!flags.yes };
+  for (const s of skills) {
+    if ((s.gate.review ?? []).length === 0) continue;
+    const args = { ...base, skillName: s.name };
+    const raw = await platformSecurityVerdict(args);
+    if (raw.state === "blocked") {
+      throw new InstallRefusal(`Refusing to install ${s.name}: verified-skill.com reports CRITICAL findings.`, 1);
+    }
+    const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
+    const settled = await settleBundle(args, raw, s.gate, {
+      executables: s.executables, treeHash: s.treeHash, lookup, platformOk: raw.state === "ok",
+    });
+    if (settled === "blocked") {
+      throw new InstallRefusal(`Not installing the plugin: ${s.name} is unverified. Use --allow-unverified to install it on the local scan alone.`, UNVERIFIED_EXIT_CODE);
+    }
+  }
+  if (commandReview.length === 0) return;
+  if (flags.force) {
+    console.log(yellow(`  --force: accepting findings in ${commandReview.length} plugin command file(s).`));
+    return;
+  }
+  const findings = commandReview.map((b) => `${b.path}: ${b.findings.slice(0, 4).join("; ")}`);
+  const decision = await decideUnverifiedInstall(
+    { ...base, skillName: "commands", label: `${owner}/${repo} plugin commands` },
+    "plugin commands have no verified-skill.com verdict",
+    { clean: false, docsOnly: false, reasons: [], findings },
+  );
+  if (decision === "blocked") {
+    throw new InstallRefusal("Not installing the plugin: its commands are unverified. Use --allow-unverified to install them on the local scan alone.", UNVERIFIED_EXIT_CODE);
+  }
 }

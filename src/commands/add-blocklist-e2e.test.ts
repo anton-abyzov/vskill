@@ -93,7 +93,7 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
 const PASS_GATE = {
-  ok: true, verdict: "PASS", score: 100, blocking: [], forced: false, agentRulesFiles: [],
+  ok: true, verdict: "PASS", score: 100, blocking: [], review: [], listed: [], forced: false, agentRulesFiles: [],
   bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
 };
 const mockGateBundle = vi.fn();
@@ -104,6 +104,7 @@ vi.mock("./bundle-gate.js", () => ({
   reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
     gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
   withoutAgentRulesFiles: <T,>(files: T) => files,
+  commandReviewFindings: () => [],
 }));
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);

@@ -191,6 +191,29 @@ describe("update runs the install platform gate", () => {
     expect(process.exitCode).toBe(3);
   });
 
+  it("names the flag in one line when a run without a terminal refuses an unverified change", async () => {
+    // Studio runs `vskill update <name>` without --yes and without a TTY.
+    network({ registry: { [`acme/tools/${SKILL}`]: [approved("1.0.0", C1, F1)] } });
+    await install();
+    const lock = readLock();
+    Object.assign(lock.skills[SKILL], { sourceBranch: C3, sourceRefExplicit: true });
+    writeLock(lock);
+    out.length = 0;
+
+    await update();
+    expect(process.exitCode).toBe(3);
+    expect(installedScript()).toContain("# one");
+    const line = out.find((l) => l.includes(`Refusing to update ${SKILL}`)) ?? "";
+    expect(line).toContain("--allow-unverified");
+    expect(line).not.toContain("\n");
+
+    const { classifyUpdateRun } = await import("../../eval-server/vskill-cli-runner.js");
+    const outcome = classifyUpdateRun({ code: 3, stdout: out.join("\n"), stderr: "", timedOut: false, bundled: false });
+    expect(outcome.status).toBe("error");
+    expect(outcome.message).toContain(`Refusing to update ${SKILL}`);
+    expect(outcome.message).toContain("--allow-unverified");
+  });
+
   it("refuses a change the platform reports CRITICAL, whatever --force says", async () => {
     network({ securityDefault: "pass" });
     await install();

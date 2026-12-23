@@ -56,8 +56,17 @@ function scanFolder(dir: string): void {
   for (const p of gate.agentRulesFiles) console.log(yellow(`Agent rules file: ${p} (never installed)`));
   printFindingsBlock(gate.scan.findings, true);
   if (gate.blocking.length > 0) {
-    console.log(red(`\n${gate.blocking.length} file(s) would block \`vskill install\` without --force:`));
+    console.log(red(`\n${gate.blocking.length} file(s) have hard-fail findings; \`vskill install\` refuses them without --force:`));
     for (const b of gate.blocking) console.log(`  ${b.path}`);
+  }
+  if ((gate.review?.length ?? 0) > 0) {
+    console.log(
+      yellow(
+        `\n${(gate.review?.length ?? 0)} file(s) have findings that need a verified-skill.com verdict for this exact folder; ` +
+          "without one, `vskill install` treats the skill as unverified:",
+      ),
+    );
+    for (const b of gate.review ?? []) console.log(`  ${b.path}`);
   }
   // A file that blocks install is never reported as PASS.
   exitFor(gate.blocking.length > 0 && gate.verdict === "PASS" ? "CONCERNS" : gate.verdict);

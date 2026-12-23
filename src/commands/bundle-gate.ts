@@ -3,11 +3,20 @@
 // it writes a skill: one whole-bundle Tier 1 scan (SKILL.md and every other
 // file of the bundle, each with its own verdict), then a decision.
 //
-// Blocking unless --force:
-//   - any file whose verdict is not PASS (FAIL, or CONCERNS: a HIGH finding in
-//     a script, a prose directive, a bundled node_modules, an archive or
-//     executable that cannot be scanned);
-//   - any HIGH or CRITICAL finding in a file with the executable bit.
+// Each finding above info lands in one of three groups:
+//   - blocking: a hard-fail rule, the same set the platform fails whatever its
+//     judge says (scanner/judge-guard.ts HARD_FAIL_RULE_IDS: critical loader
+//     and indicator code rules, a bundled node_modules, an unscannable archive
+//     or executable, a directive that runs flagged code). Refused unless
+//     --force.
+//   - review: any other HIGH or CRITICAL finding in SKILL.md, a script, a
+//     file with the executable bit or a script-like file, and a HIGH or
+//     CRITICAL loader-family or prompt-injection finding anywhere. It does
+//     not refuse by itself: the install goes ahead when verified-skill.com
+//     approved exactly this Git tree, and otherwise goes through the
+//     unverified decision (install-trust.ts settleBundle).
+//   - listed: MEDIUM or lower findings, and findings in markdown reference
+//     files. Printed, never refused.
 // Agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...) are reported
 // and never installed; a file flagged only for being one does not block.
 //
@@ -17,8 +26,9 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { runTier1BundleScan, isAgentRulesFile } from "../scanner/index.js";
-import type { BundleFiles, BundleScanResult, ScanVerdict } from "../scanner/index.js";
+import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
+import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
+import { isHardFailFinding, LOADER_FAMILY_RE } from "../scanner/judge-guard.js";
 import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
 import { bold, dim, green, red, yellow } from "../utils/output.js";
 
@@ -33,8 +43,15 @@ export interface BundleGateResult {
   /** Worst verdict of any file. */
   verdict: ScanVerdict;
   score: number;
-  /** Files that block without --force, with the reasons. */
+  /** Files with hard-fail findings: refused without --force. */
   blocking: BlockingFile[];
+  /**
+   * Files with other HIGH or CRITICAL findings: they install only when the
+   * platform approved exactly this Git tree, else as unverified content.
+   */
+  review: BlockingFile[];
+  /** Files with findings that never refuse an install (medium or lower, markdown references). */
+  listed: BlockingFile[];
   /** True when blocking findings were overridden with --force. */
   forced: boolean;
   /** Agent rules files in the bundle; never installed. */
@@ -55,11 +72,55 @@ export interface BundleGateOptions {
 const SHAPE_ONLY_IDS = new Set(["BND-002"]);
 const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 
-function describeFindings(findings: BundleScanResult["files"][number]["findings"]): string[] {
+type FileFinding = BundleScanResult["files"][number]["findings"][number];
+
+function describeFindings(findings: readonly ScanFinding[]): string[] {
   return [...findings]
     .filter((f) => f.severity !== "info")
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
     .map((f) => `${f.patternId} [${f.severity}] ${f.patternName}${f.lineNumber ? ` (line ${f.lineNumber})` : ""}`);
+}
+
+/** Folders whose markdown files are agent instructions, not references. */
+const INSTRUCTION_DIRS = new Set(["agents", "commands"]);
+
+/** Extensions of documentation files. */
+const DOC_EXTENSIONS = /\.(?:md|markdown|mdx|txt|rst)$/i;
+
+/**
+ * A markdown file the agent reads as reference material: a documentation
+ * file by extension, not a SKILL.md at any depth, not an agent or command
+ * definition (agents/, commands/), not a file with the executable bit and not
+ * a script-like file the scanner reads as prose (Dockerfile, ...). A file
+ * without a documentation extension never counts.
+ */
+function isMarkdownReference(file: BundleScanResult["files"][number], exec: ReadonlySet<string>): boolean {
+  if (file.kind !== "markdown" || exec.has(file.path) || !DOC_EXTENSIONS.test(file.path)) return false;
+  const segments = file.path.split(/\/|!\//);
+  const base = segments[segments.length - 1];
+  if (base.toLowerCase() === "skill.md" || segments.slice(0, -1).some((s) => INSTRUCTION_DIRS.has(s.toLowerCase()))) return false;
+  return !SCRIPT_LIKE.test(file.path) && !SCRIPT_LIKE_NAMES.has(base.toLowerCase());
+}
+
+/** Which group a finding above info falls in (see the header). */
+export function findingGroup(
+  f: Pick<ScanFinding, "patternId" | "severity" | "category" | "match">,
+  markdownReference: boolean,
+): "blocking" | "review" | "listed" | "shape" {
+  if (isHardFailFinding(f)) return "blocking";
+  if (SHAPE_ONLY_IDS.has(f.patternId)) return "shape";
+  if (f.severity !== "critical" && f.severity !== "high") return "listed";
+  if (!markdownReference) return "review";
+  return LOADER_FAMILY_RE.test(f.patternId) || f.category === "prompt-injection" ? "review" : "listed";
+}
+
+/**
+ * Review findings of one plugin command file: agent instructions like
+ * SKILL.md, so any HIGH or CRITICAL finding outside the hard-fail set.
+ */
+export function commandReviewFindings(content: string): string[] {
+  const findings = runTier1Scan(content).findings.filter((f) => f.severity !== "info" && findingGroup(f, false) === "review");
+  return describeFindings(findings);
 }
 
 /** Scan a whole bundle and decide whether it may be installed. */
@@ -67,13 +128,19 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
   const scan = runTier1BundleScan(files);
   const exec = new Set((opts.executables ?? []).map(normalizeBundlePath));
   const blocking: BlockingFile[] = [];
+  const review: BlockingFile[] = [];
+  const listed: BlockingFile[] = [];
   for (const file of scan.files) {
-    const serious = file.findings.filter((f) => f.severity !== "info");
-    const onlyShape = serious.length > 0 && serious.every((f) => SHAPE_ONLY_IDS.has(f.patternId));
-    const execHigh = exec.has(file.path) && serious.some((f) => f.severity === "critical" || f.severity === "high");
-    if ((file.verdict !== "PASS" && !onlyShape) || execHigh) {
-      blocking.push({ path: file.path, findings: describeFindings(file.findings) });
+    const reference = isMarkdownReference(file, exec);
+    const groups = { blocking: [] as FileFinding[], review: [] as FileFinding[], listed: [] as FileFinding[] };
+    for (const f of file.findings) {
+      if (f.severity === "info") continue;
+      const group = findingGroup(f, reference);
+      if (group !== "shape") groups[group].push(f);
     }
+    if (groups.blocking.length > 0) blocking.push({ path: file.path, findings: describeFindings(groups.blocking) });
+    if (groups.review.length > 0) review.push({ path: file.path, findings: describeFindings(groups.review) });
+    if (groups.listed.length > 0) listed.push({ path: file.path, findings: describeFindings(groups.listed) });
   }
   const agentRulesFiles = Object.keys(files).map(normalizeBundlePath).filter(isAgentRulesFile).sort();
   const forced = blocking.length > 0 && !!opts.force;
@@ -82,6 +149,8 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
     verdict: scan.verdict,
     score: scan.score,
     blocking,
+    review,
+    listed,
     forced,
     agentRulesFiles,
     bundleSha: computeBundleSha(files),
@@ -102,19 +171,24 @@ const SCRIPT_LIKE_NAMES = new Set(["makefile", "dockerfile", "justfile", "rakefi
  * verdict. `docsOnly` holds when every file is text the scanner reads as
  * prose (or plain media), nothing has the executable bit, and there is no
  * node_modules folder, archive or agent rules file. `clean` holds when no
- * file has any finding above info and nothing was forced past the gate.
+ * file has a blocking or review finding and nothing was forced past the gate;
+ * listed findings (medium or lower, markdown references) do not count.
  */
 export interface BundleFacts {
   clean: boolean;
   docsOnly: boolean;
   /** Up to five reasons the bundle is not docs-only or not clean. */
   reasons: string[];
+  /** Review findings, one line per file, for the unverified prompt. */
+  findings?: string[];
 }
 
 export function bundleFacts(gate: BundleGateResult, executables: readonly string[] = []): BundleFacts {
   const reasons: string[] = [];
   let docsOnly = true;
-  let clean = !gate.forced && gate.blocking.length === 0;
+  const review = gate.review ?? [];
+  let clean = !gate.forced && gate.blocking.length === 0 && review.length === 0;
+  const flagged = new Set([...gate.blocking, ...review].map((b) => b.path));
   const exec = new Set(executables.map(normalizeBundlePath));
   const binary = new Set(gate.binaryPaths ?? []);
   for (const file of gate.scan.files) {
@@ -133,12 +207,13 @@ export function bundleFacts(gate: BundleGateResult, executables: readonly string
       docsOnly = false;
       reasons.push(`${path} (${why})`);
     }
-    if (file.findings.some((f) => f.severity !== "info")) {
+    if (flagged.has(path)) {
       clean = false;
       if (!why) reasons.push(`${path} (scan findings)`);
     }
   }
-  return { clean, docsOnly, reasons: reasons.slice(0, 5) };
+  const findings = review.map((b) => `${b.path}: ${b.findings.slice(0, 4).join("; ")}`);
+  return { clean, docsOnly, reasons: reasons.slice(0, 5), ...(findings.length > 0 ? { findings } : {}) };
 }
 
 /** A copy of `files` without agent rules files (never installed). */
@@ -159,6 +234,13 @@ export function blockingSummary(gate: BundleGateResult, max = 10): string {
   return lines.join("\n");
 }
 
+function printFileFindings(files: readonly BlockingFile[], title: string, color: (s: string) => string, max = 10): void {
+  if (files.length === 0) return;
+  console.log(color(`  ${title}:`));
+  for (const f of files.slice(0, max)) console.log(color(`    ${f.path}: ${f.findings.slice(0, 4).join("; ")}`));
+  if (files.length > max) console.log(color(`    ... and ${files.length - max} more`));
+}
+
 /**
  * Print the gate's result. Returns the refusal message when the install must
  * stop, or null when it may go ahead.
@@ -172,6 +254,8 @@ export function reportBundleGate(gate: BundleGateResult, label: string): string 
   for (const path of gate.agentRulesFiles) {
     console.log(yellow(`  Not installed: ${path} (agent rules file)`));
   }
+  printFileFindings(gate.review ?? [], "Needs a platform verdict for this exact folder", yellow);
+  printFileFindings(gate.listed ?? [], "Listed (does not block)", dim);
   if (gate.blocking.length === 0) return null;
   const summary = blockingSummary(gate);
   if (gate.forced) {

@@ -26,7 +26,14 @@ import { agentGlobalInstallDirs, resolveAgentGlobalSkillsDir } from "../agents/g
 import { ensureLockfile, writeLockfile, readLockfile, removeSkillFromLock } from "../lockfile/index.js";
 import { buildGitHubInstallLockEntry } from "./add-lockfile.js";
 import { prepareGitHubSkillBundle } from "./add-github-bundle.js";
-import { gateBundle, readLocalBundle, reportBundleGate, withoutAgentRulesFiles } from "./bundle-gate.js";
+import {
+  commandReviewFindings,
+  gateBundle,
+  readLocalBundle,
+  reportBundleGate,
+  withoutAgentRulesFiles,
+  type BundleGateResult,
+} from "./bundle-gate.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 import { writeAgentFiles } from "../installer/canonical.js";
 import type { GitHubSkillBundle } from "../discovery/github-skill-bundle.js";
@@ -44,10 +51,13 @@ import {
   printApprovedCommitMissing,
   printDefaultPin,
   resolveDefaultPin,
-  settleUnverified,
+  InstallRefusal,
+  settleBundle,
+  settlePluginReview,
   uncoveredCommit,
   withCoverage,
 } from "./install-trust.js";
+import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
 import { decideRegistryTier, decideRegistryTierForSkills, printTierDecision, readPluginDirSkills } from "../lib/registry-tier.js";
 import { discoverSkills, getDefaultBranch, getBranchHeadSha, checkRepoExists, warnRateLimitOnce, wasGitHubRateLimited } from "../discovery/github-tree.js";
@@ -1507,6 +1517,21 @@ async function installPluginDir(
     console.error(red(`\n${refusal}`));
     process.exit(1);
   }
+  // A local folder has no platform verdict: review findings make it
+  // unverified content (prompt, or --allow-unverified in a run that cannot
+  // ask). With no platform involved, --force accepts them too.
+  if ((gate.review?.length ?? 0) > 0 && opts.force) {
+    console.log(yellow(`  --force: accepting findings in ${(gate.review?.length ?? 0)} file(s) of a local folder.`));
+  } else if ((gate.review?.length ?? 0) > 0) {
+    const localArgs = {
+      owner: "local", repo: "folder", skillName: pluginName, label: pluginName, privateRepo: true,
+      force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,
+    };
+    const local = { state: "unverified", why: "a local folder has no verified-skill.com verdict" } as const;
+    if ((await settleBundle(localArgs, local, gate, { executables: localBundle.executables })) === "blocked") {
+      return process.exit(UNVERIFIED_EXIT_CODE);
+    }
+  }
   const content = collectPluginContent(pluginDir);
 
   // Detect installed agents and apply --agent filter
@@ -1748,16 +1773,18 @@ async function installOneGitHubSkill(
   const gateArgs = {
     owner, repo, skillName, privateRepo, force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,
   };
-  const platform = withCoverage(await platformSecurityVerdict(gateArgs), uncoveredCommit(pin, ref));
+  const rawPlatform = await platformSecurityVerdict(gateArgs);
+  const platform = withCoverage(rawPlatform, uncoveredCommit(pin, ref));
   if (platform.state === "blocked") {
     return { skillName, installed: false, verdict: "SECURITY_FAIL" };
   }
 
-  // Tier 1 scan
+  // Tier 1 scan of SKILL.md alone: only a hard-fail finding refuses here;
+  // everything else is decided by the whole-bundle gate below.
   const scanResult = runTier1Scan(content);
   printDeprecationsIn(content, skillName); // 1486: name the replacement
 
-  if ((scanResult.verdict === "FAIL" || scanResult.verdict === "CONCERNS") && !opts.force) {
+  if (hardFailIds(scanResult.findings).length > 0 && !opts.force) {
     const verdictColor = scanResult.verdict === "FAIL" ? red : yellow;
     console.log(
       `  ${bold("Score:")} ${verdictColor(String(scanResult.score))}/100  ` +
@@ -1774,7 +1801,7 @@ async function installOneGitHubSkill(
         console.log(dim(`    ${f.patternId} [${f.severity}] ${f.patternName}: ${JSON.stringify(f.match)} (line ${f.lineNumber})`));
       }
     }
-    return { skillName, installed: false, verdict: scanResult.verdict, score: scanResult.score };
+    return { skillName, installed: false, verdict: "FAIL", score: scanResult.score };
   }
 
   // 0894: the complete skill folder (nested dirs, binaries, exec bits).
@@ -1832,7 +1859,10 @@ async function installOneGitHubSkill(
     bundleGate = gate;
   }
 
-  if ((await settleUnverified(gateArgs, platform, bundleGate!, bundleExecutables)) === "blocked") {
+  const settled = await settleBundle(gateArgs, platform, bundleGate!, {
+    executables: bundleExecutables, treeHash, lookup: pin.lookup, platformOk: rawPlatform.state === "ok",
+  });
+  if (settled === "blocked") {
     return { skillName, installed: false, verdict: "UNVERIFIED", score: scanResult.score };
   }
 
@@ -1971,11 +2001,11 @@ async function fetchPluginSkillBundle(
 ): Promise<PluginSkillBundle> {
   const prepared = await prepareGitHubSkillBundle({ owner, repo, ref, skillMdPath, force, skillMd });
   if (!prepared.ok) throw new Error(prepared.message);
-  return { ...prepared.bundle, bundleSha: prepared.bundleSha, treeHash: prepared.treeHash };
+  return { ...prepared.bundle, bundleSha: prepared.bundleSha, treeHash: prepared.treeHash, gate: prepared.gate };
 }
 
-/** A plugin skill's fetched folder with its lockfile and registry hashes. */
-type PluginSkillBundle = GitHubSkillBundle & { bundleSha: string; treeHash: string | null };
+/** A plugin skill's fetched folder with its lockfile and registry hashes and its gate result. */
+type PluginSkillBundle = GitHubSkillBundle & { bundleSha: string; treeHash: string | null; gate: BundleGateResult };
 
 /** Plugin skills with the tree hash of each folder, for decideRegistryTierForSkills. */
 function withTreeHashes(
@@ -2224,8 +2254,23 @@ async function installRepoPlugin(
       `${bold("Verdict:")} ${verdictColor(scanResult.verdict)}\n`
   );
 
-  if ((scanResult.verdict === "FAIL" || scanResult.verdict === "CONCERNS") && !opts.force) {
-    throw new Error(`Scan ${scanResult.verdict}. Refusing to install. Use --force to install anyway.`);
+  // Only a hard-fail finding refuses outright. Each skill folder was gated
+  // with its own files above; review findings in a skill or a command are
+  // settled against verified-skill.com (install-trust.ts settlePluginReview).
+  const combinedHardFail = hardFailIds(scanResult.findings);
+  if (combinedHardFail.length > 0 && !opts.force) {
+    throw new Error(`Scan FAIL (${combinedHardFail.join(", ")}). Refusing to install. Use --force to install anyway.`);
+  }
+  if (!opts.dryRun) {
+    const commandReview = commands
+      .map((c) => ({ path: `commands/${c.name}`, findings: commandReviewFindings(c.content) }))
+      .filter((c) => c.findings.length > 0);
+    const reviewSkills = skills.filter((s) => (s.bundle?.gate?.review?.length ?? 0) > 0);
+    if (reviewSkills.length > 0 || commandReview.length > 0) {
+      await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, reviewSkills.map((s) => ({
+        name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
+      })), commandReview);
+    }
   }
 
   // Detect agents
@@ -2480,7 +2525,7 @@ async function addCommandInner(
       return await installRepoPlugin(opts.repo, opts.plugin, opts);
     } catch (err) {
       console.error(red((err as Error).message));
-      process.exit(1);
+      process.exit(err instanceof InstallRefusal ? err.exitCode : 1);
     }
   }
 
@@ -2518,7 +2563,7 @@ async function addCommandInner(
         return await installRepoPlugin(source, opts.plugin, opts);
       } catch (err) {
         console.error(red((err as Error).message));
-        process.exit(1);
+        process.exit(err instanceof InstallRefusal ? err.exitCode : 1);
       }
     }
   }
@@ -2798,6 +2843,10 @@ async function addCommandInner(
   if (results.some((r) => !r.installed && r.verdict === "UNVERIFIED")) {
     console.log(dim("Use --allow-unverified to install skills verified-skill.com has no verdict for (local scan only)."));
   }
+  // 1996: a refused skill makes the run fail like a single install would
+  // (1 for a security refusal, 3 when the only refusals are unverified).
+  if (results.some((r) => !r.installed && ["FAIL", "SECURITY_FAIL"].includes(r.verdict))) process.exitCode = 1;
+  else if (results.some((r) => !r.installed && r.verdict === "UNVERIFIED")) process.exitCode = UNVERIFIED_EXIT_CODE;
 
   // Post-install hint: check if other installed skills have updates (T-011/T-012/T-013)
   const { postInstallHint } = await import("./outdated.js");
@@ -3118,7 +3167,7 @@ async function installFromRegistry(
         return await installRepoPlugin(ownerRepo, detail.pluginName, opts);
       } catch (err) {
         console.error(red((err as Error).message));
-        process.exit(1);
+        process.exit(err instanceof InstallRefusal ? err.exitCode : 1);
       }
     }
 
@@ -3165,12 +3214,26 @@ async function installFromRegistry(
       `${bold("Verdict:")} ${verdictColor(scanResult.verdict)}\n`
   );
 
-  if ((scanResult.verdict === "FAIL" || scanResult.verdict === "CONCERNS") && !opts.force) {
-    console.error(
-      red(`\nScan ${scanResult.verdict}. Refusing to install.\n`) +
-        dim("Use --force to install anyway.")
-    );
+  // A hard-fail finding refuses (exit 1 unless --force). Other HIGH or
+  // CRITICAL findings need a verdict for a Git tree, which inline registry
+  // content does not carry: unverified content (install-trust.ts).
+  const registryGate = gateBundle({ "SKILL.md": content }, { force: !!opts.force });
+  const registryRefusal = reportBundleGate(registryGate, skillName);
+  if (registryRefusal) {
+    console.error(red(`\n${registryRefusal}`));
     process.exit(1);
+  }
+  if ((registryGate.review?.length ?? 0) > 0 && opts.force) {
+    console.log(yellow("  --force: installing despite findings that need a verdict."));
+  } else if ((registryGate.review?.length ?? 0) > 0) {
+    const registryArgs = {
+      owner: "registry", repo: "inline", skillName, label: skillName, privateRepo: true,
+      force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,
+    };
+    const inline = { state: "unverified", why: "inline registry content is not tied to a verified Git tree" } as const;
+    if ((await settleBundle(registryArgs, inline, registryGate)) === "blocked") {
+      return process.exit(UNVERIFIED_EXIT_CODE);
+    }
   }
 
   // Detect installed agents and apply --agent filter
@@ -3380,7 +3443,8 @@ async function installSingleSkillLegacy(
   const gateArgs = {
     owner, repo, skillName, privateRepo, force: !!opts.force, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes,
   };
-  const platform = withCoverage(await platformSecurityVerdict(gateArgs), uncoveredCommit(pin, sourceCommitSha));
+  const rawPlatform = await platformSecurityVerdict(gateArgs);
+  const platform = withCoverage(rawPlatform, uncoveredCommit(pin, sourceCommitSha));
   if (platform.state === "blocked") return process.exit(1);
 
   // Run tier1 scan
@@ -3409,29 +3473,20 @@ async function installSingleSkillLegacy(
     );
   }
 
-  // Decision based on verdict
-  if (scanResult.verdict === "FAIL" && !opts.force) {
+  // Only a hard-fail finding in SKILL.md refuses here (exit 1 unless
+  // --force). Other findings are decided with the whole bundle below: they
+  // install when verified-skill.com approved this exact folder, and are
+  // otherwise unverified content (install-trust.ts settleBundle).
+  const skillMdHardFail = hardFailIds(scanResult.findings);
+  if (skillMdHardFail.length > 0 && !opts.force) {
     console.error(
-      red("\nScan FAILED. Refusing to install.\n") +
+      red(`\nScan FAILED (${skillMdHardFail.join(", ")}). Refusing to install.\n`) +
         dim("Use --force to install anyway (not recommended).")
     );
     process.exit(1);
   }
-
-  if (scanResult.verdict === "CONCERNS" && !opts.force) {
-    console.error(
-      yellow("\nScan found CONCERNS. Refusing to install.\n") +
-        dim("Use --force to install anyway.")
-    );
-    process.exit(1);
-  }
-
-  if (scanResult.verdict === "FAIL" && opts.force) {
+  if (skillMdHardFail.length > 0 && opts.force) {
     console.log(yellow("\n--force: installing despite FAIL verdict.\n"));
-  }
-
-  if (scanResult.verdict === "CONCERNS" && opts.force) {
-    console.log(yellow("\n--force: installing despite CONCERNS.\n"));
   }
 
   // Detect installed agents and apply --agent filter
@@ -3478,9 +3533,13 @@ async function installSingleSkillLegacy(
     console.error(red(`\n${prepared.message}`));
     return process.exit(1);
   }
-  if ((await settleUnverified(gateArgs, platform, prepared.gate, prepared.bundle.executables)) === "blocked") {
-    return process.exit(UNVERIFIED_EXIT_CODE);
-  }
+  const settled = await settleBundle(gateArgs, platform, prepared.gate, {
+    executables: prepared.bundle.executables,
+    treeHash: prepared.treeHash,
+    lookup: pin.lookup,
+    platformOk: rawPlatform.state === "ok",
+  });
+  if (settled === "blocked") return process.exit(UNVERIFIED_EXIT_CODE);
   const bundle = prepared.bundle;
   const previousFiles = readLockfile(lockfileRoot(opts))?.skills[skillName]?.files;
 

@@ -18,10 +18,11 @@ import { getSkill } from "../api/client.js";
 import { detectInstalledAgents } from "../agents/agents-registry.js";
 import { filterAgents } from "../utils/agent-filter.js";
 import { runTier1Scan } from "../scanner/index.js";
+import { hardFailIds } from "../scanner/judge-guard.js";
 import { parseSource } from "../resolvers/source-resolver.js";
 import { isPrivateSource, unconfirmedSkipNote } from "../lib/private-source.js";
 import { fetchFromSource, fetchGitHubSourceBundle, computeSha, type FetchedBundle } from "../updater/source-fetcher.js";
-import { gateBundle, blockingSummary, withoutAgentRulesFiles } from "./bundle-gate.js";
+import { gateBundle, blockingSummary, bundleFacts, withoutAgentRulesFiles } from "./bundle-gate.js";
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { decideRegistryTier, printTierDecision } from "../lib/registry-tier.js";
 import { collectDeprecations, deprecationNotice, readDeprecation } from "../lib/deprecation.js";
@@ -32,12 +33,12 @@ import {
   withVersionDeclared,
 } from "../utils/version.js";
 import { entryAgents } from "../lockfile/entry-agents.js";
-import { platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
+import { decideUnverifiedInstall, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
 import {
   printApprovedCommitMissing,
   printDefaultPin,
   resolveEntryPin,
-  settleUnverified,
+  settleBundle,
   uncoveredCommit,
   withCoverage,
   type EntryPin,
@@ -335,22 +336,42 @@ interface BundleUpdateArgs {
  * false, with the exit code set, when the update must not be written.
  */
 async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<boolean> {
-  if (args.parsed.type !== "github") return true;
+  const parsed = args.parsed;
+  const github = parsed.type === "github";
+  if (!github && (gate.review?.length ?? 0) === 0) return true;
   const gateArgs = {
-    owner: args.parsed.owner,
-    repo: args.parsed.repo,
+    owner: parsed.type === "github" ? parsed.owner : "local",
+    repo: parsed.type === "github" ? parsed.repo : "source",
     skillName: args.name,
-    privateRepo: args.privateSource,
+    ...(github ? {} : { label: args.name }),
+    privateRepo: github ? args.privateSource : true,
     force: false,
     allowUnverified: !!args.allowUnverified,
     yes: !!args.yes,
   };
-  const verdict = withCoverage(await platformSecurityVerdict(gateArgs), uncoveredCommit(args.pin, args.sourceCommitSha));
+  const raw: PlatformVerdict = github
+    ? await platformSecurityVerdict(gateArgs)
+    : { state: "unverified", why: "this source has no verified-skill.com verdict" };
+  const verdict = withCoverage(raw, uncoveredCommit(args.pin, args.sourceCommitSha));
   if (verdict.state === "blocked") {
     process.exitCode = 1;
     return false;
   }
-  if ((await settleUnverified(gateArgs, verdict, gate, args.bundle.executables)) === "blocked") {
+  const settled = await settleBundle(gateArgs, verdict, gate, {
+    executables: args.bundle.executables,
+    treeHash: args.bundle.treeHash,
+    lookup: args.pin.lookup,
+    platformOk: raw.state === "ok",
+  });
+  if (settled === "blocked") {
+    // One line naming the skill and the flag: Studio runs `vskill update
+    // <name>` without a terminal and shows this line (classifyUpdateRun).
+    console.log(
+      red(
+        `  Refusing to update ${args.name}: unverified by verified-skill.com and it ships executable content; ` +
+          `rerun with --allow-unverified to update on the local scan alone.`,
+      ),
+    );
     process.exitCode = UNVERIFIED_EXIT_CODE;
     return false;
   }
@@ -809,22 +830,39 @@ async function updateTarget(
         `  Scan: ${verdictColor(scanResult.verdict)} (${scanResult.score}/100)`
       );
 
-      if (scanResult.verdict === "FAIL") {
-        console.log(red(`  Refusing to update ${name}: scan FAILED`));
-        continue;
-      }
-
-      // 1996: a fetcher that returns more than SKILL.md (plugin, local)
-      // gets the same per-file gate as install before anything is written.
+      // 1996: SKILL.md and any other file the fetcher returned (registry,
+      // plugin, local) go through the install gate before anything is
+      // written. A hard-fail finding refuses. Other HIGH or CRITICAL findings
+      // need a verdict for a Git tree, which none of these sources carries
+      // (inline registry content included, as on install): unverified, and
+      // --allow-unverified when the run cannot ask.
       const extraFiles = Object.fromEntries(
         Object.entries(result.files ?? {}).filter(([p]) => p !== "SKILL.md"),
       );
-      if (Object.keys(extraFiles).length > 0) {
-        const gate = gateBundle({ ...extraFiles, "SKILL.md": result.content });
-        if (gate.blocking.length > 0) {
-          console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} file(s):`));
-          console.log(red(blockingSummary(gate)));
-          process.exitCode = 1;
+      const gate = gateBundle({ ...extraFiles, "SKILL.md": result.content });
+      const skillMdHardFail = hardFailIds(scanResult.findings);
+      if (skillMdHardFail.length > 0 && gate.blocking.length === 0) {
+        console.log(red(`  Refusing to update ${name}: scan FAILED (${skillMdHardFail.join(", ")})`));
+        process.exitCode = 1;
+        continue;
+      }
+      if (gate.blocking.length > 0) {
+        console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} file(s):`));
+        console.log(red(blockingSummary(gate)));
+        process.exitCode = 1;
+        continue;
+      }
+      if ((gate.review?.length ?? 0) > 0) {
+        const decision = await decideUnverifiedInstall(
+          { owner: "local", repo: "source", skillName: name, label: name, privateRepo: true, force: false, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes },
+          parsed.type === "registry"
+            ? "inline registry content is not tied to a verified Git tree"
+            : "this source has no verified-skill.com verdict",
+          bundleFacts(gate),
+        );
+        if (decision === "blocked") {
+          console.log(red(`  Refusing to update ${name}: unverified and it ships findings that need a verdict; rerun with --allow-unverified to update on the local scan alone.`));
+          process.exitCode = UNVERIFIED_EXIT_CODE;
           continue;
         }
       }

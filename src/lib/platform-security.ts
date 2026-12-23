@@ -44,6 +44,8 @@ export interface PlatformSecurityGateArgs {
   confirm?: (question: string) => Promise<boolean>;
   /** Injected for tests: whether a person can be asked. */
   interactive?: boolean;
+  /** Name shown in messages instead of owner/repo/skill (a local folder). */
+  label?: string;
 }
 
 export type PlatformSecurityGateResult = "ok" | "blocked";
@@ -61,6 +63,8 @@ export interface UnverifiedBundleFacts {
   clean: boolean;
   docsOnly: boolean;
   reasons: string[];
+  /** Findings that would need a platform verdict, one line per file. */
+  findings?: string[];
 }
 
 /** Registry identity of a GitHub skill. */
@@ -125,7 +129,7 @@ export async function decideUnverifiedInstall(
   why: string,
   facts?: UnverifiedBundleFacts,
 ): Promise<PlatformSecurityGateResult> {
-  const name = platformSkillName(args.owner, args.repo, args.skillName);
+  const name = args.label ?? platformSkillName(args.owner, args.repo, args.skillName);
   console.log(yellow(`  Unverified: ${why}.`));
   if (facts?.docsOnly && facts.clean) {
     console.log(yellow("  Not verified by the platform; local scan clean (docs only: no scripts, executables or agent rules files)."));
@@ -133,6 +137,11 @@ export async function decideUnverifiedInstall(
   }
   if (facts && facts.reasons.length > 0) {
     console.log(dim(`  Executable content: ${facts.reasons.join(", ")}`));
+  }
+  if (facts?.findings && facts.findings.length > 0) {
+    console.log(yellow("  Findings that need a verified-skill.com verdict for this exact folder:"));
+    for (const line of facts.findings.slice(0, 10)) console.log(yellow(`    ${line}`));
+    if (facts.findings.length > 10) console.log(yellow(`    ... and ${facts.findings.length - 10} more`));
   }
   if (args.allowUnverified) {
     console.log(yellow("  --allow-unverified: installing on the local scan alone."));
@@ -145,8 +154,14 @@ export async function decideUnverifiedInstall(
     console.error(red("  Not installed."));
     return "blocked";
   }
-  console.error(red(`  BLOCKED: ${name} is unverified and ships executable content, and this run cannot ask (no TTY, CI, or -y).`));
-  console.error(dim("  Use --allow-unverified to install on the local scan alone."));
+  // One line that names the skill and the flag: Studio and other callers
+  // that run the CLI without a terminal surface the last stderr line.
+  console.error(
+    red(
+      `  BLOCKED: ${name} is unverified and ships executable content, and this run cannot ask (no TTY, CI, or -y). ` +
+        "Use --allow-unverified to install on the local scan alone.",
+    ),
+  );
   return "blocked";
 }
 

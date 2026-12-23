@@ -7,11 +7,13 @@
 // UTF-8 are scanned lossily, so a stray NUL or 0xFF byte cannot hide
 // `curl … | bash` from the scan.
 //
-// Blocking (unless --force): any file that is not PASS, which includes a HIGH
-// or CRITICAL finding in a script, a bundled node_modules folder, an
-// undecodable script, an archive that cannot be opened, or a native
-// executable no static scan can vouch for. Agent rules files are reported
-// and never installed. Other binaries (fonts, audio, images) pass through.
+// Blocking (unless --force): a hard-fail finding (bundle-gate.ts), which
+// includes a bundled node_modules folder, an undecodable script, an archive
+// that cannot be opened, a native executable no static scan can vouch for,
+// and the critical loader and indicator code rules. Other HIGH or CRITICAL
+// findings are review findings, settled against the platform's verdict for
+// the folder's Git tree (install-trust.ts settleBundle). Agent rules files
+// are reported and never installed. Other binaries pass through.
 // ---------------------------------------------------------------------------
 
 import {
@@ -25,9 +27,11 @@ import { dim, yellow } from "../utils/output.js";
 import { gateBundle, reportBundleGate, withoutAgentRulesFiles, type BundleGateResult } from "./bundle-gate.js";
 
 export interface BundleScanReport {
-  /** Files that block the install without --force, with the reasons. */
+  /** Files with hard-fail findings: they block the install without --force. */
   critical: Array<{ path: string; findings: string[] }>;
-  /** Files with non-blocking findings. */
+  /** Files with findings that need a platform verdict for the exact tree. */
+  review: Array<{ path: string; findings: string[] }>;
+  /** Files with findings that do not block. */
   flagged: string[];
 }
 
@@ -54,6 +58,7 @@ export function scanSkillBundle(
   const blocked = new Set(gate.blocking.map((b) => b.path));
   return {
     critical: gate.blocking,
+    review: gate.review,
     flagged: gate.scan.files
       .filter((f) => !blocked.has(f.path) && f.findings.some((x) => x.severity !== "info"))
       .map((f) => f.path),

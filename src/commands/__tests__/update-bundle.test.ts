@@ -128,6 +128,25 @@ describe("f04: clean v1, then v2 with the same SKILL.md plus a loader", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  // 1996 (AC-05): a hard-fail finding refuses whatever the platform says.
+  it.each([
+    ["the platform is unreachable", { registryDown: true }],
+    [
+      "the platform verified a different tree for v2",
+      { registry: { [`example-owner/example-skill/${SKILL}`]: [{ version: "2.0.0", gitSha: V2, bundleHash: `git-tree:${"a".repeat(40)}` }] } },
+    ],
+  ] as const)("refuses the v2 update with exit 1 when %s", async (_label, opts) => {
+    await installV1();
+    const before = readLock().skills[SKILL];
+    await moveHead(V2);
+    vi.stubGlobal("fetch", createFakeNetwork({ repos: [repo], ...opts }).fetch);
+    await update();
+    expect(readLock().skills[SKILL].bundleSha).toBe(before.bundleSha);
+    expect(existsSync(installed("node_modules"))).toBe(false);
+    expect(out.join("\n")).toContain(`Refusing to update ${SKILL}`);
+    expect(process.exitCode).toBe(1);
+  });
+
   it("reports v2 as outdated although SKILL.md did not change", async () => {
     await installV1();
     await moveHead(V2);

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createFakeNetwork, sha256, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
+import { createFakeNetwork, folderTreeHash, sha256, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
 
 const state = vi.hoisted(() => ({
   lock: null as null | { skills: Record<string, Record<string, unknown>>; agents: string[] },
@@ -37,10 +37,12 @@ vi.mock("../../blocklist/blocklist.js", () => ({
 }));
 
 const SHA_V1 = "1".repeat(40);
+const SHA_V11 = "2".repeat(40);
 const SHA_HEAD = "3".repeat(40);
 const skillMd = (v: string, body = "Greet") => `---\nname: greet\ndescription: Greets\nversion: ${v}\n---\n# ${body}\n`;
+const V11_FILES = { "skills/greet/SKILL.md": skillMd("1.1.0", "Greet v1.1") };
 
-function repo(headContent: string): FakeRepo {
+function repo(headContent: string, extra: Record<string, string> = {}): FakeRepo {
   return {
     owner: "acme",
     repo: "skills",
@@ -48,7 +50,7 @@ function repo(headContent: string): FakeRepo {
     headSha: SHA_HEAD,
     commits: {
       [SHA_V1]: { "skills/greet/SKILL.md": skillMd("1.0.0") },
-      [SHA_HEAD]: { "skills/greet/SKILL.md": headContent },
+      [SHA_HEAD]: { "skills/greet/SKILL.md": headContent, ...extra },
     },
   };
 }
@@ -100,27 +102,48 @@ describe("AC-03: lock tier comes from the registry", () => {
     expect(out.join("\n")).toContain("latest on verified-skill.com: 1.1.0");
   });
 
-  it("records VERIFIED when the installed SKILL.md hashes to a published version", async () => {
-    useNetwork({ repos: [repo(skillMd("1.1.0", "Greet v1.1"))], registry });
+  it("records VERIFIED when the installed folder's tree is the approved bundle", async () => {
+    const r = repo(skillMd("3.1.0", "Greet HEAD"));
+    r.commits[SHA_V11] = V11_FILES;
+    const approved = [
+      { version: "1.1.0", gitSha: SHA_V11, contentHash: sha256(V11_FILES["skills/greet/SKILL.md"]), bundleHash: folderTreeHash(V11_FILES, "skills/greet") },
+    ];
+    useNetwork({ repos: [r], registry: { "acme/skills/greet": approved } });
     await install("acme/skills/greet");
     expect(state.lock!.skills.greet.tier).toBe("VERIFIED");
+    expect(state.lock!.skills.greet.sourceCommitSha).toBe(SHA_V11);
   });
 
-  it("matches the registry's canonical hash (top-level version stripped, CRLF normalised)", async () => {
+  it("matches the registry's canonical hash but stays UNSCANNED when the version has no bundle hash", async () => {
     const canonical = "---\nname: greet\ndescription: Greets\n---\n# Greet\n";
     useNetwork({
       repos: [repo("---\nversion: 9.9.9\nname: greet\ndescription: Greets\n---\n# Greet\n".replace(/\n/g, "\r\n"))],
       registry: { "acme/skills/greet": [{ version: "2.0.0", gitSha: SHA_HEAD, contentHash: `sha256:${sha256(canonical)}` }] },
     });
     await install("acme/skills/greet");
-    expect(state.lock!.skills.greet.tier).toBe("VERIFIED");
+    expect(state.lock!.skills.greet.tier).toBe("UNSCANNED");
+    expect(out.join("\n")).toContain("SKILL.md matches verified-skill.com version 2.0.0, but that version has no bundle hash");
   });
 
   it("records UNSCANNED with a one-line note when the registry is unreachable", async () => {
     useNetwork({ repos: [repo(skillMd("1.0.0"))], registry, registryDown: true });
-    await install("acme/skills/greet");
+    // The platform is down too, so the install is unverified and needs the flag.
+    await install("acme/skills/greet", { allowUnverified: true });
     expect(state.lock!.skills.greet.tier).toBe("UNSCANNED");
     expect(out.join("\n")).toContain("verified-skill.com could not be reached");
+  });
+
+  it("refuses a script-carrying install without --allow-unverified when the platform is down", async () => {
+    useNetwork({ repos: [repo(skillMd("1.0.0"), { "skills/greet/scripts/run.sh": "echo hello\n" })], registry, registryDown: true });
+    await expect(install("acme/skills/greet")).rejects.toThrow("exit:3");
+    expect(state.lock).toBeNull();
+  });
+
+  it("installs a docs-only skill on a clean local scan when the platform is down, and says so", async () => {
+    useNetwork({ repos: [repo(skillMd("1.0.0"))], registry, registryDown: true });
+    await install("acme/skills/greet");
+    expect(state.lock!.skills.greet.tier).toBe("UNSCANNED");
+    expect(out.join("\n")).toContain("Not verified by the platform; local scan clean");
   });
 
   it("has no hardcoded VERIFIED tier left in the install paths", () => {

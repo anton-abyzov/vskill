@@ -488,6 +488,8 @@ export interface SkillVersionEntry {
   certTier: string;
   createdAt: string;
   contentHash?: string;
+  /** Git tree SHA of the skill folder at `gitSha`, as "git-tree:<40 hex>"; absent for older versions. Not the lockfile's "v1:" hash. */
+  bundleHash?: string;
   /** Commit the registry scanned for this version (0932: name@version installs). */
   gitSha?: string;
   certScore?: number;
@@ -512,6 +514,7 @@ export async function getVersions(
     certTier: String(v.certTier || ""),
     createdAt: String(v.createdAt || ""),
     contentHash: v.contentHash ? String(v.contentHash) : undefined,
+    bundleHash: v.bundleHash ? String(v.bundleHash) : undefined,
     gitSha: v.gitSha ? String(v.gitSha) : undefined,
     certScore: v.certScore != null ? Number(v.certScore) : undefined,
     diffSummary: v.diffSummary != null ? String(v.diffSummary) : null,

@@ -15,10 +15,16 @@
 // a size limit, it degrades to the pre-0894 shape — SKILL.md plus the
 // standard folders, capped — and says so in `degraded`. A download that fails
 // mid-bundle is a hard error: an install never proceeds half-copied.
+//
+// The same listing carries the folder's Git tree SHA and each file's blob id.
+// Every download is checked against its blob id; `treeSha` is reported only
+// when the listing was complete, read at a commit, and every file matched, so
+// it names exactly the files that were installed (see bundleTreeHash).
 // ---------------------------------------------------------------------------
 
 import { createHash } from "node:crypto";
 import { githubFetch } from "../lib/github-fetch.js";
+import { gitBlobSha, isFullSha, toGitTreeHash } from "../lib/git-object-hash.js";
 
 export type SkillBundleContent = string | Uint8Array;
 
@@ -67,6 +73,15 @@ export interface GitHubSkillBundle {
    * only SKILL.md plus the standard folders (capped) were fetched.
    */
   degraded?: string;
+  /**
+   * Git tree SHA of the skill folder at the commit read, when the listing was
+   * complete, `ref` was a commit SHA and every downloaded file matched its
+   * blob id. Absent for a folder at the repo root (the CLI does not read the
+   * whole repository), a branch ref, or a degraded bundle.
+   */
+  treeSha?: string;
+  /** Blob id of the folder's SKILL.md in that listing. */
+  skillMdBlobSha?: string;
 }
 
 /** Hard failure: never install. */
@@ -99,6 +114,14 @@ interface TreeEntry {
   mode: string;
   type: string;
   size?: number;
+  /** Git object id (blob id for files). */
+  sha?: string;
+}
+
+interface TreeListing {
+  entries: TreeEntry[];
+  /** Tree SHA of the listed folder. */
+  sha?: string;
 }
 
 type FetchImpl = NonNullable<FetchSkillBundleArgs["fetchImpl"]>;
@@ -122,7 +145,7 @@ async function listTree(
   repo: string,
   ref: string,
   dir: string,
-): Promise<TreeEntry[] | null> {
+): Promise<TreeListing | null> {
   const treeish = encodeURIComponent(`${ref}:${dir}`);
   const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${treeish}?recursive=1`;
   let res: Response;
@@ -137,14 +160,14 @@ async function listTree(
   if (!res.ok) {
     throw new SkillBundleDegrade(`GitHub returned ${res.status} listing ${dir || "the skill folder"}`);
   }
-  const data = (await res.json()) as { tree?: TreeEntry[]; truncated?: boolean };
+  const data = (await res.json()) as { sha?: unknown; tree?: TreeEntry[]; truncated?: boolean };
   if (!Array.isArray(data.tree)) {
     throw new SkillBundleDegrade(`GitHub returned no file listing for ${dir || "the skill folder"}`);
   }
   if (data.truncated) {
     throw new SkillBundleDegrade(`GitHub truncated the file listing for ${dir || "the skill folder"}`);
   }
-  return data.tree;
+  return { entries: data.tree, sha: typeof data.sha === "string" ? data.sha : undefined };
 }
 
 /** Pre-0894 listing: the top level of each standard folder via the Contents API. */
@@ -297,15 +320,19 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   let skipped: GitHubSkillBundle["skipped"] = [];
   let listed: TreeEntry[] | null = null;
   let degraded: string | undefined;
+  let folderTreeSha: string | undefined;
+  let skillMdBlobSha: string | undefined;
   try {
     if (skillDir) {
-      const entries = await listTree(fetchImpl, owner, repo, ref, skillDir);
-      if (!entries) throw new SkillBundleDegrade(`folder ${skillDir} was not found at ${ref}`);
-      collectBlobs(entries, "", blobs, skipped);
+      const listing = await listTree(fetchImpl, owner, repo, ref, skillDir);
+      if (!listing) throw new SkillBundleDegrade(`folder ${skillDir} was not found at ${ref}`);
+      folderTreeSha = listing.sha;
+      skillMdBlobSha = listing.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
+      collectBlobs(listing.entries, "", blobs, skipped);
     } else {
       for (const dir of standardDirs) {
-        const entries = await listTree(fetchImpl, owner, repo, ref, dir);
-        if (entries) collectBlobs(entries, dir, blobs, skipped);
+        const listing = await listTree(fetchImpl, owner, repo, ref, dir);
+        if (listing) collectBlobs(listing.entries, dir, blobs, skipped);
       }
     }
     listed = blobs;
@@ -330,6 +357,8 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   const files: Record<string, SkillBundleContent> = {};
   const failures: string[] = [];
   let totalBytes = 0;
+  // Every file has a blob id in the listing and its bytes match it.
+  let blobsMatch = true;
   const refPath = encodePath(ref);
   const prefix = skillDir ? `${skillDir}/` : "";
   const download = async (url: string): Promise<{ bytes: Uint8Array | null; error: string }> => {
@@ -361,6 +390,8 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
       failures.push(`${b.path} (expected ${b.size} bytes, got ${bytes.byteLength})`);
       return;
     }
+    // Checked on the bytes Git stores (an LFS pointer, not the media object).
+    if (!b.sha || gitBlobSha(bytes) !== b.sha.toLowerCase()) blobsMatch = false;
     // Git LFS: the blob is a ~130-byte pointer; the real object lives on the media host.
     const pointer = parseLfsPointer(bytes);
     if (pointer) {
@@ -405,5 +436,23 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   const fileList = ["SKILL.md", ...Object.keys(files)].sort();
   const bundle: GitHubSkillBundle = { files, executables, fileList, skipped, totalBytes };
   if (degraded) bundle.degraded = degraded;
+  if (!degraded && skillDir && isFullSha(ref) && blobsMatch && isFullSha(folderTreeSha)) {
+    bundle.treeSha = folderTreeSha.toLowerCase();
+    if (isFullSha(skillMdBlobSha)) bundle.skillMdBlobSha = skillMdBlobSha.toLowerCase();
+  }
   return bundle;
+}
+
+/**
+ * `git-tree:<sha>` of the installed skill folder, comparable with the
+ * registry's bundle hash: only when the bundle reported a tree SHA and the
+ * SKILL.md being installed is the one in that tree. Null otherwise.
+ */
+export function bundleTreeHash(
+  bundle: Pick<GitHubSkillBundle, "treeSha" | "skillMdBlobSha">,
+  skillMd: string | undefined,
+): string | null {
+  if (!bundle.treeSha || !bundle.skillMdBlobSha || skillMd === undefined) return null;
+  if (gitBlobSha(skillMd) !== bundle.skillMdBlobSha) return null;
+  return toGitTreeHash(bundle.treeSha);
 }

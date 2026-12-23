@@ -1009,6 +1009,13 @@ export function enableAfterInstall(
   // the marketplace via `claude plugin marketplace add` before delegating
   // the install. Best-effort — if the add fails (network, invalid source)
   // we still attempt the install so the original error is surfaced.
+  // 1996: the agent host fetches and enables the plugin from its own copy, so
+  // its hooks and MCP servers are outside what this scan saw.
+  console.log(
+    yellow(
+      `Note: ${pluginId} hooks and MCP servers are installed by the agent host (claude plugin install) and were not checked by this scan.`,
+    ),
+  );
   ensureMarketplaceRegistered(entry, pluginId, scope);
   claudePluginInstall(
     pluginId,

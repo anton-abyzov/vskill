@@ -102,6 +102,13 @@ describe("enableAfterInstall", () => {
     expect(r.pluginId).toBe("foo@m");
   });
 
+  it("1996: says the host installs plugin hooks and MCP servers unchecked", () => {
+    enableAfterInstall("foo", ENTRY_MARKETPLACE, { enable: true });
+    const out = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(out).toContain("hooks and MCP servers are installed by the agent host");
+    expect(out).toContain("were not checked by this scan");
+  });
+
   it("AC-US1-02: --no-enable (enable === false) -> no subprocess; returns invoked=false", () => {
     const r = enableAfterInstall("foo", ENTRY_MARKETPLACE, { enable: false });
     expect(mockClaudePluginInstall).not.toHaveBeenCalled();

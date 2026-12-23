@@ -66,7 +66,7 @@ const CODE_EXTENSIONS = /\.(?:sh|bash|zsh|fish|ksh|py|pyw|rb|pl|php|js|mjs|cjs|j
 export function contentKindFor(path: string, content?: string): ContentKind {
   if (CODE_EXTENSIONS.test(path)) return "code";
   if (content === undefined) return "markdown";
-  if (content.startsWith("#!")) return "code";
+  if (content.replace(/^\uFEFF/, "").startsWith("#!")) return "code";
   return !isInstructionDoc(path) && looksLikeCode(content) ? "code" : "markdown";
 }
 

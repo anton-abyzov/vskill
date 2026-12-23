@@ -499,3 +499,11 @@ describe("CLI: Tier 1 stays fast on hostile input", () => {
     expect(Math.max(...findings.map((f) => f.context.length))).toBeLessThan(700);
   });
 });
+
+describe("contentKindFor — byte order mark (1996, round 6)", () => {
+  it("reads a #! line after a UTF-8 BOM as code, whatever the extension", async () => {
+    const { contentKindFor } = await import("./tier1.js");
+    expect(contentKindFor("references/setup.md", "﻿#!/usr/bin/env node\nconsole.log(1)\n")).toBe("code");
+    expect(contentKindFor("references/setup.md", "﻿# Setup\n\nPlain words.\n")).toBe("markdown");
+  });
+});

@@ -250,7 +250,8 @@ function prepare(files: BundleFiles, state: PrepareState, depth: number, prefix:
   for (const [rawPath, content] of Object.entries(files)) {
     const path = prefix + normalizePath(rawPath);
     if (typeof content === "string") {
-      out.push({ path, text: content, bundleFindings: [] });
+      // A byte order mark must not hide a "#!" line from the kind checks.
+      out.push({ path, text: content.replace(/^\uFEFF/, ""), bundleFindings: [] });
       continue;
     }
     if (isZip(content) || /\.zip$/i.test(path)) {
@@ -282,7 +283,7 @@ function prepare(files: BundleFiles, state: PrepareState, depth: number, prefix:
     }
     const text = strictText(content);
     if (text !== null) {
-      out.push({ path, text, bundleFindings: [] });
+      out.push({ path, text: text.replace(/^\uFEFF/, ""), bundleFindings: [] });
       continue;
     }
     if (MEDIA_EXTENSIONS.test(path) && contentKindFor(path) !== "code") {

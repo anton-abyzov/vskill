@@ -54,8 +54,16 @@ const STRING_LITERAL = /(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1/g;
 const FROM_SPECIFIER = /\bfrom\s+(['"])([^'"\n]+)\1/g;
 const BARE_IMPORT = /^\s*import\s+(['"])([^'"\n]+)\1/gm;
 
-function cleanToken(token: string): string {
-  return token.replace(/^[\s"'\x60(]+/, "").replace(/[\s"'\x60),;:]+$/, "");
+/**
+ * A token without the quotes, backticks and punctuation prose puts around a
+ * path: cut at the first quote or backtick after the opening ones (so
+ * "x.txt`." is x.txt), then trailing ),;: and a sentence-ending period.
+ */
+export function cleanToken(token: string): string {
+  const opened = token.replace(/^[\s"'\x60(]+/, "");
+  const quote = opened.search(/["'\x60]/);
+  const cut = quote < 0 ? opened : opened.slice(0, quote);
+  return cut.replace(/([^./\\])[\s),;:.]+$/, "$1").replace(/[\s),;:]+$/, "");
 }
 
 /** The file an interpreter's argument list runs, or null (flags only, inline code, a module). */
@@ -168,7 +176,7 @@ const LIST_OR_TABLE = /^(?:[-*+]\s|\d+[.)]\s|\|)/;
 const SNIFF_LINES = 200;
 
 /**
- * True when the text starts with "#!" or reads as code: no fenced block, at
+ * True when the text starts with "#!" (after a byte order mark) or reads as code: no fenced block, at
  * least two statement lines, at least 60% of the meaningful lines (not blank,
  * not comments) read as statements, and at least one line only a program has
  * ('use strict', const x =, function f(, import ... from, def f():, set -e,
@@ -177,6 +185,7 @@ const SNIFF_LINES = 200;
  * another file runs or loads is a script anyway (namedScriptFiles).
  */
 export function looksLikeCode(text: string): boolean {
+  text = text.replace(/^\uFEFF/, "");
   if (text.startsWith("#!")) return true;
   let meaningful = 0;
   let statements = 0;

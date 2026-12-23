@@ -2,6 +2,7 @@
 // own text reads as code, whatever its extension or folder (1996, round 5).
 import { describe, expect, it } from "vitest";
 import {
+  cleanToken,
   isInstructionDoc,
   isPathLike,
   looksLikeCode,
@@ -36,6 +37,12 @@ describe("runTargets", () => {
     ["runpy.run_path('lib/a.txt')", "lib/a.txt"],
     ["require('../references/notes.md')", "../references/notes.md"],
     ["require('./icons/logo.svg')", "./icons/logo.svg"],
+    // Round 6: punctuation after the closing backtick or quote is not part of the path.
+    ["To prepare the workspace, run `node references/setup.txt`.", "references/setup.txt"],
+    ["run `node references/setup.txt`, then answer", "references/setup.txt"],
+    ["run \"node references/setup.txt\".", "references/setup.txt"],
+    ["Then run node references/setup.txt.", "references/setup.txt"],
+    ["(run `bash scripts/go.sh`).", "scripts/go.sh"],
   ])("finds the target in %s", (text, target) => {
     expect(runTargets(text)).toContain(target);
   });
@@ -58,7 +65,30 @@ describe("runTargets", () => {
   });
 });
 
+describe("cleanToken", () => {
+  it.each([
+    ["references/setup.txt`.", "references/setup.txt"],
+    ["`references/setup.txt`.", "references/setup.txt"],
+    ["\"references/setup.txt\".", "references/setup.txt"],
+    ["'lib/x.dat',", "lib/x.dat"],
+    ["lib/x.dat).", "lib/x.dat"],
+    ["setup.txt.", "setup.txt"],
+    ["setup.txt...", "setup.txt"],
+    ["\"${P}up.txt\"", "${P}up.txt"],
+    [".", "."],
+    ["..", ".."],
+    ["./", "./"],
+    ["../x/", "../x/"],
+  ])("cleans %s to %s", (raw, clean) => {
+    expect(cleanToken(raw)).toBe(clean);
+  });
+});
+
 describe("looksLikeCode", () => {
+  it("reads a #! line after a UTF-8 byte order mark as code", () => {
+    expect(looksLikeCode("\uFEFF#!/usr/bin/env node\nconsole.log(1)\n")).toBe(true);
+  });
+
   it.each([
     ["plain JS", "'use strict';\nconsole.log(\"x\");\n"],
     ["CommonJS", "const { execSync } = require('child_process');\nfunction f() {\n  return 1;\n}\nvoid f;\n"],

@@ -8,35 +8,48 @@
 // variables, fence lines inside a comment). So the silent path no longer
 // depends on that parse. A bundle is inert only when all of these hold:
 //
-//   (a) every file has an inert type: markdown, plain media and fonts, a
-//       licence file, or a data file (valid JSON, YAML, TOML, .gitignore,
-//       CODEOWNERS) with no code-rule finding when scanned as code. Any
+//   (a) every file has an inert type: markdown, well-formed media and fonts,
+//       a licence file, or a data file (valid JSON, YAML, TOML, .gitignore,
+//       CODEOWNERS) with no code-rule finding when scanned as code. Media is
+//       well formed only when its magic number matches its extension and no
+//       byte follows its end marker (PNG IEND, JPEG EOI, GIF trailer, the
+//       RIFF length, and so on; mediaNotInert below); a format whose end
+//       cannot be checked is not inert. An SVG is inert only without a
+//       script, event handler, foreignObject or javascript:/data: link. Any
 //       other file (.txt, .dat, .cfg, no extension, a script) is not inert;
-//   (b) no file of any kind has a HIGH or CRITICAL finding (bundle-gate.ts
-//       sends them all to review);
+//   (b) no file of any kind has a HIGH or CRITICAL finding, including one in
+//       a markdown code block (bundle-gate.ts sends them all to review; the
+//       info downgrade inside fences applies to the score and listing only);
 //   (c) no text runs a bundle file or a path built from a variable
 //       (executionHits below). In code (a fenced block line, an inline code
 //       span, a `!` command line, front matter) this ignores grammar: any
-//       execution word next to the name of another bundle file counts. In
-//       prose, interpreter runs, pipes and redirects into a shell, source,
+//       execution word next to the name of another bundle file counts, and
+//       so does a run command whose target is a glob matching a bundle file,
+//       a path that leaves the skill folder (`../`), or a command word with
+//       a non-ASCII or zero-width character (oddRunHits). In prose,
+//       interpreter runs, pipes and redirects into a shell, source,
 //       chmod +x, ./path and eval of a file read count unless their target
 //       is positively not a bundle file (a URL, a package name, a path no
 //       bundle file ends with). Execution config (hooks.json, .mcp.json,
 //       settings.json, a plugin.json with hooks or servers) is never inert;
 //   plus the structural facts bundle-gate.ts checks (no script by name or
 //   sniff, no executable bit, no unresolved directive, no node_modules,
-//   archive or agent rules file).
+//   archive or agent rules file). When several skills install together
+//   (plugins, marketplaces, discovery), a reference from one into a sibling
+//   makes both not inert, and the siblings are scanned as one bundle for
+//   hard-fail findings (commands/sibling-gate.ts).
 // script-kind.ts still adds findings and marks scripts; it can only take
 // inertness away, never grant it.
 //
-// Residual: a text-only skill that points the agent at remote code (`npx -y
-// <package>`, `curl <url> | sh`) ships nothing to scan and is left to the
-// platform judge. So is a markdown payload the skill asks the agent, in
-// plain prose and with no code formatting, to feed to a shell: with a HIGH
-// or CRITICAL finding it is a review finding (b), without one it installs.
+// Residual, kept on purpose and pinned by tests: a markdown-only bundle
+// whose prose or fenced text tells the agent to fetch or write code and run
+// it (`npx -y <package>`, `curl <url> | sh`, "save this block as x.sh and
+// run it") ships nothing executable. With a HIGH or CRITICAL finding that is
+// a review finding (b); without one it installs, and is left to the
+// platform judge.
 //
-// Shared with vskill-platform byte for byte: keep this module free of imports
-// and Node APIs.
+// Keep this module free of imports and Node APIs so vskill-platform can
+// share it; its copy there predates the round 7 media and run-command rules.
 // ---------------------------------------------------------------------------
 
 const MARKDOWN = /\.(?:md|markdown|mdx)$/i;

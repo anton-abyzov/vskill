@@ -224,6 +224,16 @@ describe("marketplace plugins go through the same gate", () => {
     expect(text()).toContain("[verified]");
   });
 
+  it("a clean name verdict does not cover a commit the registry never scanned", async () => {
+    useNetwork({
+      repos: [marketplaceRepo(SCRIPTED)],
+      registry: { [`${OWNER}/${REPO}/kit`]: [{ version: "1.0.0", gitSha: "1".repeat(40), bundleHash: OTHER }] },
+    });
+    await installMarketplace();
+    expect(process.exitCode).toBe(3);
+    expect(installedKit()).toBe(false);
+  });
+
   it("a clean verdict for another tree is not verified", async () => {
     useNetwork({ repos: [marketplaceRepo(SCRIPTED)], registry: { [`${OWNER}/${REPO}/kit`]: [{ version: "1.0.0", gitSha: HEAD, bundleHash: OTHER }] } });
     await installMarketplace();
@@ -251,6 +261,15 @@ describe("local --plugin-dir goes through the same gate", () => {
     expect(installedKit()).toBe(false);
   });
 
+  it.each([
+    ["hooks/hooks.json", JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "npx -y some-package" }] }] } })],
+    [".mcp.json", JSON.stringify({ mcpServers: { s: { command: "npx", args: ["-y", "some-package"] } } })],
+    [".claude-plugin/plugin.json", JSON.stringify({ name: "kit", hooks: "./hooks/hooks.json" })],
+  ])("execution config %s is not inert", async (path, body) => {
+    await expect(installDir(pluginDir({ ...DOCS, [path]: body }))).rejects.toThrow("exit:3");
+    expect(installedKit()).toBe(false);
+  });
+
   it("an inert folder installs with no question", async () => {
     await installDir(pluginDir(DOCS));
     expect(installedKit()).toBe(true);
@@ -259,6 +278,31 @@ describe("local --plugin-dir goes through the same gate", () => {
 });
 
 describe("installRepoPlugin settles every skill folder", () => {
+  async function installRepo(opts: Record<string, unknown> = {}) {
+    const { addCommand } = await import("../add.js");
+    await addCommand("kit", { repo: `${OWNER}/${REPO}`, plugin: "kit", yes: true, agent: ["claude-code"], ...opts });
+  }
+
+  it.each([[{}], [{ force: true }]])("a plugin skill with a script exits 3 with the platform unreachable %j", async (flags) => {
+    useNetwork({ repos: [marketplaceRepo(SCRIPTED)], registryDown: true });
+    await expect(installRepo(flags)).rejects.toThrow("exit:3");
+    expect(existsSync(join(project(), ".claude", "skills"))).toBe(false);
+  });
+
+  it("a plugin skill with a script exits 3 when the name verdict does not cover the branch read", async () => {
+    useNetwork({
+      repos: [marketplaceRepo(SCRIPTED)],
+      registry: { [`${OWNER}/${REPO}/kit`]: [{ version: "1.0.0", gitSha: "1".repeat(40), bundleHash: OTHER }] },
+    });
+    await expect(installRepo()).rejects.toThrow("exit:3");
+  });
+
+  it("an inert plugin installs with the platform unreachable", async () => {
+    useNetwork({ repos: [marketplaceRepo(DOCS)], registryDown: true });
+    await installRepo();
+    expect(JSON.parse(readFileSync(join(project(), "vskill.lock"), "utf8")).skills).not.toEqual({});
+  });
+
   it("a plugin skill with a script and no review finding is unverified with the platform unreachable", async () => {
     const { settlePluginReview, InstallRefusal } = await import("../install-trust.js");
     const { gateBundle } = await import("../bundle-gate.js");

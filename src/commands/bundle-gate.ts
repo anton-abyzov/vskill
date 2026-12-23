@@ -137,7 +137,7 @@ function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
       if (ids.length > 0) reasons.push(`${file.path} (data file with code findings: ${[...new Set(ids)].slice(0, 3).join(", ")})`);
     }
     if (file.kind === "code" || body === null) continue;
-    for (const hit of executionHits(body, paths).slice(0, 2)) {
+    for (const hit of executionHits(body, paths, file.path).slice(0, 2)) {
       reasons.push(`${file.path}:${hit.line} (${hit.verb}: ${hit.target})`);
     }
   }

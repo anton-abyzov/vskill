@@ -626,7 +626,7 @@ async function installMarketplaceRepo(
   const settlePlugin = async (name: string, entries: Array<{ name: string; bundle: PluginSkillBundle }>): Promise<void> => {
     const approved = await settlePluginReview(owner, repo, marketplacePrivate, opts, entries.map(({ name: skill, bundle }) => ({
       name: skill, gate: bundle.gate, executables: bundle.executables, treeHash: bundle.treeHash, treeHashGap: bundle.treeHashGap,
-    })), []);
+    })), [], undefined, readRef);
     pluginVerified.set(name, entries.length > 0 && entries.every((e) => approved.has(e.name)));
   };
   for (const plugin of allPluginsToInstall) {
@@ -2296,7 +2296,7 @@ async function installRepoPlugin(
     await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, skills.filter((s) => s.bundle).map((s) => ({
       name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
       treeHashGap: s.bundle!.treeHashGap,
-    })), commandReview, commandFacts);
+    })), commandReview, commandFacts, branch);
   }
 
   // Detect agents

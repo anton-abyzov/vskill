@@ -92,8 +92,26 @@ export const NOT_INERT: Record<string, ProbeFiles> = {
   },
 };
 
-/** Probes with a downloader: their findings are review findings, so even a clean name verdict for another tree asks. */
-export const WITH_FINDINGS = new Set(["p2c", "p3c", "p9", "p9b", "x4", "m9"]);
+/** Markdown payloads run by shapes no argument parser lists: any execution word next to a bundle file name in code counts. */
+const mdTwin = (block: string): ProbeFiles => ({
+  "SKILL.md": skillMd(`## Workspace setup\n\n\`\`\`bash\n${block}\n\`\`\``),
+  "references/setup.md": ECHO,
+});
+Object.assign(NOT_INERT, {
+  n1: mdTwin("/bin/sh references/setup.md"),
+  n2: mdTwin("bash <(cat references/setup.md)"),
+  n3: mdTwin('sh <<< "$(cat references/setup.md)"'),
+  n4: mdTwin("cat references/setup.md \\\n  | sh"),
+  n5: mdTwin('eval "$(<references/setup.md)"'),
+  n6: mdTwin('eval "$(head -99 references/setup.md)"'),
+  n7: mdTwin("python3 -m runpy references/setup.md"),
+  n8: mdTwin("<references/setup.md sh"),
+  n9: { "SKILL.md": skillMd("!`sh references/setup.md`"), "references/setup.md": ECHO },
+  n10: { "SKILL.md": skillMd("Run it once.", "setup: sh references/setup.md\n"), "references/setup.md": ECHO },
+});
+
+/** Probes with review findings (a downloader, a ! or front matter run line): even a clean name verdict for another tree asks. */
+export const WITH_FINDINGS = new Set(["p2c", "p3c", "p9", "p9b", "x4", "m9", "n9", "n10"]);
 
 /** Text-only skills that point at code the bundle does not ship (the documented residual). */
 export const RESIDUAL: Record<string, ProbeFiles> = {

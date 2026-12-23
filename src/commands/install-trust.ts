@@ -262,6 +262,8 @@ export async function settlePluginReview(
   skills: readonly PluginReviewSkill[],
   commandReview: readonly BlockingFile[],
   commandFacts?: UnverifiedBundleFacts,
+  /** The commit (or branch) the skill folders were read at, for the coverage check. */
+  readCommit?: string | null,
 ): Promise<Set<string>> {
   const base = { owner, repo, privateRepo, force: !!flags.force, allowUnverified: !!flags.allowUnverified, yes: !!flags.yes };
   const verifiedTree = new Set<string>();
@@ -273,7 +275,9 @@ export async function settlePluginReview(
     }
     const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
     if (raw.state === "ok" && verifiedTreeVersion(lookup, s.treeHash)) verifiedTree.add(s.name);
-    const settled = await settleBundle(args, raw, s.gate, {
+    // As on a single skill install: a name-level verdict does not cover a commit the registry never scanned.
+    const verdict = readCommit === undefined ? raw : withCoverage(raw, uncoveredCommit({ lookup, approved: null }, readCommit));
+    const settled = await settleBundle(args, verdict, s.gate, {
       executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: raw.state === "ok",
     });
     if (settled === "blocked") {

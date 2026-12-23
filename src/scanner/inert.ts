@@ -14,10 +14,15 @@
 //       other file (.txt, .dat, .cfg, no extension, a script) is not inert;
 //   (b) no file of any kind has a HIGH or CRITICAL finding (bundle-gate.ts
 //       sends them all to review);
-//   (c) no text runs a bundle file or a path built from a variable through
-//       an interpreter, a pipe or redirect into a shell, source, chmod +x,
-//       ./path or eval of a file read (executionHits below). A verb counts
-//       unless its target is positively not a bundle file;
+//   (c) no text runs a bundle file or a path built from a variable
+//       (executionHits below). In code (a fenced block line, an inline code
+//       span, a `!` command line, front matter) this ignores grammar: any
+//       execution word next to the name of another bundle file counts. In
+//       prose, interpreter runs, pipes and redirects into a shell, source,
+//       chmod +x, ./path and eval of a file read count unless their target
+//       is positively not a bundle file (a URL, a package name, a path no
+//       bundle file ends with). Execution config (hooks.json, .mcp.json,
+//       settings.json, a plugin.json with hooks or servers) is never inert;
 //   plus the structural facts bundle-gate.ts checks (no script by name or
 //   sniff, no executable bit, no unresolved directive, no node_modules,
 //   archive or agent rules file).
@@ -25,10 +30,10 @@
 // inertness away, never grant it.
 //
 // Residual: a text-only skill that points the agent at remote code (`npx -y
-// <package>`, `curl <url> | sh`) or tells it in prose to run a markdown file
-// ships nothing for this check to find. A remote payload, and a markdown
-// payload with a HIGH or CRITICAL finding, are the platform judge's to
-// catch; a finding-free markdown file run by prose alone is not caught here.
+// <package>`, `curl <url> | sh`) ships nothing to scan and is left to the
+// platform judge. So is a markdown payload the skill asks the agent, in
+// plain prose and with no code formatting, to feed to a shell: with a HIGH
+// or CRITICAL finding it is a review finding (b), without one it installs.
 //
 // Shared with vskill-platform byte for byte: keep this module free of imports
 // and Node APIs.
@@ -39,6 +44,9 @@ const MEDIA = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|ot
 const LICENCE = /^[\w-]*(?:licen[cs]e|copying|notice|authors|patents)[\w-]*(?:\.(?:md|txt|rst))?$/i;
 const DATA_EXTENSION = /\.(?:json|ya?ml|toml)$/i;
 const DATA_NAMES = /^(?:\.gitignore|\.gitkeep|\.gitattributes|codeowners|[\w.-]*\.approvers)$/i;
+/** Files an agent host runs from: hooks, MCP servers, settings. Never inert. */
+const EXECUTION_CONFIG = /^(?:hooks\.json|\.?mcp\.json|settings(?:\.local)?\.json)$/i;
+const EXECUTION_KEYS = ["hooks", "mcpServers", "lspServers", "commands", "statusLine"];
 
 export type InertFileType = "markdown" | "media" | "licence" | "data";
 
@@ -55,10 +63,12 @@ export function inertFileType(path: string, text: string | null): InertFileType 
   if (MARKDOWN.test(base)) return "markdown";
   if (LICENCE.test(base)) return "licence";
   if (DATA_NAMES.test(base)) return "data";
+  if (EXECUTION_CONFIG.test(base)) return null;
   if (DATA_EXTENSION.test(base)) {
     if (/\.json$/i.test(base)) {
       try {
-        JSON.parse(text);
+        const value: unknown = JSON.parse(text);
+        if (value && typeof value === "object" && EXECUTION_KEYS.some((k) => k in (value as Record<string, unknown>))) return null;
       } catch {
         return null;
       }
@@ -90,6 +100,62 @@ const DOC_OR_ASSET = /\.(?:md|markdown|mdx|png|jpe?g|gif|webp|ico|svg|css|json|y
 const INLINE_FLAGS = new Set(["-c", "-e", "-p", "--eval", "--print", "-command", "-encodedcommand", "-enc", "-ec"]);
 const RUNNER_WORDS = new Set(["run", "exec", "x", "tsx", "ts-node", "node", "-file", "--file", "-f"]);
 const VARIABLE = /\$\{[^}]*\}|\$\([^)]*\)|\$[\w@*#?!-]+|%\w+%|\x60[^\x60]*\x60|\{\{[^}]*\}\}/g;
+
+/** Words that run something, bounded by any non-word character ("/bin/sh" included). */
+const EXEC_WORD = /(?:^|[^\w-])(?:node|nodejs|python[0-9.]*|py|bash|sh|zsh|dash|ksh|fish|deno|bun|bunx|npx|pnpx|uvx|tsx|ts-node|ruby|perl|php|lua|pwsh|powershell|osascript|cscript|wscript|eval|iex|Invoke-Expression|xargs|exec|source|chmod|runpy)(?![\w-])/i;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Code units of a text: front matter lines, fenced block lines (with `\`
+ * continuations joined), `!` command lines and inline code spans, each with
+ * its line number.
+ */
+function codeUnits(text: string): Array<{ line: number; unit: string }> {
+  const out: Array<{ line: number; unit: string }> = [];
+  const lines = text.replace(/\\\r?\n/g, " ").split("\n");
+  let frontMatter = lines[0]?.trim() === "---";
+  let fence = false;
+  lines.forEach((line, i) => {
+    if (frontMatter) {
+      if (i > 0 && line.trim() === "---") frontMatter = false;
+      else if (i > 0) out.push({ line: i + 1, unit: line });
+      return;
+    }
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      fence = !fence;
+      return;
+    }
+    if (fence || /^\s*!/.test(line)) {
+      out.push({ line: i + 1, unit: line });
+      return;
+    }
+    for (const m of line.matchAll(/(`+)([^`]+)\1/g)) out.push({ line: i + 1, unit: m[2] });
+  });
+  return out;
+}
+
+/**
+ * Code units that name another bundle file and also hold an execution word
+ * elsewhere, whatever the grammar (`/bin/sh f`, `bash <(cat f)`, `<f sh`,
+ * `eval "$(head f)"`, ...).
+ */
+function codeUnitHits(text: string, paths: readonly string[], self?: string): ExecutionHit[] {
+  const names = [...new Set(paths.filter((p) => p !== self).flatMap((p) => [p, p.split("/").pop() ?? p]))]
+    .filter((n) => n.length > 2)
+    .sort((a, b) => b.length - a.length);
+  if (names.length === 0) return [];
+  const nameRe = new RegExp(`(?:[\\w.~-]*/)*(?:${names.map(escapeRegExp).join("|")})(?![\\w])`, "gi");
+  const out: ExecutionHit[] = [];
+  for (const { line, unit } of codeUnits(text)) {
+    if (!new RegExp(nameRe.source, "i").test(unit)) continue;
+    if (!EXEC_WORD.test(unit.replace(nameRe, " "))) continue;
+    if (!out.some((h) => h.line === line)) out.push({ line, verb: "code names a bundle file", target: unit.trim() });
+  }
+  return out;
+}
 
 export interface ExecutionHit {
   line: number;
@@ -138,11 +204,12 @@ function firstFile(tokens: readonly string[]): { token: string | null; inline: s
 /**
  * Execution verbs in `text` that may run a bundle file or a path built from
  * a variable (rule c), one per verb and line. `paths` are the bundle's
- * files. Fails closed: only a URL, a package name or a path no bundle file
- * ends with clears a verb.
+ * files and `self` the path of `text`. A code unit naming another bundle
+ * file next to any execution word counts whatever the grammar; in prose a
+ * verb counts unless its target is positively not a bundle file.
  */
-export function executionHits(text: string, paths: readonly string[]): ExecutionHit[] {
-  const out: ExecutionHit[] = [];
+export function executionHits(text: string, paths: readonly string[], self?: string): ExecutionHit[] {
+  const out: ExecutionHit[] = codeUnitHits(text.replace(/^\uFEFF/, ""), paths, self);
   const lowerPaths = paths.map((p) => p.toLowerCase());
   const mentionsBundle = (s: string): boolean => {
     const l = s.toLowerCase();

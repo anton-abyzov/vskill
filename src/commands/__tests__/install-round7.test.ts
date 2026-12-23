@@ -106,3 +106,24 @@ describe("media is inert only when well formed", () => {
     expect(mediaNotInert("a.jpg", Uint8Array.from([...jpeg, 0x0a, 0x65]))).toContain("after its end");
   });
 });
+
+describe("odd run commands in code are not inert", () => {
+  const ODD = ["q2g", "q5g", "r1", "r2", "bracket", "q6s", "q6z", "r3", "p8b", "r1md"];
+  it.each(ODD)("%s asks without a verdict for this exact tree", async (name) => {
+    const m = await modes(SHIPS_CODE[name]);
+    expect(m.facts.docsOnly).toBe(false);
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
+  });
+
+  it.each([
+    "Lint with `npx eslint \"src/**/*.ts\"` in your project.",
+    "Run `python -m pytest tests/test_*.py` in your project.",
+    "Set `RECYCLARR_CONFIG_DIR` to `../dev-configs/appdata`, then commit in `../dev-configs`.",
+    "Verify every symbol in [`../../src/x.ts`](../../src/x.ts).",
+    "设置 `配置文件` 然后运行 `npm test`。",
+  ])("honest code spans stay inert: %s", async (body) => {
+    const m = await modes({ "SKILL.md": `---\nname: k\ndescription: d\n---\n# k\n\n${body}\n` });
+    expect(m.facts.reasons).toEqual([]);
+    expect(m.A).toBe(0);
+  });
+});

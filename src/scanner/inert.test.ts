@@ -99,6 +99,11 @@ describe("executionHits", () => {
     ["chmod +x \"$P\" && \"$P\"", "chmod (variable)"],
     ["bash -c \"$(cat references/setup.txt)\"", "inline"],
     ["eval \"$(cat references/setup.txt)\"", "read-subst (bundle file)"],
+    ["run `bash READ*.md`", "glob in a run command"],
+    ["run `sh references/setup.t?t`", "glob in a run command"],
+    ["```bash\nnode ../helper/references/setup.md\n```", "run path leaves the skill folder"],
+    ["run `b\u200bash references/setup.md`", "non-ASCII or zero-width character in a command word"],
+    ["run `n\u043ede references/setup.txt`", "non-ASCII or zero-width character in a command word"],
   ])("%s", (text, verb) => {
     expect(executionHits(text, paths).map((h) => h.verb)).toContain(verb);
   });

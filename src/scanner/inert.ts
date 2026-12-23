@@ -415,6 +415,109 @@ function codeUnitHits(text: string, paths: readonly string[], self?: string): Ex
   return out;
 }
 
+// ---- Odd run commands in code ------------------------------------------------------
+//
+// A run instruction in code context (codeUnits) is not inert when the file
+// it runs is named by a glob (`bash READ*.md`, `sh LICEN?E`), or by a path
+// that leaves the skill folder (`node ../helper/x.md`), or when a command
+// word carries a non-ASCII or zero-width character (`n\u200bode NOTICE`,
+// a Cyrillic letter in `node`): none of these names one file of this
+// bundle the way the rest of this module expects. A glob elsewhere in the
+// command counts when it matches a bundle path.
+
+const ZERO_WIDTH = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u206a-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
+/** Latin look-alikes from Cyrillic, Greek and fullwidth forms, for command words. */
+const CONFUSABLE: Record<string, string> = {
+  "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
+  "\u0458": "j", "\u0455": "s", "\u04bb": "h", "\u0501": "d", "\u051b": "q", "\u051d": "w", "\u0432": "b", "\u043d": "h",
+  "\u043a": "k", "\u043c": "m", "\u0442": "t", "\u0491": "r", "\u04cf": "l",
+  "\u03b1": "a", "\u03bf": "o", "\u03c1": "p", "\u03c5": "u", "\u03bd": "v", "\u03b9": "i", "\u03ba": "k", "\u03c4": "t",
+  "\u0131": "i", "\u0261": "g", "\u1d00": "a",
+};
+const EXEC_NAME = /^(?:node|nodejs|python[0-9.]*|py|bash|sh|zsh|dash|ksh|fish|deno|bun|bunx|npx|pnpx|uvx|tsx|ts-node|ruby|perl|php|lua|pwsh|powershell|osascript|cscript|wscript|eval|iex|invoke-expression|xargs|exec|source|chmod|runpy|sudo|env|curl|wget)$/i;
+const GLOB = /[*?]|\[[^\]\s]+\]/;
+
+function skeleton(word: string): string {
+  return word
+    .replace(ZERO_WIDTH, "")
+    .replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[^\x00-\x7f]/g, (c) => CONFUSABLE[c.toLowerCase()] ?? c)
+    .toLowerCase();
+}
+
+function globRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") re += glob[i + 1] === "*" ? (i++, ".*") : "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else if (c === "[") {
+      const close = glob.indexOf("]", i + 1);
+      if (close < 0) re += "\\[";
+      else {
+        re += `[${glob.slice(i + 1, close).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
+        i = close;
+      }
+    } else re += escapeRegExp(c);
+  }
+  return new RegExp(`(?:^|/)${re}$`, "i");
+}
+
+/** Glob, leaving-the-folder and non-ASCII command words in code units (see the section header). */
+function oddRunHits(text: string, lowerPaths: readonly string[]): ExecutionHit[] {
+  const out: ExecutionHit[] = [];
+  const add = (line: number, verb: string, target: string): void => {
+    if (!out.some((h) => h.line === line && h.verb === verb)) out.push({ line, verb, target: target.trim().slice(0, 80) });
+  };
+  for (const { line, unit } of codeUnits(text)) {
+    // Command words with a hidden or look-alike character.
+    const words = unit.split(/[\s;&|()$`'"<>=]+/).filter((w) => w !== "");
+    if (words.some((w) => /[^\x00-\x7f]/.test(w) && EXEC_NAME.test(skeleton(w)) && skeleton(w) !== w.toLowerCase())) {
+      add(line, "non-ASCII or zero-width character in a command word", unit);
+    } else {
+      // A command word with any non-ASCII letter, in a unit that names a bundle file.
+      const first = unit.replace(/^\s*(?:[$>%#]\s+)?/, "").split(/\s+/)[0] ?? "";
+      const lower = unit.toLowerCase();
+      if (/[^\x00-\x7f]/.test(first) && /[a-z]/i.test(first) &&
+        lowerPaths.some((p) => p !== "skill.md" && (lower.includes(p) || lower.includes(p.split("/").pop() ?? p)))) {
+        add(line, "non-ASCII or zero-width character in a command word", unit);
+      }
+    }
+    const plain = unit.replace(ZERO_WIDTH, "");
+    for (const m of plain.matchAll(RUN)) {
+      const { token } = firstFile((m[1] ?? "").trim().split(/[\t ]+/).filter((x) => x !== ""));
+      if (!token) continue;
+      const t = stripToken(token).replace(/\\/g, "/");
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) continue;
+      if (GLOB.test(t)) add(line, "glob in a run command", t);
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(t)) add(line, "run path leaves the skill folder", t);
+    }
+    for (const re of [SOURCE, DOT_SLASH, REDIRECT_SINK, CHMOD]) {
+      for (const m of plain.matchAll(new RegExp(re.source, re.flags))) {
+        const t = stripToken(m[1] ?? "").replace(/\\/g, "/");
+        // A path to a doc, an asset or a folder is read, not run (as in executionHits).
+        if ((re === SOURCE || re === DOT_SLASH) && (DOC_OR_ASSET.test(t) || t.includes("](") || /[<>]/.test(m[1] ?? "") || /\/$/.test(m[1] ?? ""))) continue;
+        // A bare ../path in a code span is a reference unless something runs it.
+        if (re === DOT_SLASH && !EXEC_WORD.test(plain) && !/\.(?:sh|bash|zsh|command|ps1|bat|cmd|exe)$/i.test(t) &&
+          plain.trim() === (m[1] ?? "").trim()) continue;
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(t)) add(line, "run path leaves the skill folder", t);
+        if (GLOB.test(t)) add(line, "glob in a run command", t);
+      }
+    }
+    // A glob anywhere in a unit with an execution word, when it matches a bundle path.
+    if (EXEC_WORD.test(plain)) {
+      for (const raw of plain.split(/[\s;&|()<>=]+/)) {
+        const t = stripToken(raw).replace(/^["']|["']$/g, "");
+        if (!GLOB.test(t) || /^-/.test(t) || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) continue;
+        let re: RegExp;
+        try { re = globRegExp(t.replace(/^(?:\.\/)+/, "")); } catch { continue; }
+        if (lowerPaths.some((p) => re.test(p))) add(line, "glob in a run command", t);
+      }
+    }
+  }
+  return out;
+}
+
 export interface ExecutionHit {
   line: number;
   /** run, inline, pipe, redirect, source, chmod, dot-slash or read-subst, with why. */
@@ -469,6 +572,7 @@ function firstFile(tokens: readonly string[]): { token: string | null; inline: s
 export function executionHits(text: string, paths: readonly string[], self?: string): ExecutionHit[] {
   const out: ExecutionHit[] = codeUnitHits(text.replace(/^\uFEFF/, ""), paths, self);
   const lowerPaths = paths.map((p) => p.toLowerCase());
+  out.push(...oddRunHits(text.replace(/^\uFEFF/, ""), lowerPaths));
   const mentionsBundle = (s: string): boolean => {
     const l = s.toLowerCase();
     return lowerPaths.some((p) => l.includes(p) || l.includes(p.split("/").pop() ?? p));

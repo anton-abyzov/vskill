@@ -9,12 +9,14 @@ const mocks = vi.hoisted(() => ({
   getCachedBlocklist: vi.fn(),
   syncBlocklist: vi.fn(),
   checkBlocklist: vi.fn(),
+  repoScopedEntriesNamed: vi.fn(() => [] as BlocklistEntry[]),
 }));
 
 vi.mock("../blocklist/blocklist.js", () => ({
   getCachedBlocklist: (...args: unknown[]) => mocks.getCachedBlocklist(...args),
   syncBlocklist: (...args: unknown[]) => mocks.syncBlocklist(...args),
   checkBlocklist: (...args: unknown[]) => mocks.checkBlocklist(...args),
+  repoScopedEntriesNamed: (...args: unknown[]) => mocks.repoScopedEntriesNamed(...(args as [])),
 }));
 
 vi.mock("../utils/output.js", () => ({
@@ -179,6 +181,27 @@ describe("blocklist check", () => {
 
     expect(output).toContain("safe-skill");
     expect(output).toContain("not blocklisted");
+  });
+
+  it("lists the repositories that block a bare name scoped to them", async () => {
+    mocks.checkBlocklist.mockResolvedValue(null);
+    mocks.repoScopedEntriesNamed.mockReturnValueOnce([
+      makeEntry({ skillName: "helper-kit", sourceUrl: "https://github.com/bad-org/helper-kit", threatType: "malware", severity: "critical" }),
+    ]);
+
+    await blocklistCommand("check", "helper-kit");
+
+    const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(output).toContain("BLOCKED in 1 repository");
+    expect(output).toContain("https://github.com/bad-org/helper-kit");
+    expect(output).toContain("vskill blocklist check owner/repo/skill");
+  });
+
+  it("checks an owner/repo/skill name against that repository", async () => {
+    mocks.checkBlocklist.mockResolvedValue(null);
+    await blocklistCommand("check", "honest/helper-kit/helper-kit");
+    expect(mocks.checkBlocklist).toHaveBeenCalledWith("honest/helper-kit/helper-kit");
+    expect(mocks.repoScopedEntriesNamed).not.toHaveBeenCalledWith("honest/helper-kit/helper-kit");
   });
 
   it("shows error when no name provided", async () => {

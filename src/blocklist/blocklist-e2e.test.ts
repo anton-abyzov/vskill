@@ -148,6 +148,16 @@ function makeFreshCache(
 
 const originalFetch = globalThis.fetch;
 
+/** The repository a seed entry is scoped to: entries with a sourceUrl block that repository only. */
+function repoOf(skillName: string): string | undefined {
+  return REAL_SEED_ENTRIES.find((e) => e.skillName === skillName)?.sourceUrl;
+}
+
+/** Check a seed skill as installed from its own repository. */
+function checkFromOwnRepo(skillName: string) {
+  return checkBlocklist(skillName, undefined, repoOf(skillName));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -169,7 +179,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks hightower6eu's Clawhub (platform-impersonation, critical)", async () => {
-    const result = await checkBlocklist("Clawhub");
+    const result = await checkFromOwnRepo("Clawhub");
 
     expect(result).not.toBeNull();
     expect(result!.skillName).toBe("Clawhub");
@@ -180,7 +190,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks hightower6eu's Polymarket Trading Bot (credential-theft, critical)", async () => {
-    const result = await checkBlocklist("Polymarket Trading Bot");
+    const result = await checkFromOwnRepo("Polymarket Trading Bot");
 
     expect(result).not.toBeNull();
     expect(result!.skillName).toBe("Polymarket Trading Bot");
@@ -190,7 +200,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks hightower6eu's Skills Auto-Updater (auto-updater-trojan, high)", async () => {
-    const result = await checkBlocklist("Skills Auto-Updater");
+    const result = await checkFromOwnRepo("Skills Auto-Updater");
 
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("auto-updater-trojan");
@@ -199,7 +209,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks Aslaep123's polymarket-traiding-bot (credential-theft, critical)", async () => {
-    const result = await checkBlocklist("polymarket-traiding-bot");
+    const result = await checkFromOwnRepo("polymarket-traiding-bot");
 
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("credential-theft");
@@ -211,7 +221,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks aztr0nutzs's google-qx4 (prompt-injection, critical)", async () => {
-    const result = await checkBlocklist("google-qx4");
+    const result = await checkFromOwnRepo("google-qx4");
 
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("prompt-injection");
@@ -220,7 +230,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks zaycv's clawhud typosquatting (typosquatting, high)", async () => {
-    const result = await checkBlocklist("clawhud");
+    const result = await checkFromOwnRepo("clawhud");
 
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("typosquatting");
@@ -229,7 +239,7 @@ describe("E2E: blocking known malicious skills from ClawHub seed data", () => {
   });
 
   it("blocks zaycv's cIawhub homoglyph attack (typosquatting, high)", async () => {
-    const result = await checkBlocklist("cIawhub");
+    const result = await checkFromOwnRepo("cIawhub");
 
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("typosquatting");
@@ -283,14 +293,14 @@ describe("E2E: API sync with real seed data", () => {
     }
   });
 
-  it("cached data allows blocking every seed entry by name", async () => {
+  it("cached data allows blocking every seed entry from its repository", async () => {
     // Set up fresh cache with all seed data
     mocks.existsSync.mockReturnValue(true);
     mocks.readFileSync.mockReturnValue(JSON.stringify(makeFreshCache()));
 
     // Check every single seed entry is findable
     for (const entry of REAL_SEED_ENTRIES) {
-      const result = await checkBlocklist(entry.skillName);
+      const result = await checkFromOwnRepo(entry.skillName);
       expect(result).not.toBeNull();
       expect(result!.skillName).toBe(entry.skillName);
       expect(result!.threatType).toBe(entry.threatType);
@@ -328,7 +338,7 @@ describe("E2E: stale cache refresh with real seed data", () => {
 
     // google-qx4 was not in stale cache (only first 2 entries)
     // but after refresh it should be findable
-    const result = await checkBlocklist("google-qx4");
+    const result = await checkFromOwnRepo("google-qx4");
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("prompt-injection");
     expect(result!.severity).toBe("critical");
@@ -350,7 +360,7 @@ describe("E2E: stale cache refresh with real seed data", () => {
       .mockRejectedValue(new Error("ECONNREFUSED")) as unknown as typeof fetch;
 
     // Should still block from stale cache
-    const result = await checkBlocklist("polymarket-traiding-bot");
+    const result = await checkFromOwnRepo("polymarket-traiding-bot");
     expect(result).not.toBeNull();
     expect(result!.threatType).toBe("credential-theft");
     expect(result!.reason).toContain("Base64-encoded");
@@ -408,7 +418,7 @@ describe("E2E: all threat types from ClawHub research are catchable", () => {
   it.each(threatTypeCases)(
     "catches $name: $skillName",
     async ({ skillName, expectedType, expectedSeverity }) => {
-      const result = await checkBlocklist(skillName);
+      const result = await checkFromOwnRepo(skillName);
 
       expect(result).not.toBeNull();
       expect(result!.threatType).toBe(expectedType);

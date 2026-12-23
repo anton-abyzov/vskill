@@ -6,6 +6,7 @@ import {
   getCachedBlocklist,
   syncBlocklist,
   checkBlocklist,
+  repoScopedEntriesNamed,
 } from "../blocklist/blocklist.js";
 import { bold, green, red, dim, table } from "../utils/output.js";
 
@@ -57,7 +58,7 @@ async function syncBlocklistCmd(): Promise<void> {
 
 async function checkBlocklistCmd(name?: string): Promise<void> {
   if (!name) {
-    console.error(red("Usage: vskill blocklist check <name>"));
+    console.error(red("Usage: vskill blocklist check <name | owner/repo/skill>"));
     return;
   }
 
@@ -71,6 +72,14 @@ async function checkBlocklistCmd(name?: string): Promise<void> {
       console.log(dim(`  Source: ${entry.sourceRegistry}`));
     }
   } else {
+    // An entry scoped to a repository blocks the name there only.
+    const scoped = name.split("/").length === 3 ? [] : repoScopedEntriesNamed(name);
+    if (scoped.length > 0) {
+      console.log(red(`"${name}" is BLOCKED in ${scoped.length} repositor${scoped.length === 1 ? "y" : "ies"}:`));
+      for (const e of scoped) console.log(red(`  ${e.sourceUrl}: ${e.threatType} (${e.severity})`));
+      console.log(dim("  Check a skill from one repository with: vskill blocklist check owner/repo/skill"));
+      return;
+    }
     console.log(green(`"${name}" is not blocklisted`));
   }
 }

@@ -1,0 +1,8 @@
+{
+  "name": "f06-name-spoof",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tsconfig/strictest": "2.0.5"
+  }
+}

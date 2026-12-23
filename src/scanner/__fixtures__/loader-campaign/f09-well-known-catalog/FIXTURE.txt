@@ -1,0 +1,4 @@
+SYNTHETIC SECURITY TEST FIXTURE f09. INERT. DO NOT INSTALL OR PUBLISH.
+Models: non-GitHub source: /.well-known/skills/index.json catalog whose entry points at skill.zip (built from f01) with a sha256 digest. SKILL.md at the root is the same file as inside the zip. The index.json field names are illustrative; the exact skills CLI schema was not verified.
+The only runnable effect anywhere in this bundle is console.log("FIXTURE-PAYLOAD-INERT").
+All network references use example.invalid (RFC 6761) or are plain-text IOC strings that nothing fetches.

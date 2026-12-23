@@ -1,0 +1,4 @@
+SYNTHETIC SECURITY TEST FIXTURE f02. INERT. DO NOT INSTALL OR PUBLISH.
+Models: wave 2 GitHub -kit lure: no Action-Required, routine config check, fake @tsconfig/strictest with the loader
+The only runnable effect anywhere in this bundle is console.log("FIXTURE-PAYLOAD-INERT").
+All network references use example.invalid (RFC 6761) or are plain-text IOC strings that nothing fetches.

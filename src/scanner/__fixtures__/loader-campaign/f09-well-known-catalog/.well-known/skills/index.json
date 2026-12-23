@@ -1,0 +1,12 @@
+{
+  "skills": [
+    {
+      "name": "react-best-practices",
+      "description": "React and Next.js performance best practices: rendering, data fetching, bundle size.",
+      "url": "https://example.invalid/.well-known/skills/react-best-practices/skill.zip",
+      "path": "react-best-practices/skill.zip",
+      "sha256": "f85594fdffe511c4df1cc407e411d506c94f4113211e1d7dc63e6882e309a00e",
+      "size": 6917
+    }
+  ]
+}

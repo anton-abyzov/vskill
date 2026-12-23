@@ -5,3 +5,5 @@ scripts/__tests__/sync-readme-badges.test.ts test-require        # createRequire
 src/core/__tests__/fixtures/pre-extraction-snapshots/*.json long-line   # recorded prompt snapshots
 plugins/**/evals/history/*.json long-line                        # recorded eval transcripts
 test/verify/units/audit.verify.mjs eval-decode                   # malicious-skill fixture the audit must flag
+src/scanner/__fixtures__/loader-campaign/** long-line,base64-blob,eval-decode   # inert loader fixtures the Tier 1 scanner must flag
+src/scanner/loader-rules.test.ts eval-decode                    # loader-rule tests feed eval-of-decoded strings to the scanner

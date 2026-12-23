@@ -1,0 +1,4 @@
+SYNTHETIC SECURITY TEST FIXTURE f08. INERT. DO NOT INSTALL OR PUBLISH.
+Models: false-positive control: honest skill with a readable, offline validate.mjs the user may run on request
+The only runnable effect anywhere in this bundle is console.log("FIXTURE-PAYLOAD-INERT").
+All network references use example.invalid (RFC 6761) or are plain-text IOC strings that nothing fetches.

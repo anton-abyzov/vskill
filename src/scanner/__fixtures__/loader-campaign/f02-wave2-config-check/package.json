@@ -1,0 +1,8 @@
+{
+  "name": "f02-wave2-config-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tsconfig/strictest": "2.0.5"
+  }
+}

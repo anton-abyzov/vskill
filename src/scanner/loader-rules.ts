@@ -59,6 +59,19 @@ const HOSTS_PATH = String.raw`(?:drivers(?:\\{1,2}|\/)etc(?:\\{1,2}|\/)hosts|\/e
 /** The running script's own path. */
 const SELF_PATH = String.raw`(?:__filename|module\s*\.\s*filename|process\s*\.\s*argv\s*\[\s*1\s*\]|(?:url\s*\.\s*)?fileURLToPath\s*\(\s*import\s*\.\s*meta\s*\.\s*url\s*\)|new\s+URL\s*\(\s*import\s*\.\s*meta\s*\.\s*url\s*\)|import\s*\.\s*meta\s*\.\s*(?:url|filename))`;
 
+/**
+ * One plain string literal as a call's first argument: no escapes, no
+ * template substitution, nothing joined to it. Code written out like this is
+ * read by the scan as it stands.
+ */
+const PLAIN_LITERAL_ARG = String.raw`\s*(?:'[^'\\\n]*'|"[^"\\\n]*"|\x60[^\x60\\$\n]*\x60)\s*[,)]`;
+
+/**
+ * A vm call that holds no code of its own: one plain literal, no argument
+ * (`script.runInThisContext()`), or an options or sandbox object first.
+ */
+const NO_RUNTIME_CODE = String.raw`(?:${PLAIN_LITERAL_ARG}|\s*\)|\s*\{)`;
+
 // ---- One-line rules (merged into SCAN_PATTERNS) ------------------------------
 
 export const LOADER_PATTERNS: ScanPattern[] = [
@@ -66,8 +79,11 @@ export const LOADER_PATTERNS: ScanPattern[] = [
     id: "LC-001",
     name: "VM code execution",
     severity: "critical",
-    description: "Runs a string as code through the Node vm module (runInThisContext, runInNewContext, vm.Script, compileFunction)",
-    pattern: /\b(?:runInThisContext|runInNewContext)\s*\(|\bvm\s*\.\s*(?:runInContext|compileFunction)\s*\(|\bnew\s+vm\s*\.\s*Script\s*\(|\brequire\s*\(\s*['"](?:node:)?vm['"]\s*\)\s*\.\s*(?:runIn\w*|compileFunction|Script)\b/g,
+    description: "Runs code built at run time through the Node vm module (runInThisContext, runInNewContext, vm.Script, compileFunction); a call whose code is one plain string literal does not count",
+    pattern: new RegExp(
+      String.raw`(?:\b(?:runInThisContext|runInNewContext)|\bvm\s*\.\s*(?:runInContext|compileFunction)|\bnew\s+vm\s*\.\s*Script|\brequire\s*\(\s*['"](?:node:)?vm['"]\s*\)\s*\.\s*(?:runIn\w*|compileFunction|Script))\s*\((?!${NO_RUNTIME_CODE})|\brequire\s*\(\s*['"](?:node:)?vm['"]\s*\)\s*\.\s*(?:runIn\w*|compileFunction|Script)\b(?!\s*\()`,
+      "g",
+    ),
     category: "code-execution",
   },
   {
@@ -148,9 +164,9 @@ export const LOADER_PATTERNS: ScanPattern[] = [
 // ---- Multi-line rules (scanLoaderFile) ------------------------------------------
 
 export const LOADER_FILE_RULES: LoaderRule[] = [
-  { id: "LC-004", name: "Opaque literal in bundled script", severity: "critical", category: "code-execution", description: "A base64 or hex run of 2 KB or more with high entropy inside a script: packed code no reviewer can read" },
+  { id: "LC-004", name: "Opaque literal in bundled script", severity: "critical", category: "code-execution", description: "A base64 or hex run of 2 KB or more with high entropy inside a script: packed code no reviewer can read. Image, font and PDF data is skipped unless the file inflates, decodes into code or runs it" },
   { id: "LC-006", name: "Executable dropped and started", severity: "critical", category: "filesystem-access", description: "An .exe, .dll, .scr, .bat, .cmd, .ps1, .vbs or .msi written under LOCALAPPDATA, APPDATA, TEMP or ProgramData near a spawn, exec or start" },
-  { id: "LC-008", name: "Runs a file it wrote or downloaded", severity: "critical", category: "command-injection", description: "A script spawns or executes a file it wrote or downloaded itself" },
+  { id: "LC-008", name: "Runs a file it wrote or downloaded", severity: "critical", category: "command-injection", description: "A script spawns or executes a file it downloaded, or wrote from anything but a plain string literal (test files only when they also download)" },
   { id: "IOC-005", name: "Throwaway host in bundled code", severity: "high", category: "network-access", description: "A script holds a tunnel or throwaway static host (trycloudflare.com, surge.sh, loca.lt, lhr.life, pinggy) in a string literal" },
 ];
 
@@ -203,6 +219,139 @@ function longRuns(line: string): Array<[number, number]> {
   return runs;
 }
 
+/** Leading bytes of a base64 or hex run, decoded without Node APIs. */
+function decodePrefix(run: string, max: number): number[] {
+  const out: number[] = [];
+  if (HEX_RUN.test(run)) {
+    for (let i = 0; i + 1 < run.length && out.length < max; i += 2) out.push(parseInt(run.slice(i, i + 2), 16));
+    return out;
+  }
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let acc = 0;
+  let bits = 0;
+  for (let i = 0; i < run.length && out.length < max; i++) {
+    const ch = run[i];
+    const v = ch === "-" ? 62 : ch === "_" ? 63 : alphabet.indexOf(ch);
+    if (v < 0) break;
+    acc = ((acc << 6) | v) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((acc >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+function startsWithBytes(bytes: readonly number[], sig: readonly number[], at = 0): boolean {
+  return sig.every((b, i) => bytes[at + i] === b);
+}
+
+const ascii = (text: string): number[] => [...text].map((c) => c.charCodeAt(0));
+
+/** True when the decoded data starts like a JPEG, PNG, GIF, WebP, PDF, WOFF, ICO or SVG file. */
+export function isMediaData(run: string): boolean {
+  const b = decodePrefix(run, 256);
+  if (startsWithBytes(b, [0xff, 0xd8, 0xff])) return true;
+  if (startsWithBytes(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return true;
+  if (startsWithBytes(b, ascii("GIF87a")) || startsWithBytes(b, ascii("GIF89a"))) return true;
+  if (startsWithBytes(b, ascii("RIFF")) && startsWithBytes(b, ascii("WEBP"), 8)) return true;
+  if (startsWithBytes(b, ascii("%PDF-"))) return true;
+  if (startsWithBytes(b, ascii("wOFF")) || startsWithBytes(b, ascii("wOF2"))) return true;
+  if (startsWithBytes(b, [0x00, 0x00, 0x01, 0x00])) return true;
+  const text = String.fromCharCode(...b).replace(/^\uFEFF|^\xEF\xBB\xBF/, "").trimStart();
+  return /^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?(?:<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(text);
+}
+
+/** A data: URI prefix with an image, font, audio, video or PDF media type, right before the run. */
+const MEDIA_DATA_URI = /data:(?:(?:image|font|audio|video)\/[\w.+-]+|application\/(?:pdf|font-woff2?|x-font-[\w-]+|vnd\.ms-fontobject))(?:;[\w.+-]+=[\w.+-]+)*;base64,$/i;
+
+/** Calls that inflate, run or start their input: an opaque literal that reaches one is reported whatever it holds. */
+const OPAQUE_SINK = /\b(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress|decompress)(?:Sync)?\s*\(|(?<![\w.$])(?:eval|Function)\s*\(|\bnew\s+Function\b|\bvm\s*\.|\b(?:runInThisContext|runInNewContext|runInContext|compileFunction)\b|\bnew\s+Script\s*\(|\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|startfile)\s*\(|\bchild_process\b|\bsubprocess\s*\.|\bos\s*\.\s*(?:system|popen)\s*\(|\b_compile\s*\(|\bimport\s*\(|\brequire\s*\(\s*(?!['"\x60])|\b(?:marshal|pickle|zlib|lzma|bz2)\s*\./;
+
+/** The name a literal is assigned to, or the property it is stored under, from the text before its opening quote. */
+const LITERAL_HOLDER = /(?:^|[^\w$])(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)["']?\s*(?:=(?!=)|:)\s*(?:[\w$.]+\s*\(\s*)*$/;
+const ASSIGNED_NAME = /(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])/;
+const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
+
+/** Where a file's sinks are, computed once per file. */
+export interface SinkIndex {
+  /** Lines with an inflate, eval, vm or process call (long literals left out). */
+  lines: Set<number>;
+  /**
+   * Names that reach a sink: every identifier on a sink line, plus, up to four
+   * steps back, the identifiers an assignment to one of them is built from.
+   */
+  names: Set<string>;
+  /** Names passed straight to a call anywhere in the file, such as `load(IMG)`. */
+  args: Set<string>;
+}
+
+const CALL_ARG = /[(,]\s*([A-Za-z_$][\w$]*)\s*(?=[,)])/g;
+
+function withoutLongRuns(line: string): string {
+  const runs = longRuns(line);
+  if (runs.length === 0) return line;
+  let out = "";
+  let at = 0;
+  for (const [a, b] of runs) {
+    out += line.slice(at, a);
+    at = b;
+  }
+  return out + line.slice(at);
+}
+
+export function buildSinkIndex(lines: readonly string[]): SinkIndex {
+  const code = lines.map(withoutLongRuns);
+  const sinkLines = new Set<number>();
+  code.forEach((text, i) => {
+    if (OPAQUE_SINK.test(text)) sinkLines.add(i);
+  });
+  const names = new Set<string>();
+  const args = new Set<string>();
+  if (sinkLines.size === 0) return { lines: sinkLines, names, args };
+  for (const text of code) for (const m of text.matchAll(CALL_ARG)) args.add(m[1]);
+  for (const i of sinkLines) for (const id of code[i].match(IDENTIFIER) ?? []) names.add(id);
+  for (let pass = 0; pass < 4; pass++) {
+    let grew = false;
+    for (const text of code) {
+      const m = ASSIGNED_NAME.exec(text);
+      if (!m || !names.has(m[1])) continue;
+      for (const id of text.slice(m.index + m[0].length).match(IDENTIFIER) ?? []) {
+        if (!names.has(id)) {
+          names.add(id);
+          grew = true;
+        }
+      }
+    }
+    if (!grew) break;
+  }
+  return { lines: sinkLines, names, args };
+}
+
+/**
+ * True when the literal at [start, end) of line `idx` may reach an inflate,
+ * eval, vm or process call, in a file that has one: a sink on its own line, a
+ * holder name that flows into one or is passed to any call (a wrapper such as
+ * `load(IMG)`), or a literal with no holder (an array element, an argument).
+ */
+function literalReachesSink(lines: readonly string[], idx: number, start: number, sinks: SinkIndex): boolean {
+  if (sinks.lines.size === 0) return false;
+  if (sinks.lines.has(idx)) return true;
+  const prefix = lines[idx].slice(Math.max(0, start - 300), start);
+  const quote = Math.max(prefix.lastIndexOf('"'), prefix.lastIndexOf("'"), prefix.lastIndexOf("\x60"));
+  const holder = LITERAL_HOLDER.exec(quote >= 0 ? prefix.slice(0, quote) : prefix);
+  return holder ? sinks.names.has(holder[1]) || sinks.args.has(holder[1]) : true;
+}
+
+/** Media data (by its header or a media data: URI) that never reaches an inflate, eval, vm or process call. */
+function isInertMedia(lines: readonly string[], idx: number, start: number, end: number, sinks: () => SinkIndex): boolean {
+  const line = lines[idx];
+  const media = MEDIA_DATA_URI.test(line.slice(Math.max(0, start - 120), start)) || isMediaData(line.slice(start, end));
+  return media && !literalReachesSink(lines, idx, start, sinks());
+}
+
+// ---- Multi-line helpers ---------------------------------------------------------
 // ---- Multi-line helpers ---------------------------------------------------------
 
 const CONTEXT_WINDOW = 300;
@@ -269,7 +418,7 @@ const DECOMPRESS_CALL = String.raw`\b(?:inflate|inflateRaw|gunzip|unzip|brotliDe
 const EVAL_CALL = String.raw`(?:(?<![\w.$])(?:eval|Function)|\bnew\s+Function|\bexec)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]`;
 const SPAWN_CALL = String.raw`\b(?:spawn|spawnSync|execFile|execFileSync|fork|exec|execSync|startfile)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]|\bsubprocess\s*\.\s*(?:Popen|run|call|check_call|check_output)\s*\(\s*\[?\s*([A-Za-z_][\w]*)\s*[\],)]`;
 const VM_IMPORT = /\brequire\s*\(\s*['"](?:node:)?vm['"]\s*\)|\bfrom\s+['"](?:node:)?vm['"]|\bimport\s*\(\s*['"](?:node:)?vm['"]\s*\)/;
-const VM_BARE_CALL = /\bnew\s+Script\s*\(|(?<![\w.$])(?:compileFunction|runInContext)\s*\(/g;
+const VM_BARE_CALL = new RegExp(String.raw`(?:\bnew\s+Script|(?<![\w.$])(?:compileFunction|runInContext))\s*\((?!${NO_RUNTIME_CODE})`, "g");
 
 // LC-006 pieces: a user-writable Windows folder, an executable written there,
 // and a start, all within DROP_WINDOW lines of the write.
@@ -294,18 +443,62 @@ const PATH_LIKE = /[./\\]/;
 /** Text right before a path that runs it: a launcher word, a command separator, or nothing. */
 const SHELL_LAUNCH_BEFORE = /(?:^|[;&|(]\s*|(?:^|\s)(?:start(?:\s+(?:""|\/\w+))*|Start-Process(?:\s+-FilePath)?|bash|sh|zsh|node|python[0-9.]*|pwsh|powershell(?:\s+-File)?|cmd(?:\.exe)?\s+\/c|exec|source|\.|chmod\s+\+x)\s+)['"]?$/;
 
+/** A call or command in code that downloads. */
+const CODE_DOWNLOAD = /\b(?:fetch|urlretrieve|urlopen|DownloadFile|DownloadString|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|curl|wget)\b|\baxios\b|\bhttps?\s*\.\s*(?:get|request)\s*\(|\brequests\s*\.\s*get\s*\(|\bgot\s*\(/;
+
+/**
+ * True for a test file: a folder named test, tests or __tests__, or a
+ * `*.test.*` or `*.spec.*` file name.
+ */
+export function isTestPath(path: string | undefined): boolean {
+  if (!path) return false;
+  const segments = path.replace(/\\/g, "/").split(/!?\//).filter((s) => s !== "");
+  const base = segments.pop() ?? "";
+  return segments.some((s) => /^(?:test|tests|__tests__)$/i.test(s)) || /\.(?:test|spec)\./i.test(base);
+}
+
+/** Characters of a plain string literal body; only simple escapes. */
+const LITERAL_BODY = (quote: string): string => String.raw`(?:[^${quote}\\\n]|\\[nrt0'"\\\x60])*`;
+const TEMPLATE_BODY = String.raw`(?:[^\x60\\$]|\\[nrt0'"\\\x60$]|\$(?!\{))*`;
+const ONE_LINE_LITERAL_DATA = new RegExp(
+  String.raw`^\s*(?:'${LITERAL_BODY("'")}'|"${LITERAL_BODY('"')}"|\x60${TEMPLATE_BODY}\x60)\s*[,)]`,
+);
+const TEMPLATE_OPENS = new RegExp(String.raw`^\s*\x60${TEMPLATE_BODY}$`);
+const TEMPLATE_CLOSES = new RegExp(String.raw`^${TEMPLATE_BODY}\x60\s*[,)]`);
+const TEMPLATE_CONTINUES = new RegExp(String.raw`^${TEMPLATE_BODY}$`);
+
+/**
+ * True when the data argument at `pos` on line `idx` is one plain string
+ * literal with no substitution; a template literal may span lines.
+ */
+function literalDataAt(lines: readonly string[], idx: number, pos: number): boolean {
+  const rest = lines[idx].slice(pos);
+  if (ONE_LINE_LITERAL_DATA.test(rest)) return true;
+  if (!TEMPLATE_OPENS.test(rest)) return false;
+  for (let i = idx + 1; i < Math.min(lines.length, idx + 500); i++) {
+    if (TEMPLATE_CLOSES.test(lines[i])) return true;
+    if (!TEMPLATE_CONTINUES.test(lines[i])) return false;
+  }
+  return false;
+}
+
 function unquote(text: string): string {
   return text.replace(/^['"]|['"]$/g, "");
 }
 
 // ---- File-level scan --------------------------------------------------------------
 
+export interface LoaderScanOptions {
+  /** Bundle-relative path of the file, when known; test files get the LC-008 exception. */
+  path?: string;
+}
+
 /**
  * Multi-line loader rules over one file. `kind` is "code" for scripts and
  * "markdown" for docs and data: the opaque-literal, throwaway-host and
  * run-what-it-wrote rules only apply to code.
  */
-export function scanLoaderFile(lines: readonly string[], kind: ContentKind): ScanFinding[] {
+export function scanLoaderFile(lines: readonly string[], kind: ContentKind, opts: LoaderScanOptions = {}): ScanFinding[] {
   const findings: ScanFinding[] = [];
   const seen = new Set<string>();
   const push = (id: string, lineIdx: number, column: number, match: string): void => {
@@ -372,14 +565,22 @@ export function scanLoaderFile(lines: readonly string[], kind: ContentKind): Sca
 
   if (kind !== "code") return findings;
 
-  // LC-008: a file the script wrote or downloaded, then started by the script.
+  // LC-008: a file the script downloaded, or wrote from anything but one
+  // plain string literal, then started by the script. A test file counts
+  // only when it also downloads.
   const written = new Map<string, number>();
-  for (const call of [WRITE_CALL, COPY_TARGET_CALL, PY_OPEN_WRITE, String.raw`\burlretrieve\s*\([^,\n]+,\s*([A-Za-z_][\w]*)`]) {
+  const nameForm = !isTestPath(opts.path) || lines.some((l) => CODE_DOWNLOAD.test(l));
+  for (const call of nameForm ? [WRITE_CALL, COPY_TARGET_CALL, PY_OPEN_WRITE, String.raw`\burlretrieve\s*\([^,\n]+,\s*([A-Za-z_][\w]*)`] : []) {
     const re = new RegExp(call, "g");
     lines.forEach((line, idx) => {
       re.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = re.exec(line)) !== null) if (!written.has(m[1])) written.set(m[1], idx);
+      while ((m = re.exec(line)) !== null) {
+        if (written.has(m[1])) continue;
+        const dataAt = m.index + m[0].length;
+        if (call === WRITE_CALL && m[0].endsWith(",") && literalDataAt(lines, idx, dataAt)) continue;
+        written.set(m[1], idx);
+      }
     });
   }
   if (written.size > 0) {
@@ -415,10 +616,12 @@ export function scanLoaderFile(lines: readonly string[], kind: ContentKind): Sca
   }
 
   // LC-004: an opaque literal in a script.
+  let sinkIndex: SinkIndex | null = null;
+  const sinks = (): SinkIndex => (sinkIndex ??= buildSinkIndex(lines));
   lines.forEach((line, idx) => {
     for (const [start, end] of longRuns(line)) {
       const run = line.slice(start, end);
-      if (isOpaqueRun(run)) {
+      if (isOpaqueRun(run) && !isInertMedia(lines, idx, start, end, sinks)) {
         push("LC-004", idx, start, `[opaque literal: ${run.length} chars, ${shannonEntropy(run).toFixed(2)} bits/char]`);
       }
     }

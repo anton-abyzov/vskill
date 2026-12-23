@@ -4,7 +4,8 @@
 // bundle's shape:
 //
 //   BND-001  a bundled node_modules folder (a skill has no install step)
-//   BND-002  agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...)
+//   BND-002  agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...),
+//            one finding per bundle naming how many
 //   BND-003  an archive that cannot be opened and scanned
 //   BND-004  a directive that runs a bundled script, in a bundle where a
 //            loader or indicator rule fires (raises the prose rules to critical)
@@ -323,9 +324,13 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
         file.bundleFindings.push(bundleFinding("BND-001", file.path, `${root}/`));
       }
     }
-    if (isAgentRulesFile(file.path)) {
-      file.bundleFindings.push(bundleFinding("BND-002", file.path, segments[segments.length - 1]));
-    }
+  }
+  const rulesFiles = prepared.filter((f) => isAgentRulesFile(f.path));
+  if (rulesFiles.length > 0) {
+    const more = rulesFiles.length - 1;
+    const first = rulesFiles[0];
+    const label = `${first.path}${more > 0 ? ` and ${more} more agent rules file${more === 1 ? "" : "s"}` : ""}`;
+    first.bundleFindings.push(bundleFinding("BND-002", first.path, label, 0, rulesFiles.map((f) => f.path).slice(0, 20).join(", ")));
   }
 
   // Per-file Tier 1.
@@ -338,6 +343,19 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
   const codeHit = scanned.some(({ result }) =>
     result?.findings.some((f) => f.severity !== "info" && /^(?:LC|IOC)-/.test(f.patternId)),
   );
+
+  // FM-002: a broad shell grant is HIGH when a code rule fires in the bundle:
+  // a loader or indicator rule anywhere, or a HIGH or CRITICAL finding in a script.
+  const codeRuleHit = codeHit || scanned.some(({ file, result }) =>
+    file.text !== null && contentKindFor(file.path, file.text) === "code" &&
+    result?.findings.some((f) => f.severity === "high" || f.severity === "critical"),
+  );
+  if (codeRuleHit) {
+    for (const entry of scanned) {
+      if (entry.file.text === null || !entry.result?.findings.some((f) => f.patternId === "FM-002")) continue;
+      entry.result = runTier1Scan(entry.file.text, { path: entry.file.path, bundleHasScripts, codeRuleHit: true });
+    }
+  }
   if (codeHit) {
     for (const { file, result } of scanned) {
       if (!result || file.text === null) continue;

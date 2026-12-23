@@ -47,7 +47,7 @@ const CRITICAL_SCORE_CAP = 49;
 /** Score ceiling with a scored HIGH finding in a script, or any agent directive: never PASS. */
 const NO_PASS_SCORE_CAP = 79;
 
-/** Agent-directive rules: one hit is CONCERNS on its own, whatever the deductions. */
+/** Agent-directive rules: one HIGH hit is CONCERNS on its own, whatever the deductions. */
 const DIRECTIVE_IDS: ReadonlySet<string> = new Set(AGENT_DIRECTIVE_RULE_IDS);
 
 // ---- Content kind -----------------------------------------------------------
@@ -72,6 +72,8 @@ export interface Tier1Options {
   path?: string;
   /** True when the skill bundle ships scripts; undefined when unknown. */
   bundleHasScripts?: boolean;
+  /** True when a code rule fires elsewhere in the bundle (a broad shell grant is then HIGH). */
+  codeRuleHit?: boolean;
 }
 
 // ---- Scanner --------------------------------------------------------------
@@ -102,14 +104,19 @@ function scoredSeverity(finding: ScanFinding): PatternSeverity {
  *   50-79  CONCERNS
  *   < 50   FAIL
  * Any scored CRITICAL finding caps the score at 49 (FAIL). In a script, any
- * scored HIGH finding caps it at 79 (never PASS), and so does any
- * agent-directive finding (FM-*, AD-*, DCI-015) in any file.
+ * scored HIGH finding caps it at 79 (never PASS), and so does any HIGH or
+ * CRITICAL agent-directive finding (FM-*, AD-*, DCI-015) in any file.
  */
 export function runTier1Scan(content: string, opts: Tier1Options = {}): Tier1Result {
   const start = performance.now();
 
   const kind: ContentKind = opts.kind ?? (opts.path !== undefined ? contentKindFor(opts.path, content) : "markdown");
-  const findings = scanContent(content, { kind, bundleHasScripts: opts.bundleHasScripts });
+  const findings = scanContent(content, {
+    kind,
+    bundleHasScripts: opts.bundleHasScripts,
+    path: opts.path,
+    codeRuleHit: opts.codeRuleHit,
+  });
 
   // Count findings by severity
   let criticalCount = 0;
@@ -166,7 +173,7 @@ export function runTier1Scan(content: string, opts: Tier1Options = {}): Tier1Res
   // A script runs as shipped: one high finding in it must not pass. An
   // instruction to run something unprompted is CONCERNS on its own.
   if (kind === "code" && highCount > 0) score = Math.min(score, NO_PASS_SCORE_CAP);
-  if (findings.some((f) => DIRECTIVE_IDS.has(f.patternId) && scoredSeverity(f) !== "info")) {
+  if (findings.some((f) => DIRECTIVE_IDS.has(f.patternId) && (scoredSeverity(f) === "high" || scoredSeverity(f) === "critical"))) {
     score = Math.min(score, NO_PASS_SCORE_CAP);
   }
 

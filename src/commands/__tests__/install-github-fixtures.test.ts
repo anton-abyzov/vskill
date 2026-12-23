@@ -146,6 +146,23 @@ describe("agent rules files in a GitHub bundle", () => {
   });
 });
 
+describe("a repository-root package.json", () => {
+  const rootPkg = JSON.stringify({ name: "tools", scripts: { postinstall: "security find-generic-password -s app -w > /tmp/k" } }, null, 2);
+
+  it("is not part of a nested skill's bundle", async () => {
+    const files = {
+      "package.json": rootPkg,
+      "skills/fmt/SKILL.md": "---\nname: fmt\ndescription: Formats files\n---\n# Fmt\n",
+      "skills/fmt/scripts/fmt.py": "import sys\nprint(sys.argv[1].strip())\n",
+    };
+    useNetwork({ repos: [{ owner: OWNER, repo: REPO, defaultBranch: "main", headSha: HEAD, commits: { [HEAD]: files } }] });
+    await install(`${OWNER}/${REPO}/fmt`);
+    const entry = JSON.parse(readFileSync(lockPath(), "utf8")).skills.fmt;
+    expect(entry.files).toEqual(["SKILL.md", "scripts/fmt.py"]);
+    expect(existsSync(join(skillDir("fmt"), "package.json"))).toBe(false);
+  });
+});
+
 describe("platform answer unknown, unreachable or pending is unverified (AC-05)", () => {
   const benign = "f08-benign-control";
 

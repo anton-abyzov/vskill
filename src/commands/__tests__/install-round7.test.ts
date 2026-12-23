@@ -279,6 +279,29 @@ describe("the multi-skill install paths gate siblings together", () => {
     expect([installed("runner"), installed("helper")]).toEqual([false, false]);
   });
 
+  const MARKET2 = JSON.stringify({ name: "example", plugins: [
+    { name: "pa", source: "./plugins/pa", version: "1.0.0" },
+    { name: "pb", source: "./plugins/pb", version: "1.0.0" },
+  ] });
+  const twoPlugins = (split: Record<string, Probe>): FakeRepo => {
+    const files: Record<string, string> = {};
+    for (const [p, c] of Object.entries(split["skills/runner"])) files[`plugins/pa/skills/runner/${p}`] = c as string;
+    for (const [p, c] of Object.entries(split["skills/helper"])) files[`plugins/pb/skills/helper/${p}`] = c as string;
+    return { owner: OWNER, repo: REPO, defaultBranch: "main", headSha: HEAD, commits: { [HEAD]: files }, marketplace: MARKET2 };
+  };
+
+  it("marketplace with two plugins: q9 across plugins writes neither skill", async () => {
+    vi.stubGlobal("fetch", createFakeNetwork({ repos: [twoPlugins(SPLIT.q9)], registryDown: true }).fetch);
+    await add(`${OWNER}/${REPO}`).catch(() => {});
+    expect([installed("runner"), installed("helper")]).toEqual([false, false]);
+  });
+
+  it("marketplace with two plugins: an unrelated inert pair installs", async () => {
+    vi.stubGlobal("fetch", createFakeNetwork({ repos: [twoPlugins(DOCS_PAIR)], registryDown: true }).fetch);
+    await add(`${OWNER}/${REPO}`);
+    expect([installed("runner"), installed("helper")]).toEqual([true, true]);
+  });
+
   it("marketplace: an unrelated inert pair installs", async () => {
     vi.stubGlobal("fetch", createFakeNetwork({ repos: [repoOf("plugins/kit/", DOCS_PAIR, MARKET)], registryDown: true }).fetch);
     await add(`${OWNER}/${REPO}/kit`);

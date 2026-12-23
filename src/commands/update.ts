@@ -33,7 +33,7 @@ import {
   withVersionDeclared,
 } from "../utils/version.js";
 import { entryAgents } from "../lockfile/entry-agents.js";
-import { decideUnverifiedInstall, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
+import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
 import {
   printApprovedCommitMissing,
   printDefaultPin,
@@ -363,7 +363,7 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
     treeHash: args.bundle.treeHash,
     treeHashGap: args.bundle.treeHashGap,
     lookup: args.pin.lookup,
-    platformOk: raw.state === "ok",
+    platformOk: platformClean(raw),
   });
   if (settled === "blocked") {
     // One line naming the skill and the flag: Studio runs `vskill update

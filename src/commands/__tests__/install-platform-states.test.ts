@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFakeNetwork, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
+import { createFakeNetwork, folderTreeHash, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
 
 const state = vi.hoisted(() => ({
   lock: null as null | { skills: Record<string, Record<string, unknown>>; agents: string[] },
@@ -189,8 +189,20 @@ describe("platform answer BLOCKED", () => {
 });
 
 describe("platform answer PASS", () => {
-  it.each(PATHS)("$label: a bundle with a script installs without any flag", async ({ source }) => {
+  // 1996: a clean answer is per name. Without an approved version whose
+  // bundle hash is this exact tree, a bundle with a script is unverified.
+  it.each(PATHS)("$label: a clean name verdict alone does not install a bundle with a script", async ({ source, single }) => {
     useNetwork(SCRIPTED(), {});
+    const exit = await attempt(source);
+    expect(state.installed).toEqual([]);
+    expect(out.join("\n")).toMatch(/--allow-unverified/);
+    if (single) expect(exit).toBe("exit:3");
+  });
+
+  it.each(PATHS)("$label: a bundle with a script installs when this exact tree is approved", async ({ source }) => {
+    const r = SCRIPTED();
+    const bundleHash = folderTreeHash(r.commits[HEAD], "skills/notes");
+    useNetwork(r, { registry: { "acme/toolkit/notes": [{ version: "1.0.0", gitSha: HEAD, bundleHash }] } });
     expect(await attempt(source)).toBeNull();
     expect(state.installed).toEqual(["notes"]);
     expect(out.join("\n")).not.toContain("Unverified:");

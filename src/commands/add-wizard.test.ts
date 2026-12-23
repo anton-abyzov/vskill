@@ -86,6 +86,8 @@ vi.mock("./bundle-gate.js", () => ({
     gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
   withoutAgentRulesFiles: <T,>(files: T) => files,
   commandReviewFindings: () => [],
+  // The mocked bundle is SKILL.md alone: inert.
+  bundleFacts: () => ({ clean: true, docsOnly: true, reasons: [] }),
 }));
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);

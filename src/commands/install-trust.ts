@@ -8,14 +8,17 @@
 // folder matches an approved bundle. Private and unconfirmed repositories
 // never ask the registry, so their name does not leave the machine.
 //
-// Coverage: the platform's security verdict is per skill name. When the
-// registry lists scanned versions and the commit read is none of them (the
-// approved commit is gone, or a ref the user gave), that verdict does not
-// cover the files installed, so the install is treated as unverified.
+// Coverage: the platform's security verdict is per skill name, so on its
+// own it never lets anything install. When the registry lists scanned
+// versions and the commit read is none of them, when the version lookup
+// failed, or when it lists none, the install is treated as unverified.
 //
-// Unverified decision: after the whole-bundle scan, a skill the platform has
-// no verdict for goes through decideUnverifiedInstall with the facts the
-// local scan established (lib/platform-security.ts).
+// The rule (settleBundle): a bundle installs with no question only when
+// verified-skill.com approved this exact Git tree and the local scan has no
+// hard-fail finding, or when the local scan finds it positively inert
+// (scanner/inert.ts). Everything else goes through decideUnverifiedInstall
+// (lib/platform-security.ts): a prompt at a terminal, else exit 3 unless
+// --allow-unverified. --force lifts hard-fail findings only.
 //
 // `update` and `outdated` follow the same pin for a lock entry
 // (resolveEntryPin): the approved version's commit, unless the entry reads a
@@ -25,6 +28,7 @@
 
 import {
   decideUnverifiedInstall,
+  platformClean,
   platformSecurityVerdict,
   platformSkillName,
   UNVERIFIED_EXIT_CODE,
@@ -117,11 +121,14 @@ export function printApprovedCommitMissing(approved: RegistryVersion): void {
 
 /**
  * Null when the commit read is a version the registry scanned, or the
- * registry lists no versions; otherwise why the platform verdict does not
- * cover it.
+ * registry was not asked (a private repository); otherwise why the
+ * platform verdict does not cover it. A failed lookup, or one that lists no
+ * versions, is no verdict.
  */
 export function uncoveredCommit(pin: DefaultPin, readCommit: string | null | undefined): string | null {
-  if (!pin.lookup?.ok || pin.lookup.versions.length === 0) return null;
+  if (!pin.lookup) return null;
+  if (!pin.lookup.ok) return "verified-skill.com could not list the versions it scanned for this skill, so no verdict covers these files";
+  if (pin.lookup.versions.length === 0) return "verified-skill.com lists no scanned version of this skill, so no verdict covers these files";
   const commit = readCommit?.toLowerCase() ?? "";
   const known = /^[0-9a-f]{40}$/.test(commit) &&
     pin.lookup.versions.some((v) => !!v.gitSha && commit.startsWith(v.gitSha.toLowerCase()));
@@ -169,15 +176,16 @@ export interface SettleBundleOptions {
  * The last step of the install gate, once the bundle has been scanned and its
  * hard-fail findings refused (bundle-gate.ts).
  *
- * Review findings (HIGH or CRITICAL outside the hard-fail set) do not refuse
- * by themselves. When verified-skill.com approved exactly this Git tree and
- * its security answer is clean, the install goes ahead with a verdict line.
- * Otherwise the bundle is unverified content with scripts: a prompt listing
- * the findings at a terminal, and in a non-interactive run a refusal (exit
- * UNVERIFIED_EXIT_CODE) unless --allow-unverified. --force overrides hard-fail
- * findings only (bundle-gate.ts) and never stands in for --allow-unverified.
- *
- * Without review findings this is settleUnverified.
+ * A bundle installs with no question in two cases only: verified-skill.com
+ * approved exactly this Git tree (and its security answer is clean, not
+ * overridden) while the local scan has no hard-fail finding; or the local
+ * scan finds the bundle positively inert (bundleFacts). A name-level "ok",
+ * a private repository, a failed registry lookup or a clean verdict for
+ * another tree grants nothing. Everything else is unverified content: a
+ * prompt listing the findings at a terminal, and in a non-interactive run a
+ * refusal (exit UNVERIFIED_EXIT_CODE) unless --allow-unverified. --force
+ * overrides hard-fail findings only (bundle-gate.ts); a forced gate is
+ * never approved and never inert, so --force alone installs nothing here.
  */
 export async function settleBundle(
   args: PlatformSecurityGateArgs,
@@ -186,43 +194,33 @@ export async function settleBundle(
   opts: SettleBundleOptions = {},
 ): Promise<PlatformSecurityGateResult> {
   if (verdict.state === "blocked") return "blocked";
-  const review = gate?.review ?? [];
-  if (review.length === 0) return settleUnverified(args, verdict, gate, opts.executables);
-  const approved = opts.platformOk ? verifiedTreeVersion(opts.lookup, opts.treeHash) : null;
+  const hardFail = !!gate?.forced || (gate?.blocking ?? []).length > 0;
+  const approved = opts.platformOk && !hardFail ? verifiedTreeVersion(opts.lookup, opts.treeHash) : null;
   if (approved) {
+    const listed = (gate?.review ?? []).length > 0 ? "; installing with the findings above listed" : "";
     console.log(
       green(
         `  verified-skill.com verdict: version ${approved.version} approved for this exact folder ` +
-          `(${approved.bundleHash!.slice(0, 21)}); installing with the findings above listed.`,
+          `(${approved.bundleHash!.slice(0, 21)})${listed}.`,
       ),
     );
     return "ok";
   }
   if (args.force) {
-    console.log(dim("  --force overrides hard-fail findings only; these findings still need a verdict or --allow-unverified."));
+    console.log(dim("  --force overrides hard-fail findings only; this install still needs a verdict for this exact folder, or --allow-unverified."));
   }
   const why = verdict.state === "unverified"
     ? verdict.why
-    : opts.treeHash
-      ? "verified-skill.com has no approved version with this exact folder"
-      : opts.treeHashGap
-        ? `this install cannot be tied to one Git tree: ${opts.treeHashGap}, so no verified-skill.com verdict covers it`
-        : "this install cannot be tied to one Git tree, so no verified-skill.com verdict covers it";
+    : hardFail
+      ? "--force lifted hard-fail findings, so no verified-skill.com verdict covers this install"
+      : args.privateRepo
+        ? "a private repository has no verified-skill.com verdict"
+        : opts.treeHash
+          ? "verified-skill.com has no approved version with this exact folder"
+          : opts.treeHashGap
+            ? `this install cannot be tied to one Git tree: ${opts.treeHashGap}, so no verified-skill.com verdict covers it`
+            : "this install cannot be tied to one Git tree, so no verified-skill.com verdict covers it";
   return decideUnverifiedInstall(args, why, bundleFacts(gate, opts.executables ?? []));
-}
-
-/**
- * The platform step for a bundle without review findings, once it has been
- * scanned. "ok" for a verdict that was not unverified.
- */
-export async function settleUnverified(
-  args: PlatformSecurityGateArgs,
-  verdict: PlatformVerdict,
-  gate: BundleGateResult,
-  executables: readonly string[] = [],
-): Promise<PlatformSecurityGateResult> {
-  if (verdict.state !== "unverified") return "ok";
-  return decideUnverifiedInstall(args, verdict.why, bundleFacts(gate, executables));
 }
 
 /** An install refused with a specific exit code (1 for a refusal, 3 for unverified). */
@@ -274,11 +272,11 @@ export async function settlePluginReview(
       throw new InstallRefusal(`Refusing to install ${s.name}: verified-skill.com reports CRITICAL findings.`, 1);
     }
     const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
-    if (raw.state === "ok" && verifiedTreeVersion(lookup, s.treeHash)) verifiedTree.add(s.name);
+    if (platformClean(raw) && !s.gate?.forced && (s.gate?.blocking ?? []).length === 0 && verifiedTreeVersion(lookup, s.treeHash)) verifiedTree.add(s.name);
     // As on a single skill install: a name-level verdict does not cover a commit the registry never scanned.
     const verdict = readCommit === undefined ? raw : withCoverage(raw, uncoveredCommit({ lookup, approved: null }, readCommit));
     const settled = await settleBundle(args, verdict, s.gate, {
-      executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: raw.state === "ok",
+      executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: platformClean(raw),
     });
     if (settled === "blocked") {
       throw new InstallRefusal(`Not installing the plugin: ${s.name} is unverified. Use --allow-unverified to install it on the local scan alone.`, UNVERIFIED_EXIT_CODE);

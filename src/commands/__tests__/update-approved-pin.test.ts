@@ -101,9 +101,9 @@ afterEach(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-async function install() {
+async function install(opts: Record<string, unknown> = {}) {
   const { addCommand } = await import("../add.js");
-  await addCommand(`acme/tools/${SKILL}`, { yes: true, agent: ["claude-code"], copy: true });
+  await addCommand(`acme/tools/${SKILL}`, { yes: true, agent: ["claude-code"], copy: true, ...opts });
 }
 
 async function moveHead(sha: string) {
@@ -216,7 +216,7 @@ describe("update runs the install platform gate", () => {
 
   it("refuses a change the platform reports CRITICAL, whatever --force says", async () => {
     network({ securityDefault: "pass" });
-    await install();
+    await install({ allowUnverified: true });
     await moveHead(C2);
     netOpts.security = { [`acme/tools/${SKILL}`]: CRITICAL };
     network(netOpts);
@@ -228,10 +228,11 @@ describe("update runs the install platform gate", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("takes a change the platform has a clean verdict for", async () => {
-    network({});
+  it("takes a change verified-skill.com approved for its exact tree", async () => {
+    network({ registry: { [`acme/tools/${SKILL}`]: [approved("1.0.0", C1, F1)] } });
     await install();
     await moveHead(C2);
+    network({ registry: { [`acme/tools/${SKILL}`]: [approved("2.0.0", C2, F2), approved("1.0.0", C1, F1)] } });
     await update();
     expect(readLock().skills[SKILL].sourceCommitSha).toBe(C2);
     expect(installedScript()).toContain("# two");

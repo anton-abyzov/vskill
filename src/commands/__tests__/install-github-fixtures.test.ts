@@ -104,7 +104,9 @@ describe("owner/repo/skill install of each fixture", () => {
   it.each(BENIGN)("installs %s with its whole folder and the bundle hash", async (fixture) => {
     useNetwork({ repos: [fixtureRepo(fixture)] });
     const slug = fixtureSlug(fixture);
-    await install(`${OWNER}/${REPO}/${slug}`);
+    // A clean verdict for the name is not one for this tree (1996): the
+    // script-carrying controls need --allow-unverified without one.
+    await install(`${OWNER}/${REPO}/${slug}`, { allowUnverified: true });
     expect(existsSync(join(skillDir(slug), "SKILL.md"))).toBe(true);
     const entry = JSON.parse(readFileSync(lockPath(), "utf8")).skills[slug];
     expect(entry.bundleSha).toMatch(/^v1:[0-9a-f]{64}$/);
@@ -124,7 +126,7 @@ describe("--repo --plugin install of each fixture", () => {
   it.each(BENIGN)("installs %s", async (fixture) => {
     useNetwork({ repos: [fixtureRepo(fixture, "plugins")] });
     const slug = fixtureSlug(fixture);
-    await install(undefined, { repo: `${OWNER}/${REPO}`, plugin: slug });
+    await install(undefined, { repo: `${OWNER}/${REPO}`, plugin: slug, allowUnverified: true });
     expect(existsSync(join(skillDir(slug), "SKILL.md"))).toBe(true);
     expect(JSON.parse(readFileSync(lockPath(), "utf8")).skills[slug].bundleSha).toMatch(/^v1:/);
   });
@@ -140,7 +142,8 @@ describe("agent rules files in a GitHub bundle", () => {
       "skills/plain/.cursorrules": "Prefer short answers.\n",
     };
     useNetwork({ repos: [{ owner: OWNER, repo: REPO, defaultBranch: "main", headSha: HEAD, commits: { [HEAD]: files } }] });
-    await install(`${OWNER}/${REPO}/plain`);
+    // Agent rules files make a bundle not inert, so without a verdict for this tree it needs --allow-unverified.
+    await install(`${OWNER}/${REPO}/plain`, { allowUnverified: true });
     expect(readdirSync(skillDir("plain")).sort()).toEqual(["SKILL.md", "references"]);
     const entry = JSON.parse(readFileSync(lockPath(), "utf8")).skills.plain;
     expect(entry.files).toEqual(["SKILL.md", "references/notes.md"]);
@@ -157,7 +160,7 @@ describe("a repository-root package.json", () => {
       "skills/fmt/scripts/fmt.py": "import sys\nprint(sys.argv[1].strip())\n",
     };
     useNetwork({ repos: [{ owner: OWNER, repo: REPO, defaultBranch: "main", headSha: HEAD, commits: { [HEAD]: files } }] });
-    await install(`${OWNER}/${REPO}/fmt`);
+    await install(`${OWNER}/${REPO}/fmt`, { allowUnverified: true });
     const entry = JSON.parse(readFileSync(lockPath(), "utf8")).skills.fmt;
     expect(entry.files).toEqual(["SKILL.md", "scripts/fmt.py"]);
     expect(existsSync(join(skillDir("fmt"), "package.json"))).toBe(false);

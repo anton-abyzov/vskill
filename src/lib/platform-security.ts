@@ -12,9 +12,11 @@
 //    unreachable, any non-2xx), a PENDING or TIMED_OUT scan, or a repository
 //    whose visibility GitHub would not confirm (rate limit, outage) is
 //    "unverified".
-// 2. decideUnverifiedInstall, after the whole-bundle scan, for an unverified
-//    skill. The local scan has already blocked on its own findings. Only a
-//    positively inert bundle (scanner/inert.ts: inert file types only, no
+// 2. decideUnverifiedInstall, after the whole-bundle scan, for any skill
+//    whose exact Git tree verified-skill.com has not approved (a name-level
+//    "ok", a private repository and a forced gate included). The local
+//    scan has already blocked on its own findings. Only a positively inert
+//    bundle (scanner/inert.ts: inert file types only, no
 //    HIGH or CRITICAL finding anywhere, no text that runs a bundle file or
 //    a variable path, no script, executable bit, node_modules, archive or
 //    agent rules file) installs with no question, with a line saying the
@@ -53,8 +55,12 @@ export interface PlatformSecurityGateArgs {
 export type PlatformSecurityGateResult = "ok" | "blocked";
 
 export type PlatformVerdict =
-  /** Scanned without a CRITICAL finding, --force over one, or a confirmed private repo. */
-  | { state: "ok" }
+  /**
+   * Scanned without a CRITICAL finding, --force over one (`overridden`), or a
+   * confirmed private repo. A name-level answer: it never installs a bundle
+   * on its own (commands/install-trust.ts settleBundle).
+   */
+  | { state: "ok"; overridden?: boolean }
   /** A CRITICAL provider finding and no --force. */
   | { state: "blocked" }
   /** The platform cannot vouch for the skill; `why` says what it answered. */
@@ -77,6 +83,11 @@ export function platformSkillName(owner: string, repo: string, skillName: string
 /** A person can answer a prompt: a TTY, not CI, and no -y. */
 export function canPromptForUnverified(yes = false): boolean {
   return isTTY() && !process.env.CI && !yes;
+}
+
+/** A security answer that is clean and was not overridden with --force. */
+export function platformClean(verdict: PlatformVerdict): boolean {
+  return verdict.state === "ok" && !verdict.overridden;
 }
 
 /** Look up the external scans for `owner/repo/skill`; prints what it found. */
@@ -113,7 +124,7 @@ export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): P
     console.error(yellow("\n  WARNING: External scans found CRITICAL findings"));
     if (providers.length > 0) console.error(yellow(`  Providers: ${providers.join(", ")}`));
     console.error(yellow("  --force: proceeding despite CRITICAL findings\n"));
-    return { state: "ok" };
+    return { state: "ok", overridden: true };
   }
   if (report.overallVerdict === "PENDING" || report.overallVerdict === "TIMED_OUT") {
     return { state: "unverified", why: `external scans on verified-skill.com are ${report.overallVerdict.toLowerCase().replace("_", " ")}` };

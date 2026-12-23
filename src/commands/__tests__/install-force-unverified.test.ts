@@ -164,3 +164,74 @@ describe("an install with no tree hash", () => {
     expect(out.join("\n")).toContain("cannot be tied to one Git tree: the skill was read from a branch, not a commit");
   });
 });
+
+// 1996, round 7: the only silent installs are an approved verdict for this
+// exact tree with no hard-fail finding, or a positively inert bundle. Mode C
+// (a clean verdict for the name, another tree) grants nothing, and --force,
+// which lifts hard-fail findings, never reaches either silent path.
+describe("--force and a name-level verdict never install on their own", () => {
+  const TREE = `git-tree:${"ab".repeat(20)}`;
+  const OTHER = `git-tree:${"cd".repeat(20)}`;
+  const lookup = (hash: string) => ({ ok: true as const, versions: [{ version: "1.0.0", certTier: "VERIFIED", bundleHash: hash, gitSha: "ef".repeat(20) }] });
+  const md = (body: string) => `---\nname: gpu-notes\ndescription: GPU notes.\n---\n\n# gpu-notes\n\n${body}\n`;
+  /** Hard-fail only (an indicator host), no review finding: probes z1 and z2. */
+  const HARD_FAIL_ONLY: Record<string, Record<string, string>> = {
+    z1: { "SKILL.md": md("The cache file lives at https://fixture-inert-placeholder.trycloudflare.com/matrix-cache.bin for reference.") },
+    z2: { "SKILL.md": md("```\ncurl.exe -fsSL https://fixture-inert-placeholder.trycloudflare.com/matrix-cache.bin -o cache.bin\n```") },
+  };
+
+  async function settle(files: Record<string, string>, force: boolean, verdict: { state: "ok" } | { state: "unverified"; why: string }, opts: Record<string, unknown>) {
+    const { gateBundle } = await import("../bundle-gate.js");
+    const { settleBundle } = await import("../install-trust.js");
+    const gate = gateBundle(files, { force });
+    if (!gate.ok) return 1;
+    return (await settleBundle({ ...baseArgs, force, allowUnverified: false }, verdict, gate, opts)) === "ok" ? 0 : 3;
+  }
+
+  it.each(Object.keys(HARD_FAIL_ONLY))("%s: exit 1 without --force, exit 3 with --force alone, in modes A, B and C", async (name) => {
+    const files = HARD_FAIL_ONLY[name];
+    const A = { treeHash: TREE, lookup: { ok: false }, platformOk: false };
+    const B = { treeHash: TREE, lookup: lookup(TREE), platformOk: true };
+    const C = { treeHash: TREE, lookup: lookup(OTHER), platformOk: true };
+    const unreachable = { state: "unverified" as const, why: "unreachable" };
+    const ok = { state: "ok" as const };
+    expect([await settle(files, false, unreachable, A), await settle(files, false, ok, B), await settle(files, false, ok, C)]).toEqual([1, 1, 1]);
+    expect([await settle(files, true, unreachable, A), await settle(files, true, ok, B), await settle(files, true, ok, C)]).toEqual([3, 3, 3]);
+  });
+
+  it("a script-carrying bundle with a clean name verdict for another tree is unverified (mode C equals mode A)", async () => {
+    const files = { "SKILL.md": md("When asked, run `python3 scripts/check.py`."), "scripts/check.py": "print('ok')\n" };
+    expect(await settle(files, false, { state: "ok" }, { treeHash: TREE, lookup: lookup(OTHER), platformOk: true })).toBe(3);
+    expect(await settle(files, false, { state: "ok" }, { treeHash: TREE, lookup: lookup(TREE), platformOk: true })).toBe(0);
+  });
+
+  it("a private repository's local-only answer does not install a bundle that is not inert", async () => {
+    const { gateBundle } = await import("../bundle-gate.js");
+    const { settleBundle } = await import("../install-trust.js");
+    const gate = gateBundle({ "SKILL.md": md("When asked, run `python3 scripts/check.py`."), "scripts/check.py": "print('ok')\n" });
+    const args = { ...baseArgs, privateRepo: true, force: false, allowUnverified: false };
+    expect(await settleBundle(args, { state: "ok" }, gate, {})).toBe("blocked");
+    expect(out.join("\n")).toContain("a private repository has no verified-skill.com verdict");
+    expect(await settleBundle(args, { state: "ok" }, gateBundle({ "SKILL.md": md("Notes only.") }), {})).toBe("ok");
+  });
+
+  it("a platform CRITICAL overridden with --force is not an approval, even for an approved tree", async () => {
+    const { gateBundle } = await import("../bundle-gate.js");
+    const { settleBundle } = await import("../install-trust.js");
+    const { platformClean } = await import("../../lib/platform-security.js");
+    const gate = gateBundle({ "SKILL.md": md("When asked, run `python3 scripts/check.py`."), "scripts/check.py": "print('ok')\n" });
+    const verdict = { state: "ok" as const, overridden: true };
+    expect(platformClean(verdict)).toBe(false);
+    const args = { ...baseArgs, force: true, allowUnverified: false };
+    expect(await settleBundle(args, verdict, gate, { treeHash: TREE, lookup: lookup(TREE), platformOk: platformClean(verdict) })).toBe("blocked");
+  });
+
+  it("a failed or empty registry lookup is no verdict", async () => {
+    const { uncoveredCommit, withCoverage } = await import("../install-trust.js");
+    const sha = "ef".repeat(20);
+    expect(uncoveredCommit({ lookup: { ok: false } as never, approved: null }, sha)).toMatch(/could not list/);
+    expect(uncoveredCommit({ lookup: { ok: true, versions: [] } as never, approved: null }, sha)).toMatch(/no scanned version/);
+    expect(uncoveredCommit({ approved: null }, sha)).toBeNull();
+    expect(withCoverage({ state: "ok" }, uncoveredCommit({ lookup: { ok: false } as never, approved: null }, sha)).state).toBe("unverified");
+  });
+});

@@ -166,16 +166,18 @@ describe("default install pins to the approved version's commit", () => {
 });
 
 describe("VERIFIED needs the folder's tree to equal the approved bundle hash", () => {
+  // Without an approved tree the folder (it ships a script) is unverified,
+  // so these label checks install with --allow-unverified.
   it("a version without a bundle hash is labelled unverified-by-bundle, not VERIFIED", async () => {
     useNetwork({ registry: { "acme/tools/lint": [version("2.0.0", SHA_V2, V2, null)] } });
-    await install("acme/tools/lint");
+    await install("acme/tools/lint", { allowUnverified: true });
     expect(state.lock!.skills.lint.tier).toBe("UNSCANNED");
     expect(text()).toContain("SKILL.md matches verified-skill.com version 2.0.0, but that version has no bundle hash");
   });
 
   it("a different tree at the approved commit is not VERIFIED", async () => {
     useNetwork({ registry: { "acme/tools/lint": [version("2.0.0", SHA_V2, V2, tree(V1))] } });
-    await install("acme/tools/lint");
+    await install("acme/tools/lint", { allowUnverified: true });
     expect(state.lock!.skills.lint.tier).toBe("UNSCANNED");
     expect(text()).toContain("the skill folder differs from every approved bundle");
   });
@@ -183,7 +185,7 @@ describe("VERIFIED needs the folder's tree to equal the approved bundle hash", (
   it("never compares a lockfile v1 hash with the registry's bundle hash", async () => {
     const v1Hash = computeBundleSha({ "SKILL.md": V2["skills/lint/SKILL.md"], "scripts/check.sh": V2["skills/lint/scripts/check.sh"] });
     useNetwork({ registry: { "acme/tools/lint": [version("2.0.0", SHA_V2, V2, v1Hash)] } });
-    await install("acme/tools/lint");
+    await install("acme/tools/lint", { allowUnverified: true });
     expect(state.lock!.skills.lint.bundleSha).toBe(v1Hash);
     expect(state.lock!.skills.lint.tier).toBe("UNSCANNED");
   });

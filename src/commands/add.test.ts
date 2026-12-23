@@ -136,8 +136,9 @@ const PASS_GATE = {
 };
 const mockGateBundle = vi.fn();
 const mockReadLocalBundle = vi.fn();
-// What the local scan says about a bundle when the platform has no verdict:
-// executable content unless a test says the bundle is docs only.
+// What the local scan says about a bundle without a verdict for its exact
+// tree. The mocked bundle is SKILL.md alone, so inert by default; tests of
+// the unverified path say the bundle ships executable content.
 const mockBundleFacts = vi.fn();
 const INERT_FACTS = { clean: true, docsOnly: true, reasons: [] };
 vi.mock("./bundle-gate.js", () => ({
@@ -151,7 +152,7 @@ vi.mock("./bundle-gate.js", () => ({
 }));
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);
-  mockBundleFacts.mockReturnValue({ clean: true, docsOnly: false, reasons: ["scripts/run.sh (script)"] });
+  mockBundleFacts.mockReturnValue(INERT_FACTS);
   mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
 });
 
@@ -1322,6 +1323,7 @@ describe("addCommand platform security check (GitHub path)", () => {
 
   it("blocks a non-interactive install when platform check returns null (unknown or unreachable)", async () => {
     mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockBundleFacts.mockReturnValue({ clean: true, docsOnly: false, reasons: ["scripts/run.sh (script)"] });
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({

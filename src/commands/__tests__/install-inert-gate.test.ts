@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakeNetwork, folderTreeHash, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
 import { BENIGN, MALICIOUS, fixtureContents } from "./helpers/loader-fixtures.js";
-import { NOT_INERT, RESIDUAL, WITH_FINDINGS, loaderVariants } from "./helpers/inert-probes.js";
+import { NOT_INERT, RESIDUAL, loaderVariants } from "./helpers/inert-probes.js";
 
 vi.mock("../../lib/keychain.js", () => ({
   getDefaultKeychain: () => ({ getGitHubToken: () => null, getVskillToken: () => null }),
@@ -96,16 +96,13 @@ describe("a bundle that runs a shipped file is not inert, however it names it", 
     const m = await modes(NOT_INERT[name]);
     expect(m.gate.blocking).toEqual([]);
     expect(m.facts.docsOnly && m.facts.clean).toBe(false);
-    expect(m.A).toBe(3);
-    expect(m.B).toBe(0);
-    // A clean verdict for the name (another tree) still installs a finding-free bundle;
-    // a downloader's findings are review findings and need the exact tree.
-    expect(m.C).toBe(WITH_FINDINGS.has(name) ? 3 : 0);
+    // Mode C is mode A: a clean verdict for the name and another tree grants nothing.
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
-  it.each(Object.keys(NOT_INERT))("%s: --force alone never installs it with the platform unreachable", async (name) => {
+  it.each(Object.keys(NOT_INERT))("%s: --force alone never installs it without a verdict for this tree", async (name) => {
     const m = await modes(NOT_INERT[name], true);
-    expect(m.A).toBe(3);
+    expect([m.A, m.C]).toEqual([3, 3]);
   });
 
   it("a HIGH finding in a reference doc is a review finding, never listed only", async () => {
@@ -121,10 +118,10 @@ describe("controls keep their outcomes", () => {
   });
 
   it.each(BENIGN.filter((f) => !["f04-clean-then-poisoned/v1", "b02-bang-safe-commands"].includes(f)))(
-    "%s ships a script: asks without a verdict, installs with one",
+    "%s ships a script: asks without a verdict for this exact tree, installs with one",
     async (fixture) => {
       const m = await modes(fixtureContents(fixture));
-      expect([m.A, m.B, m.C]).toEqual([3, 0, 0]);
+      expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
     },
   );
 

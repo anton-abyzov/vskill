@@ -47,7 +47,7 @@ import { checkInstallSafety, checkLocalInstallSafety } from "../blocklist/blockl
 import type { BlocklistEntry, RejectionInfo } from "../blocklist/types.js";
 import { getSkill, searchSkills } from "../api/client.js";
 import type { SkillSearchResult } from "../api/client.js";
-import { platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
+import { platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
 import {
   printApprovedCommitMissing,
   printDefaultPin,
@@ -1884,7 +1884,7 @@ async function installOneGitHubSkill(
   }
 
   const settled = await settleBundle(gateArgs, platform, bundleGate!, {
-    executables: bundleExecutables, treeHash, treeHashGap, lookup: pin.lookup, platformOk: rawPlatform.state === "ok",
+    executables: bundleExecutables, treeHash, treeHashGap, lookup: pin.lookup, platformOk: platformClean(rawPlatform),
   });
   if (settled === "blocked") {
     return { skillName, installed: false, verdict: "UNVERIFIED", score: scanResult.score };
@@ -3564,7 +3564,7 @@ async function installSingleSkillLegacy(
     treeHash: prepared.treeHash,
     treeHashGap: prepared.treeHashGap,
     lookup: pin.lookup,
-    platformOk: rawPlatform.state === "ok",
+    platformOk: platformClean(rawPlatform),
   });
   if (settled === "blocked") return process.exit(UNVERIFIED_EXIT_CODE);
   const bundle = prepared.bundle;

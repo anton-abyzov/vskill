@@ -111,7 +111,7 @@ describe("a file the bundle runs is a script, whatever its extension", () => {
     expect(r.gate.scan.files.find((f) => f.path === "lib/check.dat")?.kind).toBe("code");
     expect(r.facts.docsOnly).toBe(false);
     expect(r.facts.reasons.join(" ")).toContain("lib/check.dat (script)");
-    expect([r.A, r.B, r.C]).toEqual([3, 0, 0]);
+    expect([r.A, r.B, r.C]).toEqual([3, 0, 3]);
   });
 
   it("a .txt file under references/ named by a first-run directive is scanned as code and needs a verdict", async () => {

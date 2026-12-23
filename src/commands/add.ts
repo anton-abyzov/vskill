@@ -530,7 +530,7 @@ async function installMarketplaceRepo(
             if (sub.alreadyVerified) {
               verifiedCount++;
               const skillUrl = `https://verified-skill.com/skills/${skill.name}`;
-              console.log(green(`  ${bold(skill.name)} is already verified.`));
+              console.log(dim(`  ${bold(skill.name)} is listed on verified-skill.com; the install still checks this exact folder.`));
               console.log(dim("  View: ") + link(skillUrl, skillUrl));
             } else if (sub.blocked) {
               blockedCount++;
@@ -560,9 +560,9 @@ async function installMarketplaceRepo(
     }
     console.log();
 
-    // If all skills are already verified, skip the confirmation prompt
+    // A listed name is not an approval of this tree: the bundle gate still decides.
     if (unverifiedCount === 0 && blockedCount === 0 && verifiedCount > 0) {
-      console.log(green(`  All ${verifiedCount} skill${verifiedCount === 1 ? "" : "s"} already verified — no confirmation needed.\n`));
+      console.log(dim(`  All ${verifiedCount} skill${verifiedCount === 1 ? " is" : "s are"} listed on verified-skill.com; each folder is still checked against its exact tree.\n`));
     } else if (blockedCount > 0) {
       // Blocked skills — refuse installation
       console.log(red(`  ${blockedCount} blocked skill${blockedCount === 1 ? "" : "s"} — cannot install.\n`));

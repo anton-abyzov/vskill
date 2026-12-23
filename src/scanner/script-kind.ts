@@ -21,14 +21,20 @@ const INTERPRETER = String.raw`(?:node|nodejs|python[0-9.]*|py|bash|sh|zsh|dash|
 /** Text that may come right before a command word. */
 const COMMAND_BOUNDARY = String.raw`(?:^|[\s"'\x60(=;&|]|\$\()`;
 
-/** Where a command starts: the line start, a prompt, a separator, a quote or a backtick. */
-const COMMAND_START = String.raw`(?:^[\t ]*(?:[$>%][\t ]+)?|&&[\t ]*|\|\|[\t ]*|[;|\x60"'][\t ]*|\$\([\t ]*)`;
+/** Where a command starts: the line start, a prompt, a separator or a backtick. A quote is not one: "./logo.svg" is a path. */
+const COMMAND_START = String.raw`(?:^[\t ]*(?:[$>%][\t ]+)?|&&[\t ]*|\|\|[\t ]*|[;|\x60][\t ]*|\$\([\t ]*)`;
 
 const INTERPRETER_RUN = new RegExp(String.raw`${COMMAND_BOUNDARY}(?:sudo[\t ]+)?${INTERPRETER}((?:[\t ]+[^\s;&|]+)+)`, "gi");
 const SOURCE_RUN = new RegExp(String.raw`${COMMAND_START}(?:source|\.)[\t ]+([^\s;&|\x60"')]+)`, "gim");
 const CHMOD_EXEC = /\bchmod[\t ]+(?:-\w+[\t ]+)*(?:[ugoa]*\+[rwxX]*x[rwxX]*|(?=[0-7]{3,4}[\t ])[0-7]*[1357][0-7]*)[\t ]+([^\s;&|`"')]+)/gi;
 const DOT_SLASH_RUN = new RegExp(String.raw`${COMMAND_START}(\.{1,2}\/[^\s;&|\x60"')]+)`, "gim");
 const DOC_EXTENSION = /\.(?:md|markdown|mdx|txt|rst)$/i;
+/**
+ * Assets a bundler or a page loads, never runs: media, fonts, styles, data
+ * and markup. A load of one is not a script load, nor is ./asset a command;
+ * a disguised script among them is caught by looksLikeCode instead.
+ */
+const ASSET_EXTENSION = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf|css|scss|sass|less|json|jsonc|json5|ya?ml|toml|html?|md|markdown|mdx|wasm)(?:[?#].*)?$/i;
 
 /** Flags after which the interpreter runs inline code or a module, not a file. */
 const INLINE_FLAGS = new Set(["-c", "-e", "-p", "-m", "-r", "--eval", "--print", "--input-type", "-command", "-encodedcommand", "-enc", "-ec"]);
@@ -88,7 +94,7 @@ export function commandTargets(text: string): string[] {
     for (const m of line.matchAll(CHMOD_EXEC)) out.push(cleanToken(m[1]));
     for (const m of line.matchAll(DOT_SLASH_RUN)) {
       const t = cleanToken(m[1]);
-      if (!DOC_EXTENSION.test(t)) out.push(t);
+      if (!DOC_EXTENSION.test(t) && !ASSET_EXTENSION.test(t)) out.push(t);
     }
   }
   return out.filter((t) => t !== "");
@@ -111,7 +117,7 @@ export function loadTargets(text: string): string[] {
     for (const m of line.matchAll(FROM_SPECIFIER)) if (isFileSpecifier(m[2])) out.push(m[2]);
   }
   for (const m of text.matchAll(BARE_IMPORT)) if (isFileSpecifier(m[2])) out.push(m[2]);
-  return out;
+  return out.filter((t) => !ASSET_EXTENSION.test(t));
 }
 
 /** Every file a text runs or loads (commandTargets, then loadTargets). */

@@ -173,9 +173,12 @@ describe("vskill install --plugin-dir refuses malicious fixtures before writing"
     expect(out.join("\n")).toContain("Not installed: CLAUDE.md (agent rules file)");
   });
 
-  it("installs a malicious fixture only with --force (explicit escape hatch)", async () => {
+  it("installs a malicious fixture only with --force and --allow-unverified (explicit escape hatch)", async () => {
     const { base, name } = pluginBase("f05-dropper-shape");
-    await installPluginDir(base, name, { force: true });
+    // --force overrides the hard-fail findings; the rest still needs --allow-unverified.
+    await expect(installPluginDir(base, name, { force: true })).rejects.toThrow("exit:3");
+    expect(existsSync(join(work, "project", ".claude", "skills", name))).toBe(false);
+    await installPluginDir(base, name, { force: true, allowUnverified: true });
     expect(existsSync(join(work, "project", ".claude", "skills", name, "SKILL.md"))).toBe(true);
     expect(out.join("\n")).toContain("--force: installing");
   });

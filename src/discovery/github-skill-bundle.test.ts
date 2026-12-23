@@ -300,7 +300,8 @@ describe("fetchGitHubSkillBundle — complete skill folder", () => {
     const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "SKILL.md", fetchImpl });
     expect(b.fileList).toEqual(["SKILL.md", "assets/img/logo.png", "scripts/lib/a.py"]);
     expect(b.files["assets/img/logo.png"]).toBeInstanceOf(Uint8Array);
-    expect(calls.filter((c) => c.includes("/git/trees/"))).toHaveLength(ROOT_SKILL_BUNDLE_DIRS.length);
+    // One listing per convention folder, plus the commit's root tree for the bundle hash.
+    expect(calls.filter((c) => c.includes("/git/trees/"))).toHaveLength(ROOT_SKILL_BUNDLE_DIRS.length + 1);
     expect(ROOT_SKILL_BUNDLE_DIRS).not.toContain("tests");
     expect(calls.some((c) => c.includes("tests"))).toBe(false);
   });

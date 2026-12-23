@@ -47,6 +47,10 @@ describe("runTargets", () => {
     "const fs = require('fs');",
     "import x from 'lodash';",
     "The source code lives in lib/x.txt.",
+    "\"logo\": \"./assets/logo.svg\"",
+    "import logo from './assets/logo.png';",
+    "import './styles.css';",
+    "const data = require('./data.json');",
   ])("finds no file target in %s", (text) => {
     expect(runTargets(text).filter(isPathLike)).toEqual([]);
   });

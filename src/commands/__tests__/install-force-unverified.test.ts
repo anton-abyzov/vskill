@@ -102,6 +102,10 @@ describe("inline registry content", () => {
   function mockRegistry() {
     vi.doMock("../../api/client.js", async (orig) => ({
       ...(await orig<typeof import("../../api/client.js")>()),
+      // Search down: a flat name falls back to the registry's inline content.
+      searchSkills: async () => {
+        throw new Error("search unavailable");
+      },
       getSkill: async () => ({
         name: "saver", author: "someone", tier: "VERIFIED", score: 90, version: "1.0.0", sha: "",
         description: "Saves results", content: REVIEW_SKILL, installs: 1, updatedAt: "2026-12-01T00:00:00Z",

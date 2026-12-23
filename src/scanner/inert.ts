@@ -52,13 +52,14 @@ export type InertFileType = "markdown" | "media" | "licence" | "data";
 
 /**
  * The inert type of a bundle file, or null. `text` is the file's text, or
- * null for bytes: a binary file is inert only as media. JSON must parse.
- * A data file is inert only when it also has no code-rule finding, which
- * the caller checks (it needs the scanner).
+ * null for bytes: a binary file is inert only as well-formed media
+ * (mediaNotInert), so pass its `bytes`. JSON must parse. A data file is
+ * inert only when it also has no code-rule finding, which the caller checks
+ * (it needs the scanner).
  */
-export function inertFileType(path: string, text: string | null): InertFileType | null {
+export function inertFileType(path: string, text: string | null, bytes?: Uint8Array): InertFileType | null {
   const base = path.split(/\/|!\//).pop() ?? path;
-  if (MEDIA.test(base)) return "media";
+  if (MEDIA.test(base)) return mediaNotInert(path, text ?? bytes ?? null) === null ? "media" : null;
   if (text === null) return null;
   if (MARKDOWN.test(base)) return "markdown";
   if (LICENCE.test(base)) return "licence";
@@ -75,6 +76,263 @@ export function inertFileType(path: string, text: string | null): InertFileType 
     }
     return "data";
   }
+  return null;
+}
+
+// ---- Media ---------------------------------------------------------------------------
+//
+// SVG is markup a browser runs: inert only without a script element, an
+// event-handler attribute, foreignObject, or a javascript:, vbscript: or
+// data: link. Other media is inert only when its magic number matches its
+// extension and its structure, walked from the header, ends exactly at the
+// end of the file: PNG at IEND, JPEG at EOI (segments and scan data walked,
+// so an embedded thumbnail's EOI does not count), GIF at its trailer (blocks
+// walked), WebP, WAV and AVI at their RIFF length, BMP and EOT at their
+// header length, ICO at its last image, WOFF and WOFF2 at their header
+// length, TrueType and OpenType at their last table, PDF at its last %%EOF
+// (whitespace after it only), MP4, MOV, M4A, AVIF and HEIC at their last
+// box, Ogg at its last page, WebM at its last top-level element. Formats
+// with no end this module can check (MP3, FLAC, TIFF, font collections)
+// are not inert. A media name that arrives as text (other than SVG), or an
+// SVG that arrives as bytes, is not inert either.
+
+const SVG_ACTIVE = /<\s*(?:svg:)?script\b|<\s*(?:svg:)?foreignObject\b|<\s*(?:svg:)?handler\b|[\s"'/]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|data)\s*:/i;
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(parseInt(d, 10), 0x10ffff)))
+    .replace(/&(?:tab|newline);/gi, " ")
+    .replace(/&colon;/gi, ":");
+}
+
+/** True when an SVG's text holds nothing a browser runs. */
+export function svgIsInert(text: string): boolean {
+  const flat = decodeEntities(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+  return !SVG_ACTIVE.test(flat);
+}
+
+const u16be = (b: Uint8Array, o: number): number => (b[o] << 8) | b[o + 1];
+const u32be = (b: Uint8Array, o: number): number => ((b[o] << 24) >>> 0) + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]);
+const u16le = (b: Uint8Array, o: number): number => b[o] | (b[o + 1] << 8);
+const u32le = (b: Uint8Array, o: number): number => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + ((b[o + 3] << 24) >>> 0);
+const ascii = (b: Uint8Array, o: number, n: number): string => String.fromCharCode(...b.subarray(o, o + n));
+const startsWith = (b: Uint8Array, sig: readonly number[]): boolean => b.length >= sig.length && sig.every((x, i) => b[i] === x);
+
+/** Byte offset where a PNG ends (after IEND's CRC), or -1. */
+function pngEnd(b: Uint8Array): number {
+  if (!startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return -1;
+  let o = 8;
+  while (o + 12 <= b.length) {
+    const len = u32be(b, o);
+    const type = ascii(b, o + 4, 4);
+    const next = o + 12 + len;
+    if (next > b.length) return -1;
+    if (type === "IEND") return next;
+    o = next;
+  }
+  return -1;
+}
+
+/** Byte offset just after a JPEG's EOI, walking segments and scan data, or -1. */
+function jpegEnd(b: Uint8Array): number {
+  if (!startsWith(b, [0xff, 0xd8])) return -1;
+  let o = 2;
+  while (o + 2 <= b.length) {
+    if (b[o] !== 0xff) return -1;
+    let m = b[o + 1];
+    while (m === 0xff && o + 2 < b.length) { o++; m = b[o + 1]; } // fill bytes
+    o += 2;
+    if (m === 0xd9) return o;
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) continue;
+    if (o + 2 > b.length) return -1;
+    const len = u16be(b, o);
+    if (len < 2 || o + len > b.length) return -1;
+    o += len;
+    if (m === 0xda) {
+      // Entropy-coded data runs to the next marker that is not a stuffed 00 or a restart.
+      while (o + 1 < b.length && !(b[o] === 0xff && b[o + 1] !== 0x00 && !(b[o + 1] >= 0xd0 && b[o + 1] <= 0xd7))) o++;
+      if (o + 1 >= b.length) return -1;
+    }
+  }
+  return -1;
+}
+
+/** Byte offset just after a GIF's trailer, walking its blocks, or -1. */
+function gifEnd(b: Uint8Array): number {
+  const sig = ascii(b, 0, 6);
+  if (b.length < 13 || (sig !== "GIF87a" && sig !== "GIF89a")) return -1;
+  let o = 13;
+  if (b[10] & 0x80) o += 3 * (1 << ((b[10] & 0x07) + 1));
+  const subBlocks = (): boolean => {
+    while (o < b.length) {
+      const n = b[o++];
+      if (n === 0) return true;
+      o += n;
+    }
+    return false;
+  };
+  while (o < b.length) {
+    const t = b[o++];
+    if (t === 0x3b) return o;
+    if (t === 0x21) {
+      o++; // label
+      if (!subBlocks()) return -1;
+    } else if (t === 0x2c) {
+      if (o + 9 > b.length) return -1;
+      const packed = b[o + 8];
+      o += 9;
+      if (packed & 0x80) o += 3 * (1 << ((packed & 0x07) + 1));
+      o++; // LZW minimum code size
+      if (!subBlocks()) return -1;
+    } else return -1;
+  }
+  return -1;
+}
+
+/** End of a RIFF file of the given form type (WEBP, WAVE, AVI ), or -1. */
+function riffEnd(b: Uint8Array, form: string): number {
+  if (b.length < 12 || ascii(b, 0, 4) !== "RIFF" || ascii(b, 8, 4) !== form) return -1;
+  const size = u32le(b, 4);
+  return 8 + size + (size % 2);
+}
+
+/** End of an ISO base media file (MP4, MOV, M4A, AVIF, HEIC), walking top-level boxes, or -1. */
+function bmffEnd(b: Uint8Array): number {
+  const KNOWN = /^(?:ftyp|moov|mdat|free|skip|wide|meta|uuid|pnot|moof|mfra|sidx|styp|pdin|udta)$/;
+  if (b.length < 8 || !KNOWN.test(ascii(b, 4, 4))) return -1;
+  let o = 0;
+  while (o + 8 <= b.length) {
+    let size = u32be(b, o);
+    const type = ascii(b, o + 4, 4);
+    if (!/^[\x20-\x7e]{4}$/.test(type)) return -1;
+    if (size === 1) {
+      if (o + 16 > b.length) return -1;
+      size = u32be(b, o + 8) * 2 ** 32 + u32be(b, o + 12);
+    } else if (size === 0) {
+      size = b.length - o;
+    }
+    if (size < 8 || o + size > b.length) return -1;
+    o += size;
+  }
+  return o === b.length ? o : -1;
+}
+
+/** End of an Ogg stream, walking its pages, or -1. */
+function oggEnd(b: Uint8Array): number {
+  let o = 0;
+  while (o < b.length) {
+    if (o + 27 > b.length || ascii(b, o, 4) !== "OggS") return -1;
+    const n = b[o + 26];
+    if (o + 27 + n > b.length) return -1;
+    let body = 0;
+    for (let k = 0; k < n; k++) body += b[o + 27 + k];
+    o += 27 + n + body;
+  }
+  return o === b.length ? o : -1;
+}
+
+/** One EBML variable-length integer at o: its length and value (null for unknown size), or null. */
+function vint(b: Uint8Array, o: number, keepMarker: boolean): { len: number; value: number | null } | null {
+  if (o >= b.length || b[o] === 0) return null;
+  let len = 1;
+  while (len <= 8 && !(b[o] & (0x80 >> (len - 1)))) len++;
+  if (len > 8 || o + len > b.length) return null;
+  let value = keepMarker ? b[o] : b[o] & (0xff >> len);
+  let allOnes = (b[o] & (0xff >> len)) === 0xff >> len;
+  for (let k = 1; k < len; k++) {
+    value = value * 256 + b[o + k];
+    if (b[o + k] !== 0xff) allOnes = false;
+  }
+  return { len, value: !keepMarker && allOnes ? null : value };
+}
+
+/** End of a WebM (EBML) file, walking top-level elements, or -1. */
+function webmEnd(b: Uint8Array): number {
+  if (!startsWith(b, [0x1a, 0x45, 0xdf, 0xa3])) return -1;
+  let o = 0;
+  while (o < b.length) {
+    const id = vint(b, o, true);
+    if (!id) return -1;
+    const size = vint(b, o + id.len, false);
+    if (!size) return -1;
+    o += id.len + size.len;
+    if (size.value === null) return b.length; // unknown size: runs to the end
+    o += size.value;
+    if (o > b.length) return -1;
+  }
+  return o;
+}
+
+/** End of a TrueType or OpenType font (its last table, padded to 4), or -1. */
+function sfntEnd(b: Uint8Array): number {
+  if (b.length < 12) return -1;
+  const tag = u32be(b, 0);
+  if (tag !== 0x00010000 && ascii(b, 0, 4) !== "OTTO" && ascii(b, 0, 4) !== "true") return -1;
+  const n = u16be(b, 4);
+  if (12 + 16 * n > b.length) return -1;
+  let end = 12 + 16 * n;
+  for (let k = 0; k < n; k++) {
+    const r = 12 + 16 * k;
+    end = Math.max(end, u32be(b, r + 8) + u32be(b, r + 12));
+  }
+  return b.length >= end && b.length - end < 4 ? b.length : -1;
+}
+
+/** End of an ICO or CUR file (its last image), or -1. */
+function icoEnd(b: Uint8Array): number {
+  if (b.length < 6 || u16le(b, 0) !== 0 || (u16le(b, 2) !== 1 && u16le(b, 2) !== 2)) return -1;
+  const n = u16le(b, 4);
+  if (n === 0 || 6 + 16 * n > b.length) return -1;
+  let end = 6 + 16 * n;
+  for (let k = 0; k < n; k++) end = Math.max(end, u32le(b, 6 + 16 * k + 12) + u32le(b, 6 + 16 * k + 8));
+  return end;
+}
+
+/** End of a PDF: after its last %%EOF, with only whitespace following, or -1. */
+function pdfEnd(b: Uint8Array): number {
+  if (ascii(b, 0, 5) !== "%PDF-") return -1;
+  let o = b.length;
+  while (o > 0 && (b[o - 1] === 0x0a || b[o - 1] === 0x0d || b[o - 1] === 0x20 || b[o - 1] === 0x09 || b[o - 1] === 0x00)) o--;
+  return o >= 5 && ascii(b, o - 5, 5) === "%%EOF" ? b.length : -1;
+}
+
+const MEDIA_END: Array<[RegExp, (b: Uint8Array) => number]> = [
+  [/\.png$/i, pngEnd],
+  [/\.jpe?g$/i, jpegEnd],
+  [/\.gif$/i, gifEnd],
+  [/\.webp$/i, (b) => riffEnd(b, "WEBP")],
+  [/\.wav$/i, (b) => riffEnd(b, "WAVE")],
+  [/\.bmp$/i, (b) => (b.length >= 6 && ascii(b, 0, 2) === "BM" ? u32le(b, 2) : -1)],
+  [/\.ico$/i, icoEnd],
+  [/\.woff2?$/i, (b) => (b.length >= 12 && (ascii(b, 0, 4) === "wOFF" || ascii(b, 0, 4) === "wOF2") ? u32be(b, 8) : -1)],
+  [/\.(?:ttf|otf)$/i, sfntEnd],
+  [/\.eot$/i, (b) => (b.length >= 36 && u16le(b, 34) === 0x504c ? u32le(b, 0) : -1)],
+  [/\.pdf$/i, pdfEnd],
+  [/\.(?:mp4|m4a|mov|avif|heic)$/i, bmffEnd],
+  [/\.(?:ogg|oga)$/i, oggEnd],
+  [/\.webm$/i, webmEnd],
+];
+
+/**
+ * Why a media file is not inert, or null when it is inert or is not media
+ * (see the section header). `content` is the file's text, its bytes, or
+ * null when unknown.
+ */
+export function mediaNotInert(path: string, content: string | Uint8Array | null): string | null {
+  const base = path.split(/\/|!\//).pop() ?? path;
+  if (!MEDIA.test(base)) return null;
+  if (/\.svg$/i.test(base)) {
+    if (typeof content !== "string") return "SVG that is not text";
+    return svgIsInert(content) ? null : "SVG with a script, event handler, foreignObject or javascript:/data: link";
+  }
+  if (content === null) return "media file of unknown content";
+  if (typeof content === "string") return "media name on a text file";
+  const check = MEDIA_END.find(([re]) => re.test(base));
+  if (!check) return "media format whose end cannot be checked";
+  const end = check[1](content);
+  if (end < 0) return "media file whose bytes do not match its extension";
+  if (end !== content.length) return `media file with ${content.length - end} bytes after its end`;
   return null;
 }
 

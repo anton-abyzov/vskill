@@ -77,3 +77,32 @@ describe("residual: markdown-only text that tells the agent to fetch or write an
     expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
   });
 });
+
+describe("media is inert only when well formed", () => {
+  const MEDIA_PROBES = ["q3", "svgOnload", "svgForeign", "svgJsHref", "svgDataHref", "q4", "q4c", "gifTail", "jpegTail", "webpTail", "pngAsText", "wrongMagic"];
+  it.each(MEDIA_PROBES)("%s asks without a verdict for this exact tree", async (name) => {
+    const m = await modes(SHIPS_CODE[name]);
+    expect(m.facts.docsOnly).toBe(false);
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
+  });
+
+  it.each(Object.keys(INERT_MEDIA))("well-formed %s stays inert", async (name) => {
+    const m = await modes(INERT_MEDIA[name]);
+    expect(m.facts.reasons).toEqual([]);
+    expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
+  });
+
+  it("the built probes are the formats they claim", async () => {
+    const { mediaNotInert } = await import("../../scanner/inert.js");
+    expect([mediaNotInert("a.png", PNG), mediaNotInert("a.gif", GIF), mediaNotInert("a.jpg", JPEG), mediaNotInert("a.webp", WEBP)]).toEqual([null, null, null, null]);
+  });
+
+  it("an EXIF-style thumbnail EOI inside a segment is not the end of the JPEG", async () => {
+    const { mediaNotInert } = await import("../../scanner/inert.js");
+    // APP1 segment carrying FF D9 in its payload, then the real scan and EOI, then a tail.
+    const app1 = [0xff, 0xe1, 0x00, 0x06, 0xff, 0xd8, 0xff, 0xd9];
+    const jpeg = Uint8Array.from([0xff, 0xd8, ...app1, ...JPEG.subarray(2)]);
+    expect(mediaNotInert("a.jpg", jpeg)).toBeNull();
+    expect(mediaNotInert("a.jpg", Uint8Array.from([...jpeg, 0x0a, 0x65]))).toContain("after its end");
+  });
+});

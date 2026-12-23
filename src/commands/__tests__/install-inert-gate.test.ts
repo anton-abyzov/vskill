@@ -132,7 +132,10 @@ describe("controls keep their outcomes", () => {
       "agents/openai.yaml": "interface:\n  display_name: Kit\n",
       "evals/evals.json": "{\"evals\": [{\"prompt\": \"run node index.js\"}]}\n",
       "LICENSE.txt": "Permission is hereby granted, free of charge.\n",
-      "assets/logo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      "assets/logo.png": Uint8Array.from(Buffer.from(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082",
+        "hex",
+      )),
     });
     expect(m.facts.reasons).toEqual([]);
     expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);

@@ -1,14 +1,12 @@
 // scanner/inert.ts: inert file types and execution verbs that may run a
 // bundle file (1996, round 6). Everything is plain text; nothing is run.
 import { describe, expect, it } from "vitest";
-import { executionHits, inertFileType } from "./inert.js";
+import { executionHits, inertFileType, mediaNotInert, svgIsInert } from "./inert.js";
 
 describe("inertFileType", () => {
   it.each([
     ["SKILL.md", "# x", "markdown"],
     ["references/api.mdx", "# x", "markdown"],
-    ["assets/logo.png", null, "media"],
-    ["fonts/a.woff2", null, "media"],
     ["LICENSE", "MIT", "licence"],
     ["UPSTREAM-LICENSE.txt", "MIT", "licence"],
     ["NOTICE.md", "x", "markdown"],
@@ -29,8 +27,60 @@ describe("inertFileType", () => {
     [".env.example", "A=1"],
     ["data/broken.json", "{not json"],
     ["lib/blob.bin", null],
+    ["assets/logo.png", null],
+    ["assets/logo.png", "echo not an image"],
   ] as const)("%s is not an inert type", (path, text) => {
     expect(inertFileType(path, text)).toBeNull();
+  });
+});
+
+describe("mediaNotInert", () => {
+  const png = Uint8Array.from(Buffer.from(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082",
+    "hex",
+  ));
+  const woff2 = (() => {
+    const b = new Uint8Array(48);
+    b.set([0x77, 0x4f, 0x46, 0x32], 0);
+    b[11] = 48;
+    return b;
+  })();
+  const withTail = (b: Uint8Array, tail: string) => Uint8Array.from([...b, ...Buffer.from(tail)]);
+
+  it("a well-formed PNG or WOFF2 is inert media", () => {
+    expect(mediaNotInert("assets/logo.png", png)).toBeNull();
+    expect(inertFileType("assets/logo.png", null, png)).toBe("media");
+    expect(mediaNotInert("fonts/a.woff2", woff2)).toBeNull();
+  });
+
+  it.each([
+    ["assets/logo.png", withTail(png, "\necho x\n"), "after its end"],
+    ["assets/logo.png", png.subarray(0, 20), "do not match"],
+    ["assets/logo.jpg", png, "do not match"],
+    ["fonts/a.woff2", withTail(woff2, "x"), "after its end"],
+    ["audio/a.mp3", png, "cannot be checked"],
+    ["assets/logo.png", "echo x", "text file"],
+    ["assets/d.svg", png, "not text"],
+  ] as const)("%s with bad bytes is not inert", (path, content, why) => {
+    expect(mediaNotInert(path, content)).toContain(why);
+  });
+
+  it.each([
+    '<svg><script>x()</script></svg>',
+    '<svg onload="x()"><rect/></svg>',
+    '<svg><rect onclick = "x()"/></svg>',
+    '<svg><foreignObject/></svg>',
+    '<svg><a href="javascript:x()"/></svg>',
+    '<svg><a xlink:href="&#106;avascript:x()"/></svg>',
+    '<svg><image href="data:image/svg+xml;base64,AAAA"/></svg>',
+    '<svg><set attributeName="href" to="javascript:x()"/></svg>',
+  ])("SVG %s is not inert", (svg) => {
+    expect(svgIsInert(svg)).toBe(false);
+    expect(mediaNotInert("a.svg", svg)).not.toBeNull();
+  });
+
+  it("a plain SVG with a normal link is inert", () => {
+    expect(svgIsInert('<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.invalid/"><rect width="1"/></a><text>one = two</text></svg>')).toBe(true);
   });
 });
 

@@ -10,9 +10,15 @@ const facts = (files: Record<string, string | Uint8Array>, executables: string[]
 
 describe("bundleFacts", () => {
   it("treats markdown, plain data and media as docs only", () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const png = Uint8Array.from(Buffer.from(
+      "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082",
+      "hex",
+    ));
     expect(facts({ "SKILL.md": SKILL, "references/a.md": "# A\n", "assets/logo.png": png, "data/terms.json": "{\"a\":1}\n" }))
       .toEqual({ clean: true, docsOnly: true, reasons: [] });
+    // A PNG signature with nothing after it is not a PNG.
+    const stub = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    expect(facts({ "SKILL.md": SKILL, "assets/logo.png": stub }).docsOnly).toBe(false);
   });
 
   it.each([

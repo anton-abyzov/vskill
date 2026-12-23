@@ -30,7 +30,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
-import { executionHits, inertFileType } from "../scanner/inert.js";
+import { executionHits, inertFileType, mediaNotInert } from "../scanner/inert.js";
 import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
 import { isHardFailFinding } from "../scanner/judge-guard.js";
 import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
@@ -134,6 +134,7 @@ function dataFileCodeHits(path: string, text: string): string[] {
 function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
   const reasons: string[] = [];
   const text = new Map(Object.entries(files).map(([p, c]) => [normalizeBundlePath(p), typeof c === "string" ? c.replace(/^\uFEFF/, "") : null]));
+  const raw = new Map(Object.entries(files).map(([p, c]) => [normalizeBundlePath(p), c]));
   const paths = scan.files.map((f) => f.path);
   for (const file of scan.files) {
     const segments = file.path.split(/\/|!\//);
@@ -142,7 +143,17 @@ function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
     if (file.path.includes("!/") || segments.includes("node_modules") || isAgentRulesFile(file.path) ||
       SCRIPT_LIKE.test(file.path) || SCRIPT_LIKE_NAMES.has(base)) continue;
     const body = text.get(file.path) ?? null;
-    const type = file.kind === "code" ? null : inertFileType(file.path, file.kind === "binary" ? null : body);
+    // Media is inert only when well formed: SVG without active content,
+    // other formats ending exactly where their structure ends.
+    const media = mediaNotInert(file.path, raw.get(file.path) ?? null);
+    if (media) {
+      reasons.push(`${file.path} (${media})`);
+      continue;
+    }
+    const content = raw.get(file.path);
+    const type = file.kind === "code"
+      ? null
+      : inertFileType(file.path, file.kind === "binary" ? null : body, content instanceof Uint8Array ? content : undefined);
     if (type === null) {
       // Scripts and binaries are named by bundleFacts; this is any other file type.
       if (file.kind !== "code" && file.kind !== "binary") reasons.push(`${file.path} (not an inert file type)`);

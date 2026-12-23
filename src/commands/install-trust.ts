@@ -16,6 +16,11 @@
 // Unverified decision: after the whole-bundle scan, a skill the platform has
 // no verdict for goes through decideUnverifiedInstall with the facts the
 // local scan established (lib/platform-security.ts).
+//
+// `update` and `outdated` follow the same pin for a lock entry
+// (resolveEntryPin): the approved version's commit, unless the entry reads a
+// ref the user chose (`sourceRefExplicit`; for older entries, a recorded
+// branch other than the default branch).
 // ---------------------------------------------------------------------------
 
 import {
@@ -26,6 +31,8 @@ import {
   type PlatformVerdict,
 } from "../lib/platform-security.js";
 import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, type RegistryVersion } from "../lib/registry-version.js";
+import { getDefaultBranch } from "../discovery/github-tree.js";
+import type { SkillLockEntry } from "../lockfile/types.js";
 import { dim } from "../utils/output.js";
 import { bundleFacts, type BundleGateResult } from "./bundle-gate.js";
 
@@ -46,6 +53,49 @@ export async function resolveDefaultPin(
   if (privateRepo) return { approved: null };
   const lookup = await lookupRegistryVersions(platformSkillName(owner, repo, skillName));
   return { lookup, approved: lookup.ok ? latestApprovedVersion(lookup.versions) : null };
+}
+
+/**
+ * True when a lock entry reads a ref the user chose. Entries written before
+ * `sourceRefExplicit` existed count as explicit when their recorded branch is
+ * not the repository's default branch (or the default branch is unknown).
+ */
+export async function entryHasExplicitRef(
+  owner: string,
+  repo: string,
+  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch">,
+): Promise<boolean> {
+  if (typeof entry.sourceRefExplicit === "boolean") return entry.sourceRefExplicit;
+  if (!entry.sourceBranch) return false;
+  try {
+    return entry.sourceBranch !== (await getDefaultBranch(owner, repo));
+  } catch {
+    return true;
+  }
+}
+
+export interface EntryPin extends DefaultPin {
+  /** The entry reads a ref the user chose; `approved` is then null. */
+  explicit: boolean;
+}
+
+/**
+ * The pin `update` and `outdated` follow for a GitHub lock entry, the same
+ * rule as a default install: the newest approved version's commit, unless
+ * the entry reads an explicit ref. The registry answer is kept for the
+ * coverage check either way. Private and unconfirmed repositories never ask.
+ */
+export async function resolveEntryPin(
+  owner: string,
+  repo: string,
+  skillName: string,
+  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch">,
+  privateRepo: boolean,
+): Promise<EntryPin> {
+  if (privateRepo) return { approved: null, explicit: false };
+  const pin = await resolveDefaultPin(owner, repo, skillName, false);
+  const explicit = await entryHasExplicitRef(owner, repo, entry);
+  return { ...pin, approved: explicit ? null : pin.approved, explicit };
 }
 
 export function printDefaultPin(name: string, approved: RegistryVersion): void {

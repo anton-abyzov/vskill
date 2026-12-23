@@ -113,6 +113,7 @@ describe("default install pins to the approved version's commit", () => {
     // A default pin is not a user pin: the branch stays, nothing is pinned.
     expect(entry.sourceBranch).toBe("main");
     expect(entry.pinnedVersion).toBeUndefined();
+    expect(entry.sourceRefExplicit).toBeUndefined();
     expect(entry.version).toBe("2.0.0");
     expect(text()).toContain("Reading verified-skill.com version 2.0.0");
     expect(text()).toContain("approved bundle of verified-skill.com version 2.0.0: VERIFIED");
@@ -193,6 +194,7 @@ describe("an explicit version or ref wins and is labelled by what was checked", 
     await install("acme/tools/lint@1.0.0");
     expect(state.installed[0].rawContent).toContain("Lint v1");
     expect(state.lock!.skills.lint.pinnedVersion).toBe("1.0.0");
+    expect(state.lock!.skills.lint.sourceRefExplicit).toBeUndefined();
     expect(state.lock!.skills.lint.tier).toBe("VERIFIED");
     expect(text()).toContain("approved bundle of verified-skill.com version 1.0.0");
   });
@@ -202,6 +204,7 @@ describe("an explicit version or ref wins and is labelled by what was checked", 
     await install(`https://github.com/acme/tools/tree/${SHA_V1}/skills/lint`);
     expect(state.installed[0].rawContent).toContain("Lint v1");
     expect(state.lock!.skills.lint.sourceCommitSha).toBe(SHA_V1);
+    expect(state.lock!.skills.lint.sourceRefExplicit).toBe(true);
     expect(state.lock!.skills.lint.tier).toBe("VERIFIED");
     expect(text()).toContain("approved bundle of verified-skill.com version 1.0.0");
   });
@@ -218,5 +221,6 @@ describe("an explicit version or ref wins and is labelled by what was checked", 
     await install(`https://github.com/acme/tools/tree/${SHA_HEAD}/skills/lint`, { allowUnverified: true });
     expect(state.installed[0].rawContent).toContain("Lint HEAD");
     expect(state.lock!.skills.lint.tier).toBe("UNSCANNED");
+    expect(state.lock!.skills.lint.sourceRefExplicit).toBe(true);
   });
 });

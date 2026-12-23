@@ -39,6 +39,21 @@ export interface FetchResult {
   sourceCommitSha?: string;
   /** Repo-relative path of the SKILL.md that was read (GitHub sources). */
   skillMdPath?: string;
+  /**
+   * Set when a pin commit was asked for: true when SKILL.md was read at it,
+   * false when that commit has no SKILL.md at the path and the branch was read.
+   */
+  pinned?: boolean;
+}
+
+/** Options for a GitHub fetch. */
+export interface SourceFetchOptions {
+  /**
+   * Full commit sha to read instead of the branch: the approved version's
+   * commit (see commands/install-trust.ts resolveEntryPin). When SKILL.md is
+   * not at that commit, the branch is read and `pinned` is false.
+   */
+  pinCommit?: string;
 }
 
 /** The whole skill folder an update would install, for the bundle hash and scan. */
@@ -157,26 +172,42 @@ async function fetchGitHubFlat(
   repo: string,
   skillName: string,
   entry: SkillLockEntry,
-  opts: { resolveCommit?: boolean } = {},
+  opts: { resolveCommit?: boolean } & SourceFetchOptions = {},
 ): Promise<FetchResult | null> {
-  const branch = entry.sourceBranch || await getDefaultBranch(owner, repo);
-  const base = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}`;
-
   // Honor the lockfile-recorded path first when present. Installs that record
   // a non-conventional path (e.g. `plugins/skills/skills/<name>/SKILL.md`)
   // would otherwise 404 on both fallback paths and the update would silently
   // claim "could not fetch update from any source".
-  let content: string | null = null;
-  let skillMdPath: string | undefined;
-  for (const candidate of [entry.sourceSkillPath, `skills/${skillName}/SKILL.md`, "SKILL.md"]) {
-    if (!candidate) continue;
-    content = await fetchRaw(`${base}/${candidate}`);
-    if (content) {
-      skillMdPath = candidate;
-      break;
+  const candidates = [entry.sourceSkillPath, `skills/${skillName}/SKILL.md`, "SKILL.md"].filter((c): c is string => !!c);
+  const readAt = async (ref: string): Promise<{ content: string; skillMdPath: string } | null> => {
+    for (const candidate of candidates) {
+      const content = await fetchRaw(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${candidate}`);
+      if (content) return { content, skillMdPath: candidate };
+    }
+    return null;
+  };
+
+  const pin = opts.pinCommit && /^[0-9a-f]{40}$/i.test(opts.pinCommit) ? opts.pinCommit.toLowerCase() : null;
+  if (pin) {
+    const atPin = await readAt(pin);
+    if (atPin) {
+      return {
+        content: atPin.content,
+        version: extractFrontmatterVersion(atPin.content) || entry.version,
+        sha: computeSha(atPin.content),
+        tier: entry.tier,
+        files: { "SKILL.md": atPin.content },
+        sourceCommitSha: pin,
+        skillMdPath: atPin.skillMdPath,
+        pinned: true,
+      };
     }
   }
-  if (!content) return null;
+
+  const branch = entry.sourceBranch || await getDefaultBranch(owner, repo);
+  const read = await readAt(branch);
+  if (!read) return null;
+  const { content, skillMdPath } = read;
 
   const files: Record<string, string> = { "SKILL.md": content };
   const sourceCommitSha = opts.resolveCommit === false ? null : await resolveHeadCommit(owner, repo, branch);
@@ -189,6 +220,7 @@ async function fetchGitHubFlat(
     files,
     ...(sourceCommitSha ? { sourceCommitSha } : {}),
     ...(skillMdPath ? { skillMdPath } : {}),
+    ...(pin ? { pinned: false } : {}),
   };
 }
 
@@ -365,9 +397,10 @@ export async function fetchGitHubSourceSkill(
   parsed: ParsedSource,
   skillName: string,
   entry: SkillLockEntry,
+  opts: SourceFetchOptions = {},
 ): Promise<FetchResult | null> {
   if (parsed.type !== "github") return null;
-  return fetchGitHubFlat(parsed.owner, parsed.repo, skillName, entry, { resolveCommit: false });
+  return fetchGitHubFlat(parsed.owner, parsed.repo, skillName, entry, { resolveCommit: false, ...opts });
 }
 
 // ---------------------------------------------------------------------------
@@ -377,13 +410,14 @@ export async function fetchFromSource(
   parsed: ParsedSource,
   skillName: string,
   entry: SkillLockEntry,
+  opts: SourceFetchOptions = {},
 ): Promise<FetchResult | null> {
   switch (parsed.type) {
     case "registry":
       return fetchRegistry(parsed.skillName, entry);
 
     case "github":
-      return fetchGitHubFlat(parsed.owner, parsed.repo, skillName, entry);
+      return fetchGitHubFlat(parsed.owner, parsed.repo, skillName, entry, opts);
 
     case "github-plugin":
       return fetchPlugin(parsed.owner, parsed.repo, parsed.pluginName, entry);

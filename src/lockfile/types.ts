@@ -34,6 +34,11 @@ export interface SkillLockEntry {
   sourceType?: "github" | "registry" | "plugin" | "local" | "hosted-private";
   /** Git ref/branch used when the skill was installed. */
   sourceBranch?: string;
+  /**
+   * True when the user chose `sourceBranch` (a ref in the source or URL), so
+   * `update` keeps reading it instead of the approved version's commit.
+   */
+  sourceRefExplicit?: boolean;
   /** Upstream commit SHA at install time, when resolvable. */
   sourceCommitSha?: string;
   /** Plugin namespace that provided this skill, when installed from a plugin layout. */

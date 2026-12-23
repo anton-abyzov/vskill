@@ -32,6 +32,16 @@ import {
   withVersionDeclared,
 } from "../utils/version.js";
 import { entryAgents } from "../lockfile/entry-agents.js";
+import { platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
+import {
+  printApprovedCommitMissing,
+  printDefaultPin,
+  resolveEntryPin,
+  settleUnverified,
+  uncoveredCommit,
+  withCoverage,
+  type EntryPin,
+} from "./install-trust.js";
 
 /**
  * 0765: Return true when `a` is a strictly greater semver than `b`. Falls
@@ -311,6 +321,40 @@ interface BundleUpdateArgs {
   projectRoot: string;
   global: boolean;
   usesShared: boolean;
+  /** The pin the fetch followed (see install-trust.ts resolveEntryPin). */
+  pin: EntryPin;
+  allowUnverified?: boolean;
+  yes?: boolean;
+}
+
+/**
+ * The platform gate install runs, for a changed GitHub bundle that passed the
+ * scan: a CRITICAL provider finding refuses it (update's --force only lifts
+ * pins, never this), and a skill the platform cannot vouch for, or a commit
+ * its verdict does not cover, goes through the unverified decision. Returns
+ * false, with the exit code set, when the update must not be written.
+ */
+async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<boolean> {
+  if (args.parsed.type !== "github") return true;
+  const gateArgs = {
+    owner: args.parsed.owner,
+    repo: args.parsed.repo,
+    skillName: args.name,
+    privateRepo: args.privateSource,
+    force: false,
+    allowUnverified: !!args.allowUnverified,
+    yes: !!args.yes,
+  };
+  const verdict = withCoverage(await platformSecurityVerdict(gateArgs), uncoveredCommit(args.pin, args.sourceCommitSha));
+  if (verdict.state === "blocked") {
+    process.exitCode = 1;
+    return false;
+  }
+  if ((await settleUnverified(gateArgs, verdict, gate, args.bundle.executables)) === "blocked") {
+    process.exitCode = UNVERIFIED_EXIT_CODE;
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -356,6 +400,10 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     process.exitCode = 1;
     return null;
   }
+  if (!(await platformAllowsUpdate(args, gate))) {
+    console.log(dim(`  Not updating ${name}; the installed copy was left as it is.`));
+    return null;
+  }
   for (const p of gate.agentRulesFiles) console.log(yellow(`  Not installed: ${p} (agent rules file)`));
 
   const agentFiles = withoutAgentRulesFiles(bundle.files);
@@ -392,6 +440,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   const tier = await decideRegistryTier(canonical, content, {
     privateRepo: args.privateSource,
     treeHash: bundle.treeHash,
+    lookup: args.pin.lookup,
   });
   printTierDecision(name, tier);
   const versionDeclared = entry.versionDeclared !== false || !!extractFrontmatterVersion(content);
@@ -421,6 +470,10 @@ interface UpdateOptions {
   agent?: string | string[];
   /** Update user-level installs (~/.agents/vskill.lock) instead of the project's. */
   global?: boolean;
+  /** --allow-unverified: update when the platform cannot vouch for the new version (local scan only). */
+  allowUnverified?: boolean;
+  /** -y / --yes: never prompt. */
+  yes?: boolean;
 }
 
 export async function updateCommand(
@@ -602,13 +655,20 @@ async function updateTarget(
     const spin = spinner(`Checking ${name}`);
 
     try {
-      // 1. Try source-aware fetch first
-      let result = await fetchFromSource(parsed, name, entry);
-
       // Private repos — and GitHub repos not confirmed public — are never
       // looked up on the registry: their names must not leave the machine,
       // and a public skill with the same name must not replace them.
       const privateSource = await isPrivateSource(entry);
+
+      // The install pin: a public GitHub skill moves to its newest approved
+      // version's commit, not the branch head, unless the entry reads a ref
+      // the user chose.
+      const pin: EntryPin = parsed.type === "github"
+        ? await resolveEntryPin(parsed.owner, parsed.repo, name, entry, privateSource)
+        : { approved: null, explicit: false };
+
+      // 1. Try source-aware fetch first
+      let result = await fetchFromSource(parsed, name, entry, { pinCommit: pin.approved?.gitSha ?? undefined });
 
       // 2. Fall back to registry for unknown/failed sources (never for a
       // private source, see above).
@@ -633,6 +693,10 @@ async function updateTarget(
       }
 
       spin.stop();
+      if (pin.approved && result?.pinned === true && result.sourceCommitSha !== entry.sourceCommitSha) {
+        printDefaultPin(name, pin.approved);
+      }
+      if (pin.approved && result?.pinned === false) printApprovedCommitMissing(pin.approved);
 
       if (!result) {
         console.log(
@@ -664,6 +728,7 @@ async function updateTarget(
           name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
           legacySha: result.files ? computeSha(result.files) : null,
           bundle, parsed, privateSource, entryTargets, projectRoot, global, usesShared,
+          pin, allowUnverified: opts.allowUnverified, yes: opts.yes,
         });
         if (next) {
           lock.skills[name] = next.entry;

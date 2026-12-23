@@ -213,6 +213,8 @@ program
   .option("--force", "Override version pin for this update")
   .option("--agent <id>", "Update only for specific agent (repeatable)", collect, [])
   .option("--global", "Update user-level skills (~/.agents/vskill.lock); the default outside a project")
+  .option("--allow-unverified", "Update when verified-skill.com cannot vouch for the new version (local scan only); required in non-interactive runs")
+  .option("-y, --yes", "Never prompt (an unverified update with executable content then needs --allow-unverified)")
   .action(async (skill: string | undefined, opts) => {
     const { updateCommand } = await import("./commands/update.js");
     await updateCommand(skill, opts);

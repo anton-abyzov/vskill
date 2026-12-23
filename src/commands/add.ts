@@ -3544,6 +3544,7 @@ async function installSingleSkillLegacy(
     repo,
     sourceSkillPath: skillSubpath,
     branch,
+    refExplicit: !!refOverride && !opts._pinnedVersion,
     commitSha: sourceCommitSha,
     pluginName: pluginNamespace ?? pluginNameFromSkillPath(skillSubpath),
     global: !!opts.global,

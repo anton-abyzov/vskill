@@ -4004,6 +4004,47 @@ describe("addCommand unregistered plugin discovery", () => {
     expect(logOutput).toContain("new-plugin");
   });
 
+  it("1996: --yes --force does not install unverified unregistered plugins in a run that cannot ask", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ download_url: "https://raw.githubusercontent.com/owner/repo/main/.claude-plugin/marketplace.json" }),
+      })
+      .mockResolvedValueOnce({ ok: true, text: async () => SAMPLE_MARKETPLACE_JSON })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => [{ name: "test-skill", type: "dir" }],
+        text: async () => "# Skill Content",
+      }) as unknown as typeof fetch;
+    mockDiscoverUnregisteredPlugins.mockResolvedValue({ plugins: [{ name: "new-plugin", source: "./plugins/new-plugin" }], failed: false });
+    mockIsTTY.mockReturnValue(false);
+
+    await addCommand("owner/repo", { yes: true, force: true }).catch(() => {});
+    const forced = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(forced).toContain("Use --allow-unverified to install unverified plugins");
+    expect(forced).not.toMatch(/new-plugin.*\[unverified\]/);
+  });
+
+  it("1996: --allow-unverified installs unregistered plugins in a run that cannot ask", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ download_url: "https://raw.githubusercontent.com/owner/repo/main/.claude-plugin/marketplace.json" }),
+      })
+      .mockResolvedValueOnce({ ok: true, text: async () => SAMPLE_MARKETPLACE_JSON })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => [{ name: "test-skill", type: "dir" }],
+        text: async () => "# Skill Content",
+      }) as unknown as typeof fetch;
+    mockDiscoverUnregisteredPlugins.mockResolvedValue({ plugins: [{ name: "new-plugin", source: "./plugins/new-plugin" }], failed: false });
+    mockIsTTY.mockReturnValue(false);
+
+    await addCommand("owner/repo", { yes: true, force: true, allowUnverified: true }).catch(() => {});
+    const out = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(out).toContain("--allow-unverified: installing unverified plugins");
+  });
+
   it("shows incomplete warning when discovery API fails", async () => {
     // Marketplace detection succeeds
     globalThis.fetch = vi.fn()

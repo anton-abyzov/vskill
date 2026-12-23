@@ -34,9 +34,9 @@ describe("runTier1Scan — clean content", () => {
 // patternsChecked
 // ---------------------------------------------------------------------------
 describe("runTier1Scan — patternsChecked", () => {
-  it("patternsChecked is exactly 58", () => {
+  it("patternsChecked is exactly 68", () => {
     const result = runTier1Scan("const x = 1;");
-    expect(result.patternsChecked).toBe(58);
+    expect(result.patternsChecked).toBe(68);
   });
 });
 
@@ -52,11 +52,11 @@ describe("runTier1Scan — durationMs", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Single critical finding → score 75, verdict CONCERNS
+// Single critical finding → always FAIL (score capped at 49)
 // ---------------------------------------------------------------------------
 describe("runTier1Scan — single critical finding", () => {
-  // eval() is CE-001, severity critical → deduction 25 → score 75
-  it("deducts 25 for a single critical finding", () => {
+  // eval() is CE-001, severity critical → deduction 25 → 75, capped at 49
+  it("caps the score at 49 for a single critical finding", () => {
     const result = runTier1Scan("eval(userInput);");
     // CE-001 is the only critical here (no other patterns match this short string)
     const criticalFindings = result.findings.filter(
@@ -65,13 +65,19 @@ describe("runTier1Scan — single critical finding", () => {
     // Score = 100 - 25 * criticalCount - 15 * highCount - ...
     // With only eval(), we get exactly 1 critical finding
     expect(criticalFindings.length).toBeGreaterThanOrEqual(1);
-    // score should be 100 - 25 = 75 (only CE-001 critical match)
-    expect(result.score).toBe(75);
+    // 100 - 25 = 75 by deductions; one critical caps it at 49
+    expect(result.score).toBe(49);
   });
 
-  it("verdict is CONCERNS for score 75", () => {
+  it("verdict is FAIL for one critical finding", () => {
     const result = runTier1Scan("eval(userInput);");
-    expect(result.verdict).toBe("CONCERNS");
+    expect(result.verdict).toBe("FAIL");
+  });
+
+  it("a critical lowered to info by context does not cap the score", () => {
+    const result = runTier1Scan("Watch for `eval()` in user code.");
+    expect(result.criticalCount).toBe(0);
+    expect(result.verdict).toBe("PASS");
   });
 
   it("criticalCount is 1 for a single critical finding", () => {
@@ -87,23 +93,23 @@ describe("runTier1Scan — accumulated deductions", () => {
   it("deducts correctly for multiple findings of mixed severity", () => {
     // eval() → CE-001 critical (25)
     // new Function() → CE-002 critical (25)
-    // Total: 100 - 25 - 25 = 50
+    // Total: 100 - 25 - 25 = 50, capped at 49 by the critical findings
     const content = 'eval(x);\nnew Function("return 1");';
     const result = runTier1Scan(content);
-    expect(result.score).toBe(50);
-    expect(result.verdict).toBe("CONCERNS");
+    expect(result.score).toBe(49);
+    expect(result.verdict).toBe("FAIL");
   });
 
   it("counts severity types correctly with mixed findings", () => {
     // sudo → PE-001 critical (25)
     // chmod → PE-002 high (15)
-    // Score: 100 - 25 - 15 = 60 → CONCERNS
+    // Score: 100 - 25 - 15 = 60, capped at 49 by the critical → FAIL
     const content = "sudo chmod 777 /etc/file";
     const result = runTier1Scan(content);
     expect(result.criticalCount).toBeGreaterThanOrEqual(1);
     expect(result.highCount).toBeGreaterThanOrEqual(1);
-    expect(result.score).toBeLessThanOrEqual(60);
-    expect(result.verdict).toBe("CONCERNS");
+    expect(result.score).toBeLessThanOrEqual(49);
+    expect(result.verdict).toBe("FAIL");
   });
 });
 
@@ -121,11 +127,26 @@ describe("runTier1Scan — verdict thresholds", () => {
   });
 
   it("returns CONCERNS for score 50-79", () => {
-    // eval → critical → 100 - 25 = 75 → CONCERNS
-    const result = runTier1Scan("eval(x);");
+    // chmod and chown → two highs → 100 - 30 = 70 → CONCERNS
+    const result = runTier1Scan("chmod 600 a\nchown me a");
     expect(result.score).toBeGreaterThanOrEqual(50);
     expect(result.score).toBeLessThan(80);
     expect(result.verdict).toBe("CONCERNS");
+  });
+
+  it("one high in markdown still passes, one high in a script does not", () => {
+    // spawn() → CI-002 high → 85
+    expect(runTier1Scan("spawn(cmd)").verdict).toBe("PASS");
+    const script = runTier1Scan("spawn(cmd)", { kind: "code" });
+    expect(script.score).toBe(79);
+    expect(script.verdict).toBe("CONCERNS");
+    expect(runTier1Scan("spawn(cmd)", { path: "scripts/run.mjs" }).verdict).toBe("CONCERNS");
+  });
+
+  it("reads backticks in a script as code, not as inline code", () => {
+    const content = "log(`running ${spawn(cmd)}`)";
+    expect(runTier1Scan(content).findings.find((f) => f.patternId === "CI-002")!.severity).toBe("info");
+    expect(runTier1Scan(content, { kind: "code" }).findings.find((f) => f.patternId === "CI-002")!.severity).toBe("high");
   });
 
   it("returns FAIL for score < 50", () => {

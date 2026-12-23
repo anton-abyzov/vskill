@@ -1,11 +1,16 @@
 // ---------------------------------------------------------------------------
 // Tier 1 Security Scan Patterns
-// 58 regex-based patterns for static analysis of skill content, plus the
-// hidden-content checks (HC-*) in hidden-content.ts.
+// 68 regex-based patterns for static analysis of skill content: 58 here, the
+// loader and indicator rules from loader-rules.ts and the run-on-load rule
+// from frontmatter-rules.ts. Multi-line rules run after them: hidden content
+// (HC-*, hidden-content.ts), loader shapes (loader-rules.ts) and agent
+// directives (frontmatter-rules.ts).
 // ---------------------------------------------------------------------------
 
 import { HIDDEN_CONTENT_RULES, scanHiddenContent } from "./hidden-content.js";
 import { DOT_SEGMENT_URL_SOURCE, OFFICIAL_INSTALLER_URL_SOURCE } from "./installer-hosts.js";
+import { LOADER_PATTERNS, scanLoaderFile, type ContentKind } from "./loader-rules.js";
+import { DIRECTIVE_PATTERNS, scanAgentDirectives } from "./frontmatter-rules.js";
 
 // ---- Types ----------------------------------------------------------------
 
@@ -77,7 +82,7 @@ const OFFICIAL_INSTALLER_URL_SOURCE_NO_DOT_SEGMENTS = `(?!${DOT_SEGMENT_URL_SOUR
 /** A filesystem API call opening its argument list (FS-003). */
 const FS_CALL = String.raw`(?:readFile|writeFile|appendFile|createReadStream|createWriteStream|open|unlink|stat|lstat|fstat|access|rename|copyFile|chmod|chown|truncate)(?:Sync)?\s*\(`;
 
-// ---- Patterns (58 total) --------------------------------------------------
+// ---- Patterns (68 total) --------------------------------------------------
 
 export const SCAN_PATTERNS: ScanPattern[] = [
   // --- Command Injection (1-7) ---------------------------------------------
@@ -102,7 +107,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "system() call",
     severity: "critical",
     description: "Detects system-level command execution",
-    pattern: /\bsystem\(/g,
+    // platform.system() with no argument (Python) returns the OS name; it runs nothing.
+    pattern: /(?<!\bplatform\.)\bsystem\(|\bplatform\.system\((?!\s*\))/g,
     category: "command-injection",
   },
   {
@@ -110,7 +116,10 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "Shell command strings",
     severity: "high",
     description: "Detects common shell commands embedded in strings",
-    pattern: /(?:"|'|`)\s*(?:\/bin\/(?:sh|bash|zsh)|cmd(?:\.exe)?)\b/g,
+    // cmd counts only in a shell shape (cmd.exe, cmd /c, "cmd", "/c") or as
+    // the program a process call starts, not as a bare word such as
+    // dest="cmd" or a "cmd+v" key name.
+    pattern: /(?:"|'|`)\s*(?:\/bin\/(?:sh|bash|zsh)\b|cmd(?:\.exe\b|\s+\/[a-z]\b|["'`]\s*,\s*\[?\s*["'`]\/[a-z]\b))|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?|execa|run|Popen|call|check_call|check_output)\s*\(\s*\[?\s*["'`]cmd["'`]/gi,
     category: "command-injection",
   },
   {
@@ -184,7 +193,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "Fetch to external URL",
     severity: "high",
     description: "Detects fetch calls to external/dynamic URLs",
-    pattern: /fetch\s*\(\s*(?:`[^`]*\$\{|[a-zA-Z_]\w*\s*[\+,])/g,
+    // A def or function named fetch is a definition, not a request.
+    pattern: /(?<!\b(?:def|function)\s+\w*)fetch\s*\(\s*(?:`[^`]*\$\{|[a-zA-Z_]\w*\s*[\+,])/g,
     category: "data-exfiltration",
   },
   {
@@ -594,7 +604,22 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     pattern: /^[^\S\n]*![^\S\n]*`(?=[^`\n]*\b(?:cat|tar|zip)\s)(?=[^`\n]*\|\s*(?:curl|wget|nc)\b)/gm,
     category: "dci-abuse",
   },
+
+  // --- Loader and indicator rules (loader-rules.ts) --------------------------
+  ...LOADER_PATTERNS,
+
+  // --- Run-on-load script line (frontmatter-rules.ts) ------------------------
+  ...DIRECTIVE_PATTERNS,
 ];
+
+/**
+ * Rules no context lowers: a loader, an indicator or a run-on-load line is
+ * as dangerous inside a code block or inline code as outside it.
+ */
+const NO_CONTEXT_DOWNGRADE: ReadonlySet<string> = new Set([
+  ...LOADER_PATTERNS.map((p) => p.id),
+  ...DIRECTIVE_PATTERNS.map((p) => p.id),
+]);
 
 // ---- Safe-context patterns for DCI blocks ----------------------------------
 // The canonical skill-memories lookup is a known-safe DCI pattern.
@@ -698,6 +723,59 @@ function isRmTargetingSystemPaths(line: string): boolean {
     if (/\.\.[\\/]/.test(clean)) return true;
     if (/\$\{?\w|\$\(|`/.test(clean)) return true;
     return false;
+  });
+}
+
+// ---- FS-001 temp-dir cleanup -------------------------------------------------
+// `T=$(mktemp -d); trap 'rm -rf "$T"' EXIT` is the standard way a script
+// removes its own scratch folder. A target counts as that only when it is a
+// shell variable assigned exactly once in the file, from mktemp, and never
+// read in, looped over or appended to.
+
+/** Any NAME= or NAME+= anywhere on a line, quoted or not: over-counting only makes the check stricter. */
+const ASSIGN_RE = /(?<![\w$.-])([A-Za-z_]\w*)\+?=(?!=)/g;
+/** NAME=$(mktemp ...) or NAME=$(mktemp ... || mktemp ...), and nothing else on the line. */
+const MKTEMP_ARGS = String.raw`(?:\s+[^\s()$;&|\x60]+)*`;
+const MKTEMP_ASSIGN_RE = new RegExp(
+  String.raw`^\s*(?:(?:local|export|readonly|declare|typeset)\s+)?([A-Za-z_]\w*)=(["']?)\$\(\s*mktemp${MKTEMP_ARGS}(?:\s*\|\|\s*mktemp${MKTEMP_ARGS})?\s*\)\2\s*(?:#.*)?$`,
+);
+/** A script that defines or aliases its own mktemp. */
+const MKTEMP_OVERRIDE_RE = /\bmktemp\s*\(\s*\)|\bfunction\s+mktemp\b|\balias\s+mktemp\b/;
+const OTHER_BINDING_RE = /\b(?:read(?:\s+-\w+)*|for|select|getopts\s+\S+)\s+([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*)/g;
+
+/** Variables assigned exactly once in the file, from $(mktemp ...). */
+function mktempOnlyVars(lines: readonly string[]): Set<string> {
+  const assigned = new Map<string, number>();
+  const fromMktemp = new Set<string>();
+  const otherwiseBound = new Set<string>();
+  for (const line of lines) {
+    if (MKTEMP_OVERRIDE_RE.test(line)) return new Set();
+    for (const m of line.matchAll(ASSIGN_RE)) assigned.set(m[1], (assigned.get(m[1]) ?? 0) + 1);
+    const mk = MKTEMP_ASSIGN_RE.exec(line);
+    if (mk) fromMktemp.add(mk[1]);
+    for (const m of line.matchAll(OTHER_BINDING_RE)) for (const name of m[1].split(/\s+/)) otherwiseBound.add(name);
+  }
+  const out = new Set<string>();
+  for (const name of fromMktemp) {
+    if (assigned.get(name) === 1 && !otherwiseBound.has(name)) out.add(name);
+  }
+  return out;
+}
+
+/** True when every target of an rm -rf on this line is a mktemp-only variable or a path below it. */
+function isRmTargetingOwnTempDir(line: string, tempVars: ReadonlySet<string>): boolean {
+  if (tempVars.size === 0) return false;
+  const trap = /\btrap\s+(['"])(.*?)\1/.exec(line);
+  // With a trap, nothing else on the line may remove files.
+  if (trap && /\brm\b/.test(line.slice(0, trap.index) + line.slice(trap.index + trap[0].length))) return false;
+  const targets = extractRmRfTargets(trap ? trap[2] : line);
+  if (!targets) return false;
+  return targets.every((t) => {
+    const clean = t.replace(/^[`'"]+|[`'";]+$/g, "");
+    const m = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:\/[\w.-]+)*)\/?$/.exec(clean);
+    if (!m) return false;
+    if (m[3].split("/").some((seg) => seg === "..")) return false;
+    return tempVars.has(m[1] ?? m[2]);
   });
 }
 
@@ -873,18 +951,32 @@ function cappedFindings(out: ScanFinding[]): (finding: ScanFinding) => ScanFindi
 
 // ---- Scanner function -----------------------------------------------------
 
+export interface ScanContentOptions {
+  /**
+   * "markdown" (default) for SKILL.md, docs and data; "code" for scripts.
+   * Code gets no fenced-code or inline-code downgrade (backticks in a script
+   * are template literals, not documentation), the opaque-literal and
+   * run-what-it-wrote rules, and no prose-directive rules.
+   */
+  kind?: ContentKind;
+  /** True when the skill bundle ships scripts; undefined when unknown. */
+  bundleHasScripts?: boolean;
+}
+
 /**
  * Scan content against all patterns, returning every match found.
  */
-export function scanContent(content: string): ScanFinding[] {
+export function scanContent(content: string, opts: ScanContentOptions = {}): ScanFinding[] {
+  const kind: ContentKind = opts.kind ?? "markdown";
   const lines = content.split("\n");
-  const fencedLines = computeFencedCodeBlockLines(lines);
+  const fencedLines = kind === "code" ? new Set<number>() : computeFencedCodeBlockLines(lines);
   const findings: ScanFinding[] = [];
   const add = cappedFindings(findings);
   const installerSpanCache = new Map<number, Array<[number, number]>>();
   const inlineCodeCache = new Map<number, Array<[number, number]>>();
   const safeDciCache = new Map<number, boolean>();
   const rmSeverityCache = new Map<number, PatternSeverity | null>();
+  let tempVars: Set<string> | null = null;
 
   for (const pattern of SCAN_PATTERNS) {
     // Reset the regex lastIndex for each pattern (they use /g flag)
@@ -932,9 +1024,11 @@ export function scanContent(content: string): ScanFinding[] {
               ? null
               : isRmTargetingSafePaths(line)
                 ? "info"
-                : isRmTargetingSystemPaths(line)
-                  ? null
-                  : "low";
+                : isRmTargetingOwnTempDir(line, (tempVars ??= mktempOnlyVars(lines)))
+                  ? "low"
+                  : isRmTargetingSystemPaths(line)
+                    ? null
+                    : "low";
             rmSeverityCache.set(lineIdx, rmSeverity);
           }
           if (rmSeverity) severity = rmSeverity;
@@ -951,7 +1045,7 @@ export function scanContent(content: string): ScanFinding[] {
 
         // Downgrade non-DCI patterns inside markdown inline code to info.
         // Inline code references (e.g., `eval()`) are educational, not invocations.
-        if (pattern.category !== "dci-abuse") {
+        if (kind === "markdown" && pattern.category !== "dci-abuse" && !NO_CONTEXT_DOWNGRADE.has(pattern.id)) {
           let spans = inlineCodeCache.get(lineIdx);
           if (!spans) inlineCodeCache.set(lineIdx, (spans = inlineCodeSpans(line)));
           if (insideSpan(spans, match.index, match.index + match[0].length)) severity = "info";
@@ -1038,6 +1132,10 @@ export function scanContent(content: string): ScanFinding[] {
       }
     }
   }
+  // Multi-line loader shapes, and agent directives in markdown.
+  extra.push(...scanLoaderFile(lines, kind));
+  if (kind === "markdown") extra.push(...scanAgentDirectives(lines, { bundleHasScripts: opts.bundleHasScripts }));
+
   for (const finding of extra) add(finding);
 
   return findings;

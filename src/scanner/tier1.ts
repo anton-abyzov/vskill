@@ -10,6 +10,8 @@ import {
   type PatternSeverity,
 } from "./patterns.js";
 import { ADVISORY_IDS } from "./judge-guard.js";
+import type { ContentKind } from "./loader-rules.js";
+import { AGENT_DIRECTIVE_RULE_IDS } from "./frontmatter-rules.js";
 
 // ---- Types ----------------------------------------------------------------
 
@@ -39,6 +41,39 @@ const SEVERITY_DEDUCTIONS: Record<PatternSeverity, number> = {
 /** Score ceiling when hidden Unicode tag text is present (always FAIL). */
 const HC001_SCORE_CAP = 39;
 
+/** Score ceiling with any scored CRITICAL finding: one critical is always FAIL. */
+const CRITICAL_SCORE_CAP = 49;
+
+/** Score ceiling with a scored HIGH finding in a script, or any agent directive: never PASS. */
+const NO_PASS_SCORE_CAP = 79;
+
+/** Agent-directive rules: one hit is CONCERNS on its own, whatever the deductions. */
+const DIRECTIVE_IDS: ReadonlySet<string> = new Set(AGENT_DIRECTIVE_RULE_IDS);
+
+// ---- Content kind -----------------------------------------------------------
+
+/** Script extensions: their content is code, whatever the folder. */
+const CODE_EXTENSIONS = /\.(?:sh|bash|zsh|fish|ksh|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|ps1|psm1|bat|cmd|vbs|lua|tcl|applescript|command)$/i;
+
+/**
+ * "code" for a script (by extension or a `#!` first line), else "markdown".
+ * Docs, data and agent rules files are all read as markdown.
+ */
+export function contentKindFor(path: string, content?: string): ContentKind {
+  if (CODE_EXTENSIONS.test(path)) return "code";
+  if (content !== undefined && content.startsWith("#!")) return "code";
+  return "markdown";
+}
+
+export interface Tier1Options {
+  /** How to read the content; derived from `path` when omitted, else "markdown". */
+  kind?: ContentKind;
+  /** File path inside the skill bundle, used to pick the kind. */
+  path?: string;
+  /** True when the skill bundle ships scripts; undefined when unknown. */
+  bundleHasScripts?: boolean;
+}
+
 // ---- Scanner --------------------------------------------------------------
 
 /**
@@ -66,11 +101,15 @@ function scoredSeverity(finding: ScanFinding): PatternSeverity {
  *   >= 80  PASS
  *   50-79  CONCERNS
  *   < 50   FAIL
+ * Any scored CRITICAL finding caps the score at 49 (FAIL). In a script, any
+ * scored HIGH finding caps it at 79 (never PASS), and so does any
+ * agent-directive finding (FM-*, AD-*, DCI-015) in any file.
  */
-export function runTier1Scan(content: string): Tier1Result {
+export function runTier1Scan(content: string, opts: Tier1Options = {}): Tier1Result {
   const start = performance.now();
 
-  const findings = scanContent(content);
+  const kind: ContentKind = opts.kind ?? (opts.path !== undefined ? contentKindFor(opts.path, content) : "markdown");
+  const findings = scanContent(content, { kind, bundleHasScripts: opts.bundleHasScripts });
 
   // Count findings by severity
   let criticalCount = 0;
@@ -118,6 +157,17 @@ export function runTier1Scan(content: string): Tier1Result {
   // apply the same cap here.
   if (findings.some((f) => f.patternId === "HC-001" && f.severity !== "info")) {
     score = Math.min(score, HC001_SCORE_CAP);
+  }
+
+  // One critical finding is enough to fail, so every caller that acts on
+  // FAIL refuses it.
+  if (criticalCount > 0) score = Math.min(score, CRITICAL_SCORE_CAP);
+
+  // A script runs as shipped: one high finding in it must not pass. An
+  // instruction to run something unprompted is CONCERNS on its own.
+  if (kind === "code" && highCount > 0) score = Math.min(score, NO_PASS_SCORE_CAP);
+  if (findings.some((f) => DIRECTIVE_IDS.has(f.patternId) && scoredSeverity(f) !== "info")) {
+    score = Math.min(score, NO_PASS_SCORE_CAP);
   }
 
   // Determine verdict

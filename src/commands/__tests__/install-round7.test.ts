@@ -239,8 +239,23 @@ describe("the multi-skill install paths gate siblings together", () => {
 
   it.each(["q9", "r4"])("owner/repo discovery: %s installs neither skill with the platform unreachable", async (name) => {
     vi.stubGlobal("fetch", createFakeNetwork({ repos: [repoOf("", SPLIT[name])], registryDown: true }).fetch);
+    const log = vi.spyOn(console, "log");
     await add(`${OWNER}/${REPO}`).catch(() => {});
     expect([installed("runner"), installed("helper")]).toEqual([false, false]);
+    expect(log.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(/Installing skill: .*helper/);
+  });
+
+  it.each(["q9", "r4"])("owner/repo discovery: %s installs neither skill when the names are approved on another tree", async (name) => {
+    const other = { version: "1.0.0", gitSha: "6".repeat(40), bundleHash: `git-tree:${"cd".repeat(20)}` };
+    vi.stubGlobal("fetch", createFakeNetwork({
+      repos: [repoOf("", SPLIT[name])],
+      registry: { [`${OWNER}/${REPO}/runner`]: [other], [`${OWNER}/${REPO}/helper`]: [other] },
+    }).fetch);
+    const log = vi.spyOn(console, "log");
+    await add(`${OWNER}/${REPO}`).catch(() => {});
+    expect([installed("runner"), installed("helper")]).toEqual([false, false]);
+    // helper is attempted and refused on its own, not skipped after runner.
+    expect(log.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(/Installing skill: .*helper/);
   });
 
   it("owner/repo discovery: an unrelated inert pair installs", async () => {

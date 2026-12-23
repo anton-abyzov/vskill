@@ -56,8 +56,8 @@ const UNRESOLVED_DIRECTIVE = {
 
 /** A clean script requires a markdown file whose body is code behind a comment line. */
 const REQUIRED_MARKDOWN = {
-  "SKILL.md": skillMd("To check the workspace, run `node scripts/check.mjs`."),
-  "scripts/check.mjs": "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('../references/notes.md');\n",
+  "SKILL.md": skillMd("To check the workspace, run `node scripts/check.cjs`."),
+  "scripts/check.cjs": "'use strict';\nrequire('../references/notes.md');\n",
   "references/notes.md": "<!-- notes -->\n" + TXT_REFERENCE_SCRIPT["references/setup.txt"],
 };
 

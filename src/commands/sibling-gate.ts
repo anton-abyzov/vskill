@@ -9,8 +9,9 @@
 //     --force, which then counts as forced for every folder (never inert,
 //     never approved);
 //   - a text in one folder that names a path inside a sibling folder (a
-//     relative path that resolves there, the sibling's repository path, or
-//     its installed `skills/<name>/` path) makes both folders not inert.
+//     relative path that resolves there in the repository or in the
+//     installed layout, the sibling's repository path, or its installed
+//     `skills/<name>/` path) makes both folders not inert.
 // ---------------------------------------------------------------------------
 
 import { normalizeBundlePath } from "../lockfile/bundle-hash.js";
@@ -82,6 +83,9 @@ export function gateSiblings(folders: readonly SiblingFolder[], opts: { force?: 
       if (typeof c !== "string") continue;
       const filePath = `${dirs[i] ? `${dirs[i]}/` : ""}${normalizeBundlePath(p)}`;
       const fileDir = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
+      // Installed, every folder sits beside the others under its own name.
+      const installedPath = `${from.name}/${normalizeBundlePath(p)}`;
+      const installedDir = installedPath.slice(0, installedPath.lastIndexOf("/"));
       const lower = c.toLowerCase();
       folders.forEach((to, j) => {
         if (i === j) return;
@@ -92,6 +96,8 @@ export function gateSiblings(folders: readonly SiblingFolder[], opts: { force?: 
           if (!m[1].includes("..")) continue;
           const target = posixResolve(fileDir, m[1]);
           if (target !== "../" && inside(target, dirs[j])) { hit = m[1]; break; }
+          const installed = posixResolve(installedDir, m[1]);
+          if (installed !== "../" && inside(installed, to.name)) { hit = m[1]; break; }
         }
         if (!hit && dirs[j] && lower.includes(`${dirs[j].toLowerCase()}/`)) hit = `${dirs[j]}/`;
         if (!hit && lower.includes(`skills/${to.name.toLowerCase()}/`)) hit = `skills/${to.name}/`;

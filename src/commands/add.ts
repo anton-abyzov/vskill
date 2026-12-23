@@ -48,6 +48,7 @@ import type { BlocklistEntry, RejectionInfo } from "../blocklist/types.js";
 import { getSkill, searchSkills } from "../api/client.js";
 import type { SkillSearchResult } from "../api/client.js";
 import { platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
+import { gateSiblings } from "./sibling-gate.js";
 import {
   printApprovedCommitMissing,
   printDefaultPin,
@@ -629,6 +630,15 @@ async function installMarketplaceRepo(
     })), [], undefined, readRef);
     pluginVerified.set(name, entries.length > 0 && entries.every((e) => approved.has(e.name)));
   };
+  // Fetch and scan every selected plugin before writing any, so the skills
+  // that land side by side can be gated together (sibling-gate.ts).
+  type FetchedSkill = { name: string; content: string; bundle: PluginSkillBundle; dir: string };
+  const fetchedPlugins: Array<{ plugin: (typeof allPluginsToInstall)[number]; flat: boolean; skills: FetchedSkill[] }> = [];
+  const failPlugin = (name: string, err: unknown): void => {
+    console.error(red(`  ✗ ${name}: ${(err as Error).message}`));
+    if (err instanceof InstallRefusal) process.exitCode = err.exitCode;
+    results.push({ name, installed: false, method: "failed" });
+  };
   for (const plugin of allPluginsToInstall) {
     // 0826: a marketplace plugin whose `source` is `"./"` lives at the repo
     // root — the previous guard (`if (!pluginPath) … failed`) short-circuited
@@ -649,43 +659,27 @@ async function installMarketplaceRepo(
 
     try {
       // Discover skills: try {pluginPath}/skills/ first, then fall back to {pluginPath}/SKILL.md
-      const installedSkillNames: string[] = [];
       const skillsUrl = `https://api.github.com/repos/${owner}/${repo}/contents${pathSegment}/skills`;
       const skillsRes = await githubFetch(skillsUrl, { headers: { "User-Agent": "vskill-cli" } });
-
+      const fetched: FetchedSkill[] = [];
+      let flat = false;
       if (skillsRes.ok) {
-        // Nested layout: {pluginPath}/skills/{skillName}/SKILL.md
+        // Nested layout: {pluginPath}/skills/{skillName}/SKILL.md. A failed
+        // or blocked folder leaves nothing of this plugin on disk.
         const skillDirs = ((await skillsRes.json()) as Array<{ name: string; type: string }>)
           .filter((e) => e.type === "dir");
-        // Fetch and scan every skill of the plugin before writing any, so a
-        // failed or blocked folder leaves nothing of this plugin on disk.
-        const fetched: Array<{ name: string; content: string; bundle: PluginSkillBundle }> = [];
         for (const sd of skillDirs) {
           const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
           const contentRes = await githubFetch(rawUrl);
           if (!contentRes.ok) continue;
           const content = await contentRes.text();
-          const bundle = await fetchPluginSkillBundle(
-            owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}/SKILL.md`, !!opts.force, content,
-          );
-          fetched.push({ name: sd.name, content, bundle });
-        }
-        installSpin.stop();
-        await settlePlugin(plugin.name, fetched);
-        for (const { name, content, bundle } of fetched) {
-          // `name:` must equal the folder: Codex and the Agent Skills spec
-          // ignore a namespaced `plugin/skill` name. A matching name is left
-          // untouched (no-touch principle).
-          const processedContent = ensureFrontmatter(content, name, true);
-          for (const baseDir of uniqueInstallBases(opts, agents)) {
-            writePluginSkill(join(baseDir, name), processedContent, bundle);
-          }
-          installedSkillNames.push(name);
-          pluginSkillContents.set(plugin.name, [...(pluginSkillContents.get(plugin.name) ?? []), { name, content }]);
-          pluginBundles.set(plugin.name, [...(pluginBundles.get(plugin.name) ?? []), { name, bundle }]);
+          const dir = `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}`;
+          const bundle = await fetchPluginSkillBundle(owner, repo, readRef, `${dir}/SKILL.md`, !!opts.force, content);
+          fetched.push({ name: sd.name, content, bundle, dir });
         }
       } else {
         // Flat layout: {pluginPath}/SKILL.md directly in the plugin root
+        flat = true;
         const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/SKILL.md`;
         const contentRes = await githubFetch(rawUrl);
         if (contentRes.ok) {
@@ -693,19 +687,48 @@ async function installMarketplaceRepo(
           const bundle = await fetchPluginSkillBundle(
             owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}SKILL.md`, !!opts.force, content,
           );
-          installSpin.stop();
-          await settlePlugin(plugin.name, [{ name: plugin.name, bundle }]);
-          const processedContent = ensureFrontmatter(content, plugin.name);
-          for (const baseDir of uniqueInstallBases(opts, agents)) {
-            writePluginSkill(join(baseDir, plugin.name), processedContent, bundle);
-          }
-          installedSkillNames.push(plugin.name);
-          pluginSkillContents.set(plugin.name, [{ name: plugin.name, content }]);
-          pluginBundles.set(plugin.name, [{ name: plugin.name, bundle }]);
+          fetched.push({ name: plugin.name, content, bundle, dir: pluginPath });
         }
       }
-
       installSpin.stop();
+      fetchedPlugins.push({ plugin, flat, skills: fetched });
+    } catch (err) {
+      installSpin.stop();
+      failPlugin(plugin.name, err);
+    }
+  }
+
+  // 1996: one gate across every skill written by this install.
+  const siblings = gateSiblings(
+    fetchedPlugins.flatMap((f) => f.skills.map((s) => ({
+      name: s.name, dir: s.dir, files: { "SKILL.md": s.content, ...s.bundle.files }, executables: s.bundle.executables, gate: s.bundle.gate,
+    }))),
+    { force: !!opts.force },
+  );
+  if (siblings.refusal) {
+    console.error(red(`  ${siblings.refusal}`));
+    process.exitCode = 1;
+    for (const f of fetchedPlugins) results.push({ name: f.plugin.name, installed: false, method: "failed" });
+    fetchedPlugins.length = 0;
+  }
+
+  for (const { plugin, flat, skills: fetched } of fetchedPlugins) {
+    try {
+      const installedSkillNames: string[] = [];
+      if (fetched.length > 0) await settlePlugin(plugin.name, fetched);
+      for (const { name, content, bundle } of fetched) {
+        // `name:` must equal the folder: Codex and the Agent Skills spec
+        // ignore a namespaced `plugin/skill` name. A matching name is left
+        // untouched (no-touch principle).
+        const processedContent = flat ? ensureFrontmatter(content, name) : ensureFrontmatter(content, name, true);
+        for (const baseDir of uniqueInstallBases(opts, agents)) {
+          writePluginSkill(join(baseDir, name), processedContent, bundle);
+        }
+        installedSkillNames.push(name);
+        pluginSkillContents.set(plugin.name, [...(pluginSkillContents.get(plugin.name) ?? []), { name, content }]);
+        pluginBundles.set(plugin.name, [...(pluginBundles.get(plugin.name) ?? []), { name, bundle }]);
+      }
+
       if (installedSkillNames.length > 0) {
         const tier = pluginVerified.get(plugin.name) ? "verified" : "unverified";
         console.log(green(`  ✓ ${bold(plugin.name)}`) + dim(` (${installedSkillNames.join(", ")}) [${tier}]`));
@@ -716,10 +739,7 @@ async function installMarketplaceRepo(
         results.push({ name: plugin.name, installed: false, method: "failed" });
       }
     } catch (err) {
-      installSpin.stop();
-      console.error(red(`  ✗ ${plugin.name}: ${(err as Error).message}`));
-      if (err instanceof InstallRefusal) process.exitCode = err.exitCode;
-      results.push({ name: plugin.name, installed: false, method: "failed" });
+      failPlugin(plugin.name, err);
     }
   }
 
@@ -1734,6 +1754,8 @@ async function installOneGitHubSkill(
   ref?: string,
   /** 0894: lockfile `files` of the previous install of this skill. */
   previousFiles?: string[],
+  /** 1996: this skill's folder, fetched and gated with its siblings at `ref`. */
+  sibling?: SiblingSkill,
 ): Promise<SkillInstallResult> {
   if (ref && sourceSkillPath) {
     rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${sourceSkillPath}`;
@@ -1777,6 +1799,9 @@ async function installOneGitHubSkill(
     }
   }
 
+  // The folder fetched and gated with its siblings, when this install reads the same commit.
+  const sameRead = sibling && !pinnedCommit ? sibling : undefined;
+  if (content === undefined && sameRead) content = sameRead.content;
   // Fetch content (non-exiting for multi-skill support)
   if (content === undefined) {
     try {
@@ -1835,7 +1860,7 @@ async function installOneGitHubSkill(
   let treeHashGap: string | null = null;
   let bundleGate: import("./bundle-gate.js").BundleGateResult | undefined;
   if (sourceSkillPath) {
-    const prepared = await prepareGitHubSkillBundle({
+    const prepared = sameRead?.prepared ?? await prepareGitHubSkillBundle({
       owner,
       repo,
       ref: ref || (await getDefaultBranch(owner, repo)),
@@ -1931,6 +1956,54 @@ async function installOneGitHubSkill(
 // ---------------------------------------------------------------------------
 // Bulk repo plugin installation: --repo with --all
 // ---------------------------------------------------------------------------
+
+/** A skill folder fetched and gated together with the other skills of one install (sibling-gate.ts). */
+interface SiblingSkill {
+  content: string;
+  prepared: Extract<Awaited<ReturnType<typeof prepareGitHubSkillBundle>>, { ok: true }>;
+}
+
+/**
+ * 1996: fetch and scan every selected skill of a multi-skill repository
+ * install at one commit, then gate them together (sibling-gate.ts). Returns
+ * the prepared folders by skill name, or null after printing the refusal
+ * when a hard-fail finding shows up only across folders. A skill that fails
+ * here is left out and fetched again (and reported) by its own install.
+ */
+async function prepareSiblingSkills(
+  owner: string,
+  repo: string,
+  skills: ReadonlyArray<{ name: string; path?: string }>,
+  ref: string,
+  force: boolean,
+): Promise<Map<string, SiblingSkill> | null> {
+  const out = new Map<string, SiblingSkill>();
+  for (const skill of skills) {
+    if (!skill.path) continue;
+    try {
+      const res = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${skill.path}`);
+      if (!res.ok) continue;
+      const content = await res.text();
+      const prepared = await prepareGitHubSkillBundle({ owner, repo, ref, skillMdPath: skill.path, force, skillMd: content, label: skill.name });
+      if (prepared.ok) out.set(skill.name, { content, prepared });
+    } catch { /* its own install reports it */ }
+  }
+  const siblings = gateSiblings([...out.entries()].map(([name, s]) => {
+    const path = skills.find((k) => k.name === name)!.path!;
+    return {
+      name,
+      dir: path.replace(/\/?SKILL\.md$/i, ""),
+      files: { "SKILL.md": s.content, ...s.prepared.bundle.files },
+      executables: s.prepared.bundle.executables,
+      gate: s.prepared.gate,
+    };
+  }), { force });
+  if (siblings.refusal) {
+    console.error(red(`\n${siblings.refusal}`));
+    return null;
+  }
+  return out;
+}
 
 async function installAllRepoPlugins(
   ownerRepo: string,
@@ -2286,13 +2359,33 @@ async function installRepoPlugin(
   if (combinedHardFail.length > 0 && !opts.force) {
     throw new Error(`Scan FAIL (${combinedHardFail.join(", ")}). Refusing to install. Use --force to install anyway.`);
   }
+  // 1996: the skills and commands land side by side: one gate across them
+  // for hard-fail findings, and a file naming a sibling's file makes both
+  // not inert (sibling-gate.ts).
+  const siblings = gateSiblings([
+    ...skills.filter((s) => s.bundle).map((s) => ({
+      name: s.name,
+      dir: flatLayout ? pluginPath : `${pathPrefix}skills/${s.name}`,
+      files: { "SKILL.md": s.content, ...s.bundle!.files },
+      executables: s.bundle!.executables,
+      gate: s.bundle!.gate,
+    })),
+    ...(commands.length > 0
+      ? [{ name: "commands", dir: `${pathPrefix}commands`, files: Object.fromEntries(commands.map((c) => [c.name, c.content])) }]
+      : []),
+  ], { force: !!opts.force });
+  if (siblings.refusal) throw new Error(siblings.refusal);
   if (!opts.dryRun) {
     const commandReview = commands
       .map((c) => ({ path: `commands/${c.name}`, findings: commandReviewFindings(c.content) }))
       .filter((c) => c.findings.length > 0);
-    const commandFacts = commands.length > 0
+    const commandSiblingReasons = siblings.reasons.get("commands") ?? [];
+    const baseCommandFacts = commands.length > 0
       ? bundleFacts(gateBundle(Object.fromEntries(commands.map((c) => [`commands/${c.name}`, c.content]))))
       : undefined;
+    const commandFacts = baseCommandFacts && commandSiblingReasons.length > 0
+      ? { ...baseCommandFacts, docsOnly: false, reasons: [...baseCommandFacts.reasons, ...commandSiblingReasons].slice(0, 5) }
+      : baseCommandFacts;
     await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, skills.filter((s) => s.bundle).map((s) => ({
       name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
       treeHashGap: s.bundle!.treeHashGap,
@@ -2799,6 +2892,14 @@ async function addCommandInner(
   const sourceCommitSha = await getBranchHeadSha(owner, repo, sourceBranch);
   const priorSkills = readLockfile(lockfileRoot(opts))?.skills ?? {};
 
+  // 1996: several skills land side by side. Fetch and scan them first, so
+  // they are gated together (sibling-gate.ts); each install below reuses its
+  // folder when it reads the same commit.
+  const siblingBundles = selectedSkills.length > 1
+    ? await prepareSiblingSkills(owner, repo, selectedSkills, sourceCommitSha || sourceBranch, !!opts.force)
+    : new Map<string, SiblingSkill>();
+  if (siblingBundles === null) return process.exit(1);
+
   // Install selected skills
   const results: SkillInstallResult[] = [];
   for (const skill of selectedSkills) {
@@ -2806,7 +2907,7 @@ async function addCommandInner(
     try {
       const result = await installOneGitHubSkill(
         owner, repo, skill.name, skill.rawUrl, opts, selectedAgents, projectRoot, skill.agentRawUrls, skill.path,
-        sourceCommitSha || sourceBranch, priorSkills[skill.name]?.files,
+        sourceCommitSha || sourceBranch, priorSkills[skill.name]?.files, siblingBundles.get(skill.name),
       );
       results.push(result);
     } catch (err) {

@@ -137,6 +137,18 @@ export function createFakeNetwork(opts: FakeNetworkOptions) {
         }
         const sha = resolveRef(r, u.searchParams.get("ref") ?? "HEAD");
         const body = sha ? r.commits[sha][path] : undefined;
+        if (body === undefined && sha) {
+          // A folder: list its direct children, as the contents API does.
+          const children = new Map<string, "dir" | "file">();
+          for (const p of Object.keys(r.commits[sha])) {
+            if (!p.startsWith(`${path}/`)) continue;
+            const [head, ...more] = p.slice(path.length + 1).split("/");
+            children.set(head, more.length > 0 ? "dir" : "file");
+          }
+          if (children.size > 0) {
+            return json([...children].map(([name, type]) => ({ name, type, path: `${path}/${name}` })));
+          }
+        }
         if (body === undefined) return json({ message: "Not Found" }, 404);
         return new Response(body as BodyInit, { status: 200 });
       }

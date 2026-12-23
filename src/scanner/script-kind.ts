@@ -31,8 +31,9 @@ const DOT_SLASH_RUN = new RegExp(String.raw`${COMMAND_START}(\.{1,2}\/[^\s;&|\x6
 const DOC_EXTENSION = /\.(?:md|markdown|mdx|txt|rst)$/i;
 /**
  * Assets a bundler or a page loads, never runs: media, fonts, styles, data
- * and markup. A load of one is not a script load, nor is ./asset a command;
- * a disguised script among them is caught by looksLikeCode instead.
+ * and markup. An ESM import of one is not a script load, nor is ./asset a
+ * command. require, load, do and run_path run any file as code, so only a
+ * JSON require is exempt there.
  */
 const ASSET_EXTENSION = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf|css|scss|sass|less|json|jsonc|json5|ya?ml|toml|html?|md|markdown|mdx|wasm)(?:[?#].*)?$/i;
 
@@ -105,19 +106,27 @@ export function commandTargets(text: string): string[] {
  * (joined when built with path.join), Ruby and Perl load, Python run_path.
  */
 export function loadTargets(text: string): string[] {
-  const out: string[] = [];
+  const runs: string[] = [];
+  const imports: string[] = [];
   for (const line of text.split("\n")) {
-    for (const m of line.matchAll(LOAD_CALL)) if (isFileSpecifier(m[2])) out.push(m[2]);
+    for (const m of line.matchAll(LOAD_CALL)) {
+      if (!isFileSpecifier(m[2])) continue;
+      // import('x') is an ESM import; require('x') runs the file whatever its name.
+      (/^import\b/.test(m[0]) ? imports : runs).push(m[2]);
+    }
     for (const m of line.matchAll(LOAD_JOINED)) {
       const joined = [...m[1].matchAll(STRING_LITERAL)].map((x) => x[2]).filter((x) => x !== "").join("/").replace(/\/{2,}/g, "/");
-      if (joined !== "" && isFileSpecifier(joined)) out.push(joined);
+      if (joined !== "" && isFileSpecifier(joined)) runs.push(joined);
     }
-    for (const m of line.matchAll(LOAD_WORD)) out.push(m[2]);
-    for (const m of line.matchAll(PY_RUN)) out.push(m[2]);
-    for (const m of line.matchAll(FROM_SPECIFIER)) if (isFileSpecifier(m[2])) out.push(m[2]);
+    for (const m of line.matchAll(LOAD_WORD)) runs.push(m[2]);
+    for (const m of line.matchAll(PY_RUN)) runs.push(m[2]);
+    for (const m of line.matchAll(FROM_SPECIFIER)) if (isFileSpecifier(m[2])) imports.push(m[2]);
   }
-  for (const m of text.matchAll(BARE_IMPORT)) if (isFileSpecifier(m[2])) out.push(m[2]);
-  return out.filter((t) => !ASSET_EXTENSION.test(t));
+  for (const m of text.matchAll(BARE_IMPORT)) if (isFileSpecifier(m[2])) imports.push(m[2]);
+  return [
+    ...runs.filter((t) => !/\.json5?(?:[?#].*)?$/i.test(t)),
+    ...imports.filter((t) => !ASSET_EXTENSION.test(t)),
+  ];
 }
 
 /** Every file a text runs or loads (commandTargets, then loadTargets). */
@@ -163,8 +172,9 @@ const SNIFF_LINES = 200;
  * least two statement lines, at least 60% of the meaningful lines (not blank,
  * not comments) read as statements, and at least one line only a program has
  * ('use strict', const x =, function f(, import ... from, def f():, set -e,
- * ...). Markup (a first line starting with "<"), JSON, CSS, YAML, MDX and
- * prose stay prose.
+ * ...). Markup (a first non-comment line starting with "<"), JSON, CSS,
+ * YAML, MDX and prose stay prose. A fenced block makes the text prose; a file
+ * another file runs or loads is a script anyway (namedScriptFiles).
  */
 export function looksLikeCode(text: string): boolean {
   if (text.startsWith("#!")) return true;
@@ -176,10 +186,11 @@ export function looksLikeCode(text: string): boolean {
     const line = raw.trim();
     if (line === "") continue;
     if (/^(?:```|~~~)/.test(line)) return false;
-    // Markup (HTML, SVG, XML) holds inline scripts and data URIs, not a program.
-    if (seen === 0 && line.startsWith("<")) return false;
     if (++seen > SNIFF_LINES) break;
     if (COMMENT_LINE.test(line)) continue;
+    // Markup (HTML, SVG, XML) holds inline scripts and data URIs, not a
+    // program. Judged on the first line that is not a comment.
+    if (meaningful === 0 && line.startsWith("<")) return false;
     meaningful++;
     if (LIST_OR_TABLE.test(line)) continue;
     const isStrong = STRONG_CODE_LINE.some((re) => re.test(line));

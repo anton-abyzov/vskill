@@ -147,10 +147,10 @@ describe("a file the bundle runs is a script, whatever its extension", () => {
     expect([r.A, r.B, r.C]).toEqual([3, 0, 3]);
   });
 
-  it("a directive whose target is not shipped installs on a clean verdict for the name, like any script bundle without findings", async () => {
+  it("a directive whose target is not shipped also needs a verdict for this exact tree", async () => {
     const r = await modes(UNRESOLVED_DIRECTIVE);
-    expect(r.C).toBe(0);
-    // Platform clean for the name: the unverified rule covers only a missing verdict (AC-05).
+    // DCI-015 is a review finding even in a reference doc.
+    expect([r.A, r.B, r.C]).toEqual([3, 0, 3]);
   });
 
   it("AD-001 still fires on a run step sequenced after a result (no principled narrowing)", async () => {

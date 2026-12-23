@@ -34,6 +34,8 @@ describe("runTargets", () => {
     ["import data from './table.txt';", "./table.txt"],
     ["await import('../x/y.cfg')", "../x/y.cfg"],
     ["runpy.run_path('lib/a.txt')", "lib/a.txt"],
+    ["require('../references/notes.md')", "../references/notes.md"],
+    ["require('./icons/logo.svg')", "./icons/logo.svg"],
   ])("finds the target in %s", (text, target) => {
     expect(runTargets(text)).toContain(target);
   });

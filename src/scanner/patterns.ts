@@ -50,6 +50,13 @@ export interface ScanFinding {
   /** Original pattern severity when context rules lowered it. */
   downgradedFrom?: PatternSeverity;
   /**
+   * HIGH or CRITICAL just before a markdown code-block downgrade (a fenced
+   * block line, or an inline code span on one) lowered it. The install gate
+   * treats such a finding as a review finding; the score and the listing
+   * keep the lowered severity.
+   */
+  fencedFrom?: PatternSeverity;
+  /**
    * Matches folded into this finding, when more than one: the same pattern,
    * line and severity, plus any findings folded in past the caps.
    */
@@ -1118,6 +1125,7 @@ export function scanContent(rawContent: string, opts: ScanContentOptions = {}): 
           if (!remote && (nonJsEvalFile || (fenceLang !== undefined && NON_JS_EVAL_FENCE.test(fenceLang)))) severity = "info";
         }
 
+        const beforeFence = severity;
         // Downgrade documentation-safe patterns inside fenced code blocks
         if (
           DOCUMENTATION_SAFE_PATTERNS.has(pattern.id) &&
@@ -1135,9 +1143,13 @@ export function scanContent(rawContent: string, opts: ScanContentOptions = {}): 
           if (insideSpan(spans, match.index, match.index + match[0].length)) severity = "info";
         }
 
+        const fencedFrom = kind === "markdown" && severity !== beforeFence && fencedLines.has(lineIdx) &&
+          (beforeFence === "critical" || beforeFence === "high") ? beforeFence : undefined;
+
         const prior = folded?.get(severity);
         if (prior) {
           prior.occurrences = (prior.occurrences ?? 1) + 1;
+          if (fencedFrom && !prior.fencedFrom) prior.fencedFrom = fencedFrom;
           continue;
         }
 
@@ -1153,6 +1165,7 @@ export function scanContent(rawContent: string, opts: ScanContentOptions = {}): 
           patternName: pattern.name,
           severity,
           ...(severity !== pattern.severity ? { downgradedFrom: pattern.severity } : {}),
+          ...(fencedFrom ? { fencedFrom } : {}),
           category: pattern.category,
           match: match[0],
           lineNumber: lineIdx + 1,

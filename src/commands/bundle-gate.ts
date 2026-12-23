@@ -10,7 +10,8 @@
 //     or executable, a directive that runs flagged code). Refused unless
 //     --force.
 //   - review: any other HIGH or CRITICAL finding, in any file, reference
-//     docs included. It does not refuse by itself: the install goes ahead
+//     docs included, and one a markdown code block lowered to info for the
+//     score (ScanFinding.fencedFrom). It does not refuse by itself: the install goes ahead
 //     when verified-skill.com approved exactly this Git tree, and otherwise
 //     goes through the unverified decision (install-trust.ts settleBundle).
 //   - listed: MEDIUM or lower findings. Printed, never refused.
@@ -84,17 +85,30 @@ const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2
 
 type FileFinding = BundleScanResult["files"][number]["findings"][number];
 
-function describeFindings(findings: readonly ScanFinding[]): string[] {
-  return [...findings]
-    .filter((f) => f.severity !== "info")
-    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
-    .map((f) => `${f.patternId} [${f.severity}] ${f.patternName}${f.lineNumber ? ` (line ${f.lineNumber})` : ""}`);
+/** The severity the gate weighs: a fenced HIGH or CRITICAL keeps its pre-fence severity. */
+function gateSeverity(f: Pick<ScanFinding, "severity" | "fencedFrom">): ScanFinding["severity"] {
+  return f.severity === "info" && f.fencedFrom ? f.fencedFrom : f.severity;
 }
 
-/** Which group a finding above info falls in (see the header). */
+function describeFindings(findings: readonly ScanFinding[]): string[] {
+  return [...findings]
+    .filter((f) => gateSeverity(f) !== "info")
+    .sort((a, b) => SEVERITY_ORDER[gateSeverity(a)] - SEVERITY_ORDER[gateSeverity(b)])
+    .map((f) =>
+      `${f.patternId} [${gateSeverity(f)}${f.severity === "info" && f.fencedFrom ? " in a code block" : ""}] ${f.patternName}` +
+      `${f.lineNumber ? ` (line ${f.lineNumber})` : ""}`);
+}
+
+/**
+ * Which group a finding falls in (see the header), or null for one the gate
+ * ignores (info). A HIGH or CRITICAL finding the markdown code-block context
+ * lowered to info (`fencedFrom`) is a review finding here: a fence does not
+ * stop an agent from running the line. Its score and listing stay lowered.
+ */
 export function findingGroup(
-  f: Pick<ScanFinding, "patternId" | "severity" | "category" | "match">,
-): "blocking" | "review" | "listed" | "shape" {
+  f: Pick<ScanFinding, "patternId" | "severity" | "category" | "match" | "fencedFrom">,
+): "blocking" | "review" | "listed" | "shape" | null {
+  if (f.severity === "info") return f.fencedFrom ? "review" : null;
   if (isHardFailFinding(f)) return "blocking";
   if (SHAPE_ONLY_IDS.has(f.patternId)) return "shape";
   return f.severity === "critical" || f.severity === "high" ? "review" : "listed";
@@ -105,7 +119,7 @@ export function findingGroup(
  * SKILL.md, so any HIGH or CRITICAL finding outside the hard-fail set.
  */
 export function commandReviewFindings(content: string): string[] {
-  const findings = runTier1Scan(content).findings.filter((f) => f.severity !== "info" && findingGroup(f) === "review");
+  const findings = runTier1Scan(content).findings.filter((f) => findingGroup(f) === "review");
   return describeFindings(findings);
 }
 
@@ -153,9 +167,8 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
   for (const file of scan.files) {
     const groups = { blocking: [] as FileFinding[], review: [] as FileFinding[], listed: [] as FileFinding[] };
     for (const f of file.findings) {
-      if (f.severity === "info") continue;
       const group = findingGroup(f);
-      if (group !== "shape") groups[group].push(f);
+      if (group !== null && group !== "shape") groups[group].push(f);
     }
     if (groups.blocking.length > 0) blocking.push({ path: file.path, findings: describeFindings(groups.blocking) });
     if (groups.review.length > 0) review.push({ path: file.path, findings: describeFindings(groups.review) });

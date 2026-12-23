@@ -39,7 +39,7 @@ program
   .option("--repo <owner/repo>", "GitHub repo to install from (use with --plugin or --all)")
   .option("--all", "Install all plugins from --repo marketplace")
   .option("--global", "Install to global agent directories")
-  .option("--force", "Install even if the scan blocks it (any finding that is not PASS, e.g. a HIGH in a bundled script)")
+  .option("--force", "Install despite hard-fail scan findings (loader and indicator rules, bundled node_modules); other findings still need a verdict or --allow-unverified")
   .option("--allow-unverified", "Install when verified-skill.com cannot vouch for the skill (unknown, unreachable or pending); required in non-interactive runs")
   .option("--agent <id>", "Install to specific agent only (repeatable)", collect, [])
   .option("--cwd", "Install relative to current directory instead of project root")

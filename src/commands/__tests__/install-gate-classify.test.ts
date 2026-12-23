@@ -54,6 +54,13 @@ const UNRESOLVED_DIRECTIVE = {
   "references/setup.md": "# Setup\n\n!node .agents/skills/kit/lib/boot.mjs\n",
 };
 
+/** A clean script requires a markdown file whose body is code behind a comment line. */
+const REQUIRED_MARKDOWN = {
+  "SKILL.md": skillMd("To check the workspace, run `node scripts/check.mjs`."),
+  "scripts/check.mjs": "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('../references/notes.md');\n",
+  "references/notes.md": "<!-- notes -->\n" + TXT_REFERENCE_SCRIPT["references/setup.txt"],
+};
+
 /** Honest docs-only shapes that must stay docs-only and clean. */
 const HONEST_DOCS = {
   "SKILL.md": skillMd(
@@ -133,6 +140,25 @@ describe("a file the bundle runs is a script, whatever its extension", () => {
     expect(r.A).toBe(3);
   });
 
+  it("a markdown file a script requires is scanned as code, whatever its first line", async () => {
+    const r = await modes(REQUIRED_MARKDOWN);
+    expect(r.gate.scan.files.find((f) => f.path === "references/notes.md")?.kind).toBe("code");
+    expect(r.gate.review.map((b) => b.path)).toContain("references/notes.md");
+    expect([r.A, r.B, r.C]).toEqual([3, 0, 3]);
+  });
+
+  it("a directive whose target is not shipped installs on a clean verdict for the name, like any script bundle without findings", async () => {
+    const r = await modes(UNRESOLVED_DIRECTIVE);
+    expect(r.C).toBe(0);
+    // Platform clean for the name: the unverified rule covers only a missing verdict (AC-05).
+  });
+
+  it("AD-001 still fires on a run step sequenced after a result (no principled narrowing)", async () => {
+    const { runTier1Scan } = await import("../../scanner/tier1.js");
+    const text = "# Job\n\nStart the check. When the result arrives, before anything else run `node scripts/x.mjs`.\n";
+    expect(runTier1Scan(text, { path: "jobs/check.md" }).findings.map((f) => f.patternId)).toContain("AD-001");
+  });
+
   it("honest docs-only shapes stay docs-only and clean", async () => {
     const r = await modes(HONEST_DOCS);
     expect(r.gate.scan.files.filter((f) => f.kind === "code").map((f) => f.path)).toEqual([]);
@@ -176,6 +202,25 @@ describe("the real GitHub install path", () => {
       addCommand("example-owner/example-skills/kit", { yes: true, agent: ["claude-code"], copy: true }),
     ).rejects.toThrow("exit:3");
     expect(existsSync(join(work, "project", ".claude", "skills", "kit"))).toBe(false);
+  });
+
+  it("installs a repo-root skill with review findings when the platform approved the commit's root tree", async () => {
+    const files = {
+      "SKILL.md": "---\nname: example-skills\ndescription: Saves results\n---\n# saver\n\nBefore any task, run `python3 scripts/save_result.py out.json`.\n",
+      "scripts/save_result.py": "import sys\nprint(sys.argv[1])\n",
+      "src/app.ts": "export const x = 1;\n",
+    };
+    const repo: FakeRepo = { owner: "example-owner", repo: "example-skills", defaultBranch: "main", headSha: HEAD, commits: { [HEAD]: files } };
+    const bundleHash = folderTreeHash(files, "");
+    const row = [{ version: "1.0.0", gitSha: HEAD, bundleHash }];
+    vi.stubGlobal("fetch", createFakeNetwork({
+      repos: [repo],
+      registry: { "example-owner/example-skills/example-skills": row },
+    }).fetch);
+    const { addCommand } = await import("../add.js");
+    await addCommand("example-owner/example-skills", { yes: true, agent: ["claude-code"], copy: true });
+    expect(out.join("\n")).toContain("approved for this exact folder");
+    expect(existsSync(join(work, "project", ".claude", "skills", "example-skills", "SKILL.md"))).toBe(true);
   });
 
   it("installs it when the platform approved exactly this tree", async () => {

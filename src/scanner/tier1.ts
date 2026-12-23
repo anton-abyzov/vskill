@@ -12,6 +12,7 @@ import {
 import { ADVISORY_IDS } from "./judge-guard.js";
 import type { ContentKind } from "./loader-rules.js";
 import { AGENT_DIRECTIVE_RULE_IDS } from "./frontmatter-rules.js";
+import { isInstructionDoc, looksLikeCode } from "./script-kind.js";
 
 // ---- Types ----------------------------------------------------------------
 
@@ -56,13 +57,17 @@ const DIRECTIVE_IDS: ReadonlySet<string> = new Set(AGENT_DIRECTIVE_RULE_IDS);
 const CODE_EXTENSIONS = /\.(?:sh|bash|zsh|fish|ksh|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|ps1|psm1|bat|cmd|vbs|lua|tcl|applescript|command)$/i;
 
 /**
- * "code" for a script (by extension or a `#!` first line), else "markdown".
- * Docs, data and agent rules files are all read as markdown.
+ * "code" for a script: by extension, a `#!` first line, or text that reads as
+ * code (script-kind.ts looksLikeCode) in a file that is not an instruction
+ * doc (SKILL.md, agent rules files, agents/ and commands/ markdown). Docs,
+ * data and agent rules files are read as markdown. A file the bundle runs or
+ * loads is code too; only the bundle scan knows that (bundle-scan.ts).
  */
 export function contentKindFor(path: string, content?: string): ContentKind {
   if (CODE_EXTENSIONS.test(path)) return "code";
-  if (content !== undefined && content.startsWith("#!")) return "code";
-  return "markdown";
+  if (content === undefined) return "markdown";
+  if (content.startsWith("#!")) return "code";
+  return !isInstructionDoc(path) && looksLikeCode(content) ? "code" : "markdown";
 }
 
 export interface Tier1Options {

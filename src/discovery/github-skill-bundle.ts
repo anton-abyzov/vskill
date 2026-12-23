@@ -18,8 +18,13 @@
 //
 // The same listing carries the folder's Git tree SHA and each file's blob id.
 // Every download is checked against its blob id; `treeSha` is reported only
-// when the listing was complete, read at a commit, and every file matched, so
-// it names exactly the files that were installed (see bundleTreeHash).
+// when the files were read at a commit and every installed file matched a
+// blob id listed at that commit. It is the tree the platform hashes (its
+// bundle hash): the skill folder, or the commit's root tree for a skill at
+// the repository root. A degraded install (over a limit, or a truncated
+// listing) still reports the folder's tree, read from the Git trees API, not
+// from file contents: the installed files are then a subset of that tree.
+// When no tree SHA can be given, `treeShaGap` says why (see treeHashGap).
 // ---------------------------------------------------------------------------
 
 import { createHash } from "node:crypto";
@@ -74,14 +79,17 @@ export interface GitHubSkillBundle {
    */
   degraded?: string;
   /**
-   * Git tree SHA of the skill folder at the commit read, when the listing was
-   * complete, `ref` was a commit SHA and every downloaded file matched its
-   * blob id. Absent for a folder at the repo root (the CLI does not read the
-   * whole repository), a branch ref, or a degraded bundle.
+   * Git tree SHA the platform's bundle hash names, when `ref` was a commit
+   * SHA and every downloaded file matched a blob id listed at that commit:
+   * the skill folder's tree, or the commit's root tree for a skill at the
+   * repository root (whose installed files are then a subset of it, as for a
+   * degraded bundle). Absent for a branch ref or when a file did not match.
    */
   treeSha?: string;
   /** Blob id of the folder's SKILL.md in that listing. */
   skillMdBlobSha?: string;
+  /** Why `treeSha` is absent, for the unverified message. */
+  treeShaGap?: string;
 }
 
 /** Hard failure: never install. */
@@ -145,9 +153,10 @@ async function listTree(
   repo: string,
   ref: string,
   dir: string,
+  recursive = true,
 ): Promise<TreeListing | null> {
-  const treeish = encodeURIComponent(`${ref}:${dir}`);
-  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${treeish}?recursive=1`;
+  const treeish = encodeURIComponent(dir ? `${ref}:${dir}` : ref);
+  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${treeish}${recursive ? "?recursive=1" : ""}`;
   let res: Response;
   try {
     res = await fetchImpl(url, { headers: { Accept: "application/vnd.github+json" } });
@@ -186,11 +195,11 @@ async function listStandardFoldersViaContents(
       const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`;
       const res = await fetchImpl(url, { headers: { Accept: "application/vnd.github.v3+json" } });
       if (!res.ok) continue;
-      const entries = (await res.json()) as Array<{ name: string; type?: string; size?: number }>;
+      const entries = (await res.json()) as Array<{ name: string; type?: string; size?: number; sha?: string }>;
       if (!Array.isArray(entries)) continue;
       for (const e of entries) {
         if (e.type !== "file") continue;
-        out.push({ path: `${dir}/${e.name}`, mode: "100644", type: "blob", size: e.size });
+        out.push({ path: `${dir}/${e.name}`, mode: "100644", type: "blob", size: e.size, sha: e.sha });
       }
     } catch {
       // folder missing or API unavailable: nothing from it
@@ -330,6 +339,13 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
       skillMdBlobSha = listing.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
       collectBlobs(listing.entries, "", blobs, skipped);
     } else {
+      // A skill at the repository root bundles the repository: the platform
+      // hashes the commit's root tree. One non-recursive listing reads it.
+      if (isFullSha(ref)) {
+        const root = await listTree(fetchImpl, owner, repo, ref, "", false).catch(() => null);
+        folderTreeSha = root?.sha;
+        skillMdBlobSha = root?.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
+      }
       for (const dir of standardDirs) {
         const listing = await listTree(fetchImpl, owner, repo, ref, dir);
         if (listing) collectBlobs(listing.entries, dir, blobs, skipped);
@@ -340,6 +356,13 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   } catch (err) {
     if (!(err instanceof SkillBundleDegrade)) throw err;
     degraded = err.message;
+    // The folder's tree, read from the trees API when the recursive listing
+    // gave none (truncated or failed): one non-recursive listing.
+    if (!folderTreeSha && isFullSha(ref)) {
+      const top = await listTree(fetchImpl, owner, repo, ref, skillDir, false).catch(() => null);
+      folderTreeSha = top?.sha;
+      skillMdBlobSha = top?.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
+    }
     // 2. Degraded install: SKILL.md plus the standard folders, capped.
     const candidates = listed
       ? listed.filter((b) => standardDirs.some((d) => b.path.startsWith(`${d}/`)))
@@ -436,7 +459,13 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   const fileList = ["SKILL.md", ...Object.keys(files)].sort();
   const bundle: GitHubSkillBundle = { files, executables, fileList, skipped, totalBytes };
   if (degraded) bundle.degraded = degraded;
-  if (!degraded && skillDir && isFullSha(ref) && blobsMatch && isFullSha(folderTreeSha)) {
+  if (!isFullSha(ref)) {
+    bundle.treeShaGap = `the files were read from ${ref}, a branch or tag, not a commit`;
+  } else if (!blobsMatch) {
+    bundle.treeShaGap = "a downloaded file did not match the blob id GitHub listed for it";
+  } else if (!isFullSha(folderTreeSha)) {
+    bundle.treeShaGap = `GitHub did not return the ${skillDir ? "folder's" : "repository's root"} tree at that commit`;
+  } else {
     bundle.treeSha = folderTreeSha.toLowerCase();
     if (isFullSha(skillMdBlobSha)) bundle.skillMdBlobSha = skillMdBlobSha.toLowerCase();
   }
@@ -452,7 +481,17 @@ export function bundleTreeHash(
   bundle: Pick<GitHubSkillBundle, "treeSha" | "skillMdBlobSha">,
   skillMd: string | undefined,
 ): string | null {
-  if (!bundle.treeSha || !bundle.skillMdBlobSha || skillMd === undefined) return null;
-  if (gitBlobSha(skillMd) !== bundle.skillMdBlobSha) return null;
-  return toGitTreeHash(bundle.treeSha);
+  return treeHashGap(bundle, skillMd) === null ? toGitTreeHash(bundle.treeSha!) : null;
+}
+
+/** Why bundleTreeHash gives no hash for this bundle and SKILL.md; null when it gives one. */
+export function treeHashGap(
+  bundle: Pick<GitHubSkillBundle, "treeSha" | "skillMdBlobSha" | "treeShaGap">,
+  skillMd: string | undefined,
+): string | null {
+  if (!bundle.treeSha) return bundle.treeShaGap ?? "the folder's Git tree is unknown";
+  if (!bundle.skillMdBlobSha) return "GitHub listed no SKILL.md blob id in that tree";
+  if (skillMd === undefined) return "no SKILL.md was read";
+  if (gitBlobSha(skillMd) !== bundle.skillMdBlobSha) return "the SKILL.md being installed is not the one in that tree";
+  return null;
 }

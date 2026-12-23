@@ -18,6 +18,7 @@
 
 import {
   bundleTreeHash,
+  treeHashGap,
   fetchGitHubSkillBundle,
   SkillBundleError,
   type FetchSkillBundleArgs,
@@ -77,6 +78,8 @@ export type PreparedBundle =
        * hash; null when the install cannot be tied to one tree (see bundleTreeHash).
        */
       treeHash: string | null;
+      /** Why treeHash is null (github-skill-bundle.ts treeHashGap); null when it is set. */
+      treeHashGap: string | null;
       gate: BundleGateResult;
     }
   | { ok: false; verdict: "BUNDLE_ERROR" | "FAIL"; message: string };
@@ -140,5 +143,8 @@ export async function prepareGitHubSkillBundle(
       fileList: bundle.fileList.filter((p) => !dropped.has(p)),
     };
   }
-  return { ok: true, bundle, bundleSha: gate.bundleSha, treeHash: bundleTreeHash(bundle, args.skillMd), gate };
+  return {
+    ok: true, bundle, bundleSha: gate.bundleSha,
+    treeHash: bundleTreeHash(bundle, args.skillMd), treeHashGap: treeHashGap(bundle, args.skillMd), gate,
+  };
 }

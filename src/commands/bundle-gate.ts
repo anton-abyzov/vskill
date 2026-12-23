@@ -17,6 +17,10 @@
 //     unverified decision (install-trust.ts settleBundle).
 //   - listed: MEDIUM or lower findings, and findings in markdown reference
 //     files. Printed, never refused.
+// A file the bundle runs or loads, or whose text reads as code, is a script
+// whatever its extension or folder (scanner/script-kind.ts): never a
+// reference, and the bundle is not docs-only. Neither is a bundle with a
+// directive whose target it does not ship.
 // Agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...) are reported
 // and never installed; a file flagged only for being one does not block.
 //
@@ -169,8 +173,10 @@ const SCRIPT_LIKE_NAMES = new Set(["makefile", "dockerfile", "justfile", "rakefi
 /**
  * What the local scan can say about a bundle when the platform has no
  * verdict. `docsOnly` holds when every file is text the scanner reads as
- * prose (or plain media), nothing has the executable bit, and there is no
- * node_modules folder, archive or agent rules file. `clean` holds when no
+ * prose (or plain media), no file is run or loaded by another, nothing has
+ * the executable bit, no directive runs something the bundle does not ship,
+ * and there is no node_modules folder, archive or agent rules file. `clean`
+ * holds when no directive target is missing and no
  * file has a blocking or review finding and nothing was forced past the gate;
  * listed findings (medium or lower, markdown references) do not count.
  */
@@ -191,6 +197,11 @@ export function bundleFacts(gate: BundleGateResult, executables: readonly string
   const flagged = new Set([...gate.blocking, ...review].map((b) => b.path));
   const exec = new Set(executables.map(normalizeBundlePath));
   const binary = new Set(gate.binaryPaths ?? []);
+  for (const u of gate.scan.unresolvedDirectives ?? []) {
+    docsOnly = false;
+    clean = false;
+    reasons.push(`${u.path} (${u.ruleId} runs ${u.target}, not in the bundle)`);
+  }
   for (const file of gate.scan.files) {
     const path = file.path;
     const segments = path.split(/\/|!\//);

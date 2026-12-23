@@ -14,7 +14,7 @@ import type { ParsedSource } from "../resolvers/source-resolver.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
-import { bundleTreeHash, fetchGitHubSkillBundle } from "../discovery/github-skill-bundle.js";
+import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 
 export interface FetchResult {
@@ -69,6 +69,8 @@ export interface FetchedBundle {
   degraded?: string;
   /** `git-tree:<sha>` of the folder when it can be compared with the registry (see bundleTreeHash). */
   treeHash?: string;
+  /** Why there is no treeHash (github-skill-bundle.ts treeHashGap). */
+  treeHashGap?: string;
 }
 
 // githubFetch carries the same token resolution as install (VSKILL_GITHUB_TOKEN,
@@ -245,6 +247,7 @@ export async function fetchGitHubSourceBundle(
     skillMdPath: fetched.skillMdPath,
   });
   const treeHash = bundleTreeHash(bundle, fetched.content);
+  const treeHashGap = treeHash ? null : treeHashGapOf(bundle, fetched.content);
   return {
     files: bundle.files,
     executables: bundle.executables,
@@ -252,6 +255,7 @@ export async function fetchGitHubSourceBundle(
     bundleSha: computeBundleSha({ "SKILL.md": fetched.content, ...bundle.files }),
     ...(bundle.degraded ? { degraded: bundle.degraded } : {}),
     ...(treeHash ? { treeHash } : {}),
+    ...(treeHashGap ? { treeHashGap } : {}),
   };
 }
 

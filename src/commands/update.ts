@@ -360,6 +360,7 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
   const settled = await settleBundle(gateArgs, verdict, gate, {
     executables: args.bundle.executables,
     treeHash: args.bundle.treeHash,
+    treeHashGap: args.bundle.treeHashGap,
     lookup: args.pin.lookup,
     platformOk: raw.state === "ok",
   });

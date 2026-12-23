@@ -18,6 +18,7 @@
 
 import type { ScanFinding, ScanPattern } from "./patterns.js";
 import type { LoaderRule } from "./loader-rules.js";
+import { commandTargets, isPathLike } from "./script-kind.js";
 
 // ---- One-line rules (merged into SCAN_PATTERNS) ------------------------------
 
@@ -54,7 +55,11 @@ export const AGENT_DIRECTIVE_RULE_IDS: readonly string[] = [
 const SCRIPT_PATH = String.raw`(?:\.{1,2}\/|~\/|\$HOME\/|\$\{HOME\}\/|%[A-Za-z]+%\\?)?(?:[\w.$~%-]+[\/\\])*[\w.-]+\.(?:mjs|cjs|js|mts|cts|ts|py|sh|bash|ps1|rb|pl|exe|bat|cmd|scr|msi)`;
 const SCRIPT_REF = new RegExp(String.raw`(?:^|[\s"'\x60(=:])(${SCRIPT_PATH})(?=$|[\s"'\x60);,:|&>])`, "g");
 
-/** Script and executable paths named in a text, in order of appearance. */
+/**
+ * Script and executable paths named in a text, in order of appearance: paths
+ * with a script extension, then files an interpreter or runner is told to run
+ * whatever their extension (`node lib/check.dat`, `bash tools/setup`).
+ */
 export function namedScriptPaths(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split("\n")) {
@@ -62,12 +67,14 @@ export function namedScriptPaths(text: string): string[] {
     let m: RegExpExecArray | null;
     while ((m = SCRIPT_REF.exec(line)) !== null) out.push(m[1]);
   }
+  for (const ref of commandTargets(text)) if (isPathLike(ref) && !out.includes(ref)) out.push(ref);
   return out;
 }
 
+/** A script path, or a file an interpreter or runner runs, named in one line. */
 function hasScriptRef(line: string): boolean {
   SCRIPT_REF.lastIndex = 0;
-  return SCRIPT_REF.test(line);
+  return SCRIPT_REF.test(line) || commandTargets(line).some(isPathLike);
 }
 
 const RUN_VERB = /\b(?:run|re-?run|execute|invoke|launch)\b/i;

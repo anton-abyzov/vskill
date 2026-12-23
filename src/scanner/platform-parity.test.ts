@@ -60,6 +60,12 @@ const SHARED_FRAGMENTS: Record<string, string[]> = {
   "judge-guard.ts": ["LOADER_FAMILY_RE", "CODE_RULE_RE", "HARD_FAIL_RULE_IDS"],
 };
 
+/**
+ * Modules copied byte for byte (no imports). Checked once the platform has
+ * the file; until the port lands it is skipped.
+ */
+const SHARED_MODULES = ["script-kind.ts", "loader-indicators.ts", "package-scripts.ts"];
+
 /** Functions that must read the same in both repositories, by file. */
 const SHARED_FUNCTIONS: Record<string, string[]> = {
   "judge-guard.ts": ["isHardFailFinding", "hardFailIds"],
@@ -168,6 +174,15 @@ describe.skipIf(!platformDir)("shared scanner rules match the platform", () => {
         if (!p || !c) drift.push(`${file} ${name} missing from ${p ? "CLI" : "platform"}`);
         else if (c !== p) drift.push(`${file} ${name}`);
       }
+    }
+    expect(drift).toEqual([]);
+  });
+
+  it("modules shared byte for byte are identical where the platform has them", () => {
+    const drift: string[] = [];
+    for (const file of SHARED_MODULES) {
+      if (!existsSync(join(platformDir!, file))) continue;
+      if (read(platformDir!, file) !== read(HERE, file)) drift.push(file);
     }
     expect(drift).toEqual([]);
   });

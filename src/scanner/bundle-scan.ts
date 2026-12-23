@@ -13,6 +13,13 @@
 //
 // Zip archives inside the bundle are opened (bounded) and their files scanned
 // as `<archive>!/<entry>`.
+//
+// A file is scanned as code when its extension or text says so (tier1.ts
+// contentKindFor) or when another text file of the bundle runs or loads it
+// (script-kind.ts namedScriptFiles), whatever its extension or folder. An
+// instruction doc (SKILL.md, agent rules, agents/ and commands/ markdown)
+// that the bundle runs is scanned both ways. A directive rule whose target
+// the bundle does not ship is reported in `unresolvedDirectives`.
 // ---------------------------------------------------------------------------
 
 import { inflateRawSync } from "node:zlib";
@@ -20,6 +27,7 @@ import { runTier1Scan, contentKindFor, type Tier1Result } from "./tier1.js";
 import type { PatternSeverity, ScanFinding, ScanVerdict } from "./patterns.js";
 import type { ContentKind, LoaderRule } from "./loader-rules.js";
 import { namedScriptPaths } from "./frontmatter-rules.js";
+import { isInstructionDoc, namedScriptFiles, resolveBundleRef } from "./script-kind.js";
 
 // ---- Types ----------------------------------------------------------------------
 
@@ -57,6 +65,11 @@ export interface BundleScanResult {
   mediumCount: number;
   lowCount: number;
   infoCount: number;
+  /**
+   * Directive findings (FM-001, AD-001, AD-002, DCI-015) whose target the
+   * bundle does not ship: something runs that no scan read.
+   */
+  unresolvedDirectives: Array<{ path: string; ruleId: string; target: string }>;
 }
 
 export interface BundleScanOptions {
@@ -287,12 +300,28 @@ function prepare(files: BundleFiles, state: PrepareState, depth: number, prefix:
   }
 }
 
-/** The bundle file a script reference points at, if the bundle ships it. */
-function shippedScript(ref: string, paths: readonly string[]): string | null {
-  const parts = normalizePath(ref).split("/").filter((s) => s !== "" && s !== "." && s !== "..");
-  if (parts.length === 0) return null;
-  const tail = parts.length >= 2 ? parts.slice(-2).join("/") : parts[0];
-  return paths.find((p) => p === tail || p.endsWith(`/${tail}`)) ?? null;
+const SEVERITY_DEDUCTION: Record<PatternSeverity, number> = { critical: 25, high: 15, medium: 8, low: 3, info: 0 };
+
+/**
+ * An instruction doc the bundle also runs: scanned as code and as markdown,
+ * findings merged (one per rule and line), the lower score kept.
+ */
+function scanBothWays(text: string, path: string, bundleHasScripts: boolean, codeRuleHit?: boolean): Tier1Result {
+  const code = runTier1Scan(text, { path, kind: "code", bundleHasScripts, codeRuleHit });
+  const prose = runTier1Scan(text, { path, kind: "markdown", bundleHasScripts, codeRuleHit });
+  const seen = new Set(code.findings.map((f) => `${f.patternId}:${f.lineNumber}`));
+  const extra = prose.findings.filter((f) => !seen.has(`${f.patternId}:${f.lineNumber}`));
+  const worse = prose.score < code.score ? prose : code;
+  const counts = { criticalCount: code.criticalCount, highCount: code.highCount, mediumCount: code.mediumCount, lowCount: code.lowCount, infoCount: code.infoCount };
+  let score = worse.score;
+  for (const f of extra) {
+    const n = f.occurrences ?? 1;
+    const key = `${f.severity}Count` as keyof typeof counts;
+    counts[key] += n;
+    if (worse === code) score = Math.max(0, score - SEVERITY_DEDUCTION[f.severity] * n);
+  }
+  if (counts.criticalCount > 0) score = Math.min(score, 49);
+  return { ...worse, ...counts, findings: [...code.findings, ...extra], score, verdict: verdictOf(score) };
 }
 
 const VERDICT_RANK: Record<ScanVerdict, number> = { PASS: 0, CONCERNS: 1, FAIL: 2 };
@@ -310,7 +339,19 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
   prepare(files, { inflateRaw: opts.inflateRaw ?? defaultInflateRaw, archiveBudget: MAX_ARCHIVE_BYTES, out: prepared }, 0, "");
   prepared.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const paths = prepared.map((f) => f.path);
-  const bundleHasScripts = prepared.some((f) => f.text !== null && contentKindFor(f.path, f.text) === "code");
+  // Files another file runs or loads are scripts, whatever their extension.
+  const named = namedScriptFiles(prepared.filter((f) => f.text !== null).map((f) => ({ path: f.path, text: f.text! })));
+  const ownKind = new Map(prepared.map((f) => [f.path, f.text === null ? null : contentKindFor(f.path, f.text)]));
+  const kindOf = (file: PreparedFile): ContentKind | "binary" =>
+    file.text === null ? "binary" : named.has(file.path) ? "code" : (ownKind.get(file.path) as ContentKind);
+  /** Run by the bundle but read by the agent too: scanned both ways. */
+  const bothWays = (file: PreparedFile): boolean =>
+    named.has(file.path) && ownKind.get(file.path) === "markdown" && isInstructionDoc(file.path);
+  const bundleHasScripts = prepared.some((f) => kindOf(f) === "code");
+  const scanFile = (file: PreparedFile, codeRuleHit?: boolean): Tier1Result =>
+    bothWays(file)
+      ? scanBothWays(file.text!, file.path, bundleHasScripts, codeRuleHit)
+      : runTier1Scan(file.text!, { path: file.path, kind: kindOf(file) as ContentKind, bundleHasScripts, codeRuleHit });
 
   // Shape rules.
   const nodeModulesRoots = new Set<string>();
@@ -336,7 +377,7 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
   // Per-file Tier 1.
   const scanned = prepared.map((file) => ({
     file,
-    result: file.text === null ? null : runTier1Scan(file.text, { path: file.path, bundleHasScripts }),
+    result: file.text === null ? null : scanFile(file),
   }));
 
   // BND-004: a directive names a shipped script and code rules fire somewhere.
@@ -347,13 +388,13 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
   // FM-002: a broad shell grant is HIGH when a code rule fires in the bundle:
   // a loader or indicator rule anywhere, or a HIGH or CRITICAL finding in a script.
   const codeRuleHit = codeHit || scanned.some(({ file, result }) =>
-    file.text !== null && contentKindFor(file.path, file.text) === "code" &&
+    kindOf(file) === "code" &&
     result?.findings.some((f) => f.severity === "high" || f.severity === "critical"),
   );
   if (codeRuleHit) {
     for (const entry of scanned) {
       if (entry.file.text === null || !entry.result?.findings.some((f) => f.patternId === "FM-002")) continue;
-      entry.result = runTier1Scan(entry.file.text, { path: entry.file.path, bundleHasScripts, codeRuleHit: true });
+      entry.result = scanFile(entry.file, true);
     }
   }
   if (codeHit) {
@@ -361,11 +402,29 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
       if (!result || file.text === null) continue;
       const directive = result.findings.find((f) => f.severity !== "info" && DIRECTIVE_IDS.has(f.patternId));
       if (!directive) continue;
-      const target = namedScriptPaths(file.text).map((ref) => shippedScript(ref, paths)).find((p) => p !== null);
+      const target = namedScriptPaths(file.text).map((ref) => resolveBundleRef(ref, file.path, paths)).find((p) => p !== null);
       if (target) {
         file.bundleFindings.push(
           bundleFinding("BND-004", file.path, `${directive.patternId} runs ${target}`, directive.lineNumber, directive.context),
         );
+      }
+    }
+  }
+
+  // Directives whose target the bundle does not ship: the target on the
+  // finding's own line, else any the file names.
+  const unresolvedDirectives: BundleScanResult["unresolvedDirectives"] = [];
+  for (const { file, result } of scanned) {
+    if (!result || file.text === null) continue;
+    for (const f of result.findings) {
+      if (f.severity === "info" || !DIRECTIVE_IDS.has(f.patternId)) continue;
+      const onLine = namedScriptPaths(f.context ?? "");
+      const refs = onLine.length > 0 ? onLine : namedScriptPaths(file.text);
+      for (const ref of refs) {
+        if (resolveBundleRef(ref, file.path, paths) !== null) continue;
+        if (!unresolvedDirectives.some((u) => u.path === file.path && u.target === ref)) {
+          unresolvedDirectives.push({ path: file.path, ruleId: f.patternId, target: ref });
+        }
       }
     }
   }
@@ -378,11 +437,11 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
     ];
     let score = result?.score ?? 100;
     for (const f of file.bundleFindings) {
-      score = Math.max(0, score - ({ critical: 25, high: 15, medium: 8, low: 3, info: 0 } as Record<PatternSeverity, number>)[f.severity]);
+      score = Math.max(0, score - SEVERITY_DEDUCTION[f.severity]);
       if (f.severity === "critical") score = Math.min(score, 49);
       if (f.severity === "high") score = Math.min(score, 79);
     }
-    const kind = file.text === null ? "binary" : contentKindFor(file.path, file.text);
+    const kind = kindOf(file);
     return { path: file.path, kind, result, findings, verdict: verdictOf(score), score };
   });
 
@@ -413,5 +472,6 @@ export function runTier1BundleScan(files: BundleFiles, opts: BundleScanOptions =
     mediumCount: counts.medium,
     lowCount: counts.low,
     infoCount: counts.info,
+    unresolvedDirectives,
   };
 }

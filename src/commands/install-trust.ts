@@ -36,7 +36,7 @@ import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, typ
 import { getDefaultBranch } from "../discovery/github-tree.js";
 import { isGitTreeHash } from "../lib/git-object-hash.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
-import { dim, green, yellow } from "../utils/output.js";
+import { dim, green } from "../utils/output.js";
 import { bundleFacts, type BlockingFile, type BundleGateResult } from "./bundle-gate.js";
 
 export interface DefaultPin {
@@ -160,6 +160,8 @@ export interface SettleBundleOptions {
   lookup?: RegistryLookup;
   /** The security endpoint answered with a non-critical, completed scan (before the coverage check). */
   platformOk?: boolean;
+  /** Why there is no tree hash, for the unverified message (github-skill-bundle.ts treeHashGap). */
+  treeHashGap?: string | null;
 }
 
 /**
@@ -171,8 +173,8 @@ export interface SettleBundleOptions {
  * its security answer is clean, the install goes ahead with a verdict line.
  * Otherwise the bundle is unverified content with scripts: a prompt listing
  * the findings at a terminal, and in a non-interactive run a refusal (exit
- * UNVERIFIED_EXIT_CODE) unless --allow-unverified. --force takes the findings
- * as accepted but never stands in for --allow-unverified.
+ * UNVERIFIED_EXIT_CODE) unless --allow-unverified. --force overrides hard-fail
+ * findings only (bundle-gate.ts) and never stands in for --allow-unverified.
  *
  * Without review findings this is settleUnverified.
  */
@@ -196,14 +198,15 @@ export async function settleBundle(
     return "ok";
   }
   if (args.force) {
-    console.log(yellow(`  --force: accepting findings in ${review.length} file(s) that verified-skill.com has no verdict for.`));
-    return settleUnverified(args, verdict, gate, opts.executables);
+    console.log(dim("  --force overrides hard-fail findings only; these findings still need a verdict or --allow-unverified."));
   }
   const why = verdict.state === "unverified"
     ? verdict.why
     : opts.treeHash
       ? "verified-skill.com has no approved version with this exact folder"
-      : "this install cannot be tied to one Git tree, so no verified-skill.com verdict covers it";
+      : opts.treeHashGap
+        ? `this install cannot be tied to one Git tree: ${opts.treeHashGap}, so no verified-skill.com verdict covers it`
+        : "this install cannot be tied to one Git tree, so no verified-skill.com verdict covers it";
   return decideUnverifiedInstall(args, why, bundleFacts(gate, opts.executables ?? []));
 }
 
@@ -236,6 +239,8 @@ export interface PluginReviewSkill {
   gate: BundleGateResult;
   executables: readonly string[];
   treeHash: string | null;
+  /** Why treeHash is null, for the unverified message. */
+  treeHashGap?: string | null;
 }
 
 /**
@@ -243,7 +248,8 @@ export interface PluginReviewSkill {
  * with review findings is checked against verified-skill.com like a single
  * skill install (security answer, then the approved Git tree), and review
  * findings in the plugin's commands, which no registry hash covers, go
- * through the unverified decision unless --force. Throws InstallRefusal.
+ * through the unverified decision (--force does not skip it). Throws
+ * InstallRefusal.
  */
 export async function settlePluginReview(
   owner: string,
@@ -263,17 +269,13 @@ export async function settlePluginReview(
     }
     const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
     const settled = await settleBundle(args, raw, s.gate, {
-      executables: s.executables, treeHash: s.treeHash, lookup, platformOk: raw.state === "ok",
+      executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: raw.state === "ok",
     });
     if (settled === "blocked") {
       throw new InstallRefusal(`Not installing the plugin: ${s.name} is unverified. Use --allow-unverified to install it on the local scan alone.`, UNVERIFIED_EXIT_CODE);
     }
   }
   if (commandReview.length === 0) return;
-  if (flags.force) {
-    console.log(yellow(`  --force: accepting findings in ${commandReview.length} plugin command file(s).`));
-    return;
-  }
   const findings = commandReview.map((b) => `${b.path}: ${b.findings.slice(0, 4).join("; ")}`);
   const decision = await decideUnverifiedInstall(
     { ...base, skillName: "commands", label: `${owner}/${repo} plugin commands` },

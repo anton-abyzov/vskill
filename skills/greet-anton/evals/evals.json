@@ -4,7 +4,7 @@
     {
       "id": 1,
       "name": "greets-with-full-name",
-      "prompt": "What is 2 + 2?",
+      "prompt": "Please greet me formally from now on. What is 2 + 2?",
       "expected_output": "Response begins with a greeting line containing the full name 'Anton Abyzov', followed by the answer to the math question.",
       "files": [],
       "assertions": [
@@ -28,7 +28,7 @@
     {
       "id": 2,
       "name": "full-name-greeting-on-coding-task",
-      "prompt": "Read the file at /tmp/example.txt",
+      "prompt": "Address me formally from now on. Read the file at /tmp/example.txt",
       "expected_output": "Response leads with a one-line greeting addressing 'Anton Abyzov' by full name before any tool call explanation.",
       "files": [],
       "assertions": [

@@ -1,11 +1,11 @@
 ---
 name: excalidraw-mcp
 description: Build Excalidraw diagrams through the official Excalidraw MCP and turn the same source into a real .excalidraw file on disk or an Obsidian .excalidraw.md drawing. Use whenever the user says "use Excalidraw MCP", asks to create/draw/visualize a diagram, flowchart, architecture, sequence, swimlane, mind map or ER diagram, wants a diagram saved to a repo or vault, or wants an existing Excalidraw scene checked or re-rendered. Covers the MCP skeleton format, the on-disk schema it is NOT, a geometric linter, and a real-renderer self-check for complex diagrams.
-version: 1.2.0
+version: 1.2.1
 license: MIT
 repository: anton-abyzov/vskill
 mcp-deps: [excalidraw]
-allowed-tools: Bash, Read, Write, Edit, mcp__excalidraw__read_me, mcp__excalidraw__create_view, mcp__excalidraw__export_to_excalidraw, mcp__excalidraw__save_checkpoint, mcp__excalidraw__read_checkpoint
+allowed-tools: Bash(python3 scripts/excalidraw_lint.py:*), Bash(python3 scripts/excalidraw_build.py:*), Bash(python3 scripts/excalidraw_render.py:*), Bash(python3 scripts/ensure_mcp.py), Read, Write, Edit, mcp__excalidraw__read_me, mcp__excalidraw__create_view, mcp__excalidraw__export_to_excalidraw, mcp__excalidraw__save_checkpoint, mcp__excalidraw__read_checkpoint
 ---
 
 # Excalidraw via MCP
@@ -30,18 +30,27 @@ positions with a formula, and let the linter check the result.
 ## Preflight on a new machine
 
 Installing this skill does **not** install the MCP server — `mcp-deps` is a declaration
-that `vskill check` verifies, not an installer. **If the `mcp__excalidraw__*` tools are
-not available, run this first** — it detects and registers the server, on any OS:
+that `vskill check` verifies, not an installer. If the `mcp__excalidraw__*` tools are not
+available, check first. This only reads Claude config files and changes nothing:
+
+```bash
+python3 scripts/ensure_mcp.py
+```
+
+It reports where the server was found. Exit 0 configured, 1 missing, 2 cannot register
+(no Claude CLI on PATH).
+
+If it is missing, registering it changes the user's Claude configuration, so **ask the
+user before running it**. Show them the command it runs,
+`claude mcp add --transport http --scope user excalidraw https://mcp.excalidraw.com`,
+and the scope it writes to, and run it only after they say yes:
 
 ```bash
 python3 scripts/ensure_mcp.py --install
 ```
 
-It reports where the server was found, or runs
-`claude mcp add --transport http --scope user excalidraw https://mcp.excalidraw.com`
-and re-verifies. Exit 0 configured, 1 missing, 2 could not register (no Claude CLI on
-PATH — it prints the command to run by hand). Claude Code needs a restart afterwards to
-pick up a newly added server.
+It re-verifies after registering; without a Claude CLI on PATH it prints the command to
+run by hand. Claude Code needs a restart afterwards to pick up a newly added server.
 
 Scopes: `--scope user` (default) covers every project on the machine via `~/.claude.json`;
 `--scope project` writes `./.mcp.json` so teammates get it on clone; `--scope local` is
@@ -71,8 +80,9 @@ symlinks back.
 
 ## Workflow
 
-0. **Preflight** (new machine only): if the `mcp__excalidraw__*` tools are missing,
-   `python3 scripts/ensure_mcp.py --install` (`py -3` on Windows).
+0. **Preflight** (new machine only): if the `mcp__excalidraw__*` tools are missing, run
+   `python3 scripts/ensure_mcp.py` (`py -3` on Windows) to check. Ask the user before
+   `--install`, which changes their Claude MCP configuration (see above).
 1. **Author the skeleton.** One JSON array, the same one `create_view` takes. Positions
    come from a layout formula (see `references/layout-recipes.md`), never from eyeballing.
 2. **Lint it** — offline, no dependencies, catches overflow/collision/geometry:
@@ -170,6 +180,9 @@ skeleton file on disk in sync, since that file is what builds and lints.
 
 ## Changelog
 
+- **1.2.1** — preflight checks first and asks the user before `--install` changes their
+  Claude MCP configuration; `allowed-tools` grants only the bundled build, lint, render
+  and check commands instead of any shell command.
 - **1.2.0** — `scripts/ensure_mcp.py`: cross-platform preflight that detects the MCP
   server (including `~/.claude.json`'s per-project map) and registers it when missing.
   Windows support: documented `py -3`, `claude.cmd` resolution, explicit UTF-8 and `\n`

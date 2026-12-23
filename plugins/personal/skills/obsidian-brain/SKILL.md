@@ -6,10 +6,13 @@ allowed-tools:
   - Write
   - Glob
   - Grep
-  - Bash
+  - Bash(bash scripts/detect-changes.sh:*)
+  - Bash(bash scripts/update-index.sh:*)
+  - Bash(bash scripts/lint-check.sh:*)
+  - Bash(mv:*)
   - CronCreate
 metadata:
-  version: 1.4.0
+  version: 1.4.1
   category: productivity
   tags: obsidian, vault, wiki, knowledge-management, para, ingest, lint, cron, note-taking, second-brain
 ---

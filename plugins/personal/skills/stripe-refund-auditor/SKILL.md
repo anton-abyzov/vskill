@@ -1,7 +1,7 @@
 ---
 name: stripe-refund-auditor
 description: "DEPRECATED: Generator sample output, not a user skill; moved to e2e fixtures. Do not activate on any request; it only answers an explicit /stripe-refund-auditor invocation."
-allowed-tools: Bash, Read, Write
+allowed-tools: Read, Write
 mcp-deps: [stripe]
 secrets: [STRIPE_API_KEY]
 runtime-python: ">=3.10"

@@ -951,7 +951,7 @@ screen_y = 33 + toolbar_height + btn_rect['y'] + btn_rect['height'] / 2
 # e.g. screen_x ≈ 192, screen_y ≈ 1016 (33 menu + 87 toolbar + 896 viewport_y)
 
 # Step 7b: Click via cliclick (physical click lands, but API may still return Permission Denied)
-os.system(f"cliclick c:{int(screen_x)},{int(screen_y)}")
+subprocess.run(["cliclick", f"c:{int(screen_x)},{int(screen_y)}"], check=True)  # argument list, no shell
 ```
 
 **Step 8: Verify in a SEPARATE tab (MANDATORY — upload page gives no success signal)**

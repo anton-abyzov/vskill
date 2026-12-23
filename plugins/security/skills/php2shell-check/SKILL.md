@@ -1,12 +1,11 @@
 ---
 name: php2shell-check
 description: "Read-only exposure check and fix plan for php2shell, the October 2026 PHP emergency patch (CVE-2026-109618, CVE-2026-109619, unauthenticated RCE in every web SAPI). Runs a portable POSIX script that finds installed PHP binaries and versions, judges each against the fixed releases (8.2.35, 8.3.36, 8.4.27, 8.5.12, 8.6.0RC4), detects distro packages that may carry backports, scans the project (Dockerfile/compose php images, .php-version, .tool-versions, composer.json, setup-php) and checks the ini stopgaps. Activate when the user mentions 'php2shell', 'CVE-2026-109618', 'CVE-2026-109619', 'GHSA-w8hw-w9fx-j79w', 'GHSA-6wmf-4rv5-p3rp', 'is my PHP vulnerable', 'PHP emergency patch', 'PHP RCE October 2026', or asks whether a PHP server, container or project needs patching. Do NOT use it to test sites the user does not own."
-version: 0.1.0
+version: 0.1.1
 allowed-tools:
-  - Bash
   - Read
 metadata:
-  version: 0.1.0
+  version: 0.1.1
   category: security
   tags: security, php, php2shell, cve, php-fpm, mod_php, frankenphp, docker, patching, incident-response
 ---

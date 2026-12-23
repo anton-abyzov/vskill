@@ -1,10 +1,11 @@
 #!/bin/sh
-# Test harness for scripts/check.sh. POSIX sh, no dependencies.
+# Test harness for plugins/security/skills/php2shell-check/scripts/check.sh.
+# Kept outside the skill folder so installs do not ship it. POSIX sh, no dependencies.
 # Uses fake php / rpm / curl binaries on PATH and fixture repos in a temp dir.
-# Usage: sh tests/run.sh   (exit non-zero if any case fails)
+# Usage: sh test/skills/php2shell-check/run.sh   (exit non-zero if any case fails)
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)
-CHECK="$HERE/../scripts/check.sh"
+CHECK="$HERE/../../../plugins/security/skills/php2shell-check/scripts/check.sh"
 SHELL_BIN=${TEST_SHELL:-sh}
 T=$(mktemp -d 2>/dev/null || mktemp -d -t php2shell-test)
 trap 'rm -rf "$T"' EXIT INT TERM

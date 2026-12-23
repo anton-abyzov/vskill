@@ -4,11 +4,31 @@
 // the bare skill name answered 404, so a CRITICAL finding could never block
 // an install. Private repos are never looked up (the name must not leave the
 // machine).
+//
+// Two steps, because the second needs the local bundle scan:
+//
+// 1. platformSecurityVerdict, before anything is downloaded: a CRITICAL
+//    provider finding blocks unless --force. No answer (unknown skill,
+//    unreachable, any non-2xx), a PENDING or TIMED_OUT scan, or a repository
+//    whose visibility GitHub would not confirm (rate limit, outage) is
+//    "unverified".
+// 2. decideUnverifiedInstall, after the whole-bundle scan, for an unverified
+//    skill. The local scan has already blocked on its own findings. A
+//    docs-only bundle (no script-like file, no executable bit, no
+//    node_modules, archive or agent rules file) that scanned completely clean
+//    installs in every mode, with a line saying the platform did not verify
+//    it. A bundle with executable content installs with --allow-unverified,
+//    after a yes at a terminal (default No), and never in a non-interactive
+//    run (no TTY, CI, or -y); that refusal exits with UNVERIFIED_EXIT_CODE.
 // ---------------------------------------------------------------------------
 
 import { checkPlatformSecurity } from "../security/index.js";
 import { getRepoVisibility, getRepoVisibilityFailure } from "./repo-visibility.js";
 import { dim, red, yellow } from "../utils/output.js";
+import { createPrompter, isTTY } from "../utils/prompts.js";
+
+/** Exit code of an install refused only because the platform could not vouch for it. */
+export const UNVERIFIED_EXIT_CODE = 3;
 
 export interface PlatformSecurityGateArgs {
   owner: string;
@@ -16,38 +36,62 @@ export interface PlatformSecurityGateArgs {
   skillName: string;
   privateRepo: boolean;
   force: boolean;
+  /** --allow-unverified: install when the platform cannot vouch for the skill. */
+  allowUnverified?: boolean;
+  /** -y / --yes: never prompt, so an unverified skill needs --allow-unverified. */
+  yes?: boolean;
+  /** Injected for tests: asks the person at the terminal (default No). */
+  confirm?: (question: string) => Promise<boolean>;
+  /** Injected for tests: whether a person can be asked. */
+  interactive?: boolean;
 }
 
 export type PlatformSecurityGateResult = "ok" | "blocked";
+
+export type PlatformVerdict =
+  /** Scanned without a CRITICAL finding, --force over one, or a confirmed private repo. */
+  | { state: "ok" }
+  /** A CRITICAL provider finding and no --force. */
+  | { state: "blocked" }
+  /** The platform cannot vouch for the skill; `why` says what it answered. */
+  | { state: "unverified"; why: string };
+
+/** What the local whole-bundle scan says (commands/bundle-gate.ts bundleFacts). */
+export interface UnverifiedBundleFacts {
+  clean: boolean;
+  docsOnly: boolean;
+  reasons: string[];
+}
 
 /** Registry identity of a GitHub skill. */
 export function platformSkillName(owner: string, repo: string, skillName: string): string {
   return `${owner}/${repo}/${skillName}`;
 }
 
-/**
- * Look up the external scans for `owner/repo/skill` and report them.
- * Returns "blocked" when a provider found CRITICAL issues and --force is off.
- */
-export async function platformSecurityGate(args: PlatformSecurityGateArgs): Promise<PlatformSecurityGateResult> {
+/** A person can answer a prompt: a TTY, not CI, and no -y. */
+export function canPromptForUnverified(yes = false): boolean {
+  return isTTY() && !process.env.CI && !yes;
+}
+
+/** Look up the external scans for `owner/repo/skill`; prints what it found. */
+export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): Promise<PlatformVerdict> {
   if (args.privateRepo) {
     // 0932: a repo GitHub would not describe (rate limit, outage) is only
-    // treated as private; say why instead of calling it private.
+    // treated as private, so its name is never sent. Nothing vouches for it
+    // either, so it is unverified (it may be public); a confirmed private
+    // repo (or a 404) installs on the local scan as before.
     const ref = `${args.owner}/${args.repo}`;
     const failure = getRepoVisibility(ref) === "unknown" ? getRepoVisibilityFailure(ref) : undefined;
-    const why =
-      failure === "rate_limited"
-        ? "GitHub API rate limit hit, visibility unconfirmed"
-        : failure === "unavailable"
-          ? "GitHub unavailable, visibility unconfirmed"
-          : "Private repository";
-    console.log(dim(`  ${why}: local security scan only.`));
-    return "ok";
+    if (failure) {
+      const why = failure === "rate_limited" ? "GitHub API rate limit hit" : "GitHub unavailable";
+      return { state: "unverified", why: `${why}, so the repository's visibility is unconfirmed and verified-skill.com was not asked` };
+    }
+    console.log(dim("  Private repository: local security scan only."));
+    return { state: "ok" };
   }
   const report = await checkPlatformSecurity(platformSkillName(args.owner, args.repo, args.skillName));
   if (!report) {
-    console.log(yellow("  Platform security check unavailable -- proceeding with local scan only."));
-    return "ok";
+    return { state: "unverified", why: "verified-skill.com has no scan result for this skill, or could not be reached" };
   }
   if (report.hasCritical) {
     const providers = report.providers
@@ -58,15 +102,60 @@ export async function platformSecurityGate(args: PlatformSecurityGateArgs): Prom
       if (providers.length > 0) console.error(red(`  Providers: ${providers.join(", ")}`));
       if (report.reportUrl) console.error(red(`  Report: https://verified-skill.com${report.reportUrl}`));
       console.error(dim("\n  Use --force to override (NOT recommended)"));
-      return "blocked";
+      return { state: "blocked" };
     }
     console.error(yellow("\n  WARNING: External scans found CRITICAL findings"));
     if (providers.length > 0) console.error(yellow(`  Providers: ${providers.join(", ")}`));
     console.error(yellow("  --force: proceeding despite CRITICAL findings\n"));
+    return { state: "ok" };
+  }
+  if (report.overallVerdict === "PENDING" || report.overallVerdict === "TIMED_OUT") {
+    return { state: "unverified", why: `external scans on verified-skill.com are ${report.overallVerdict.toLowerCase().replace("_", " ")}` };
+  }
+  return { state: "ok" };
+}
+
+/**
+ * The platform cannot vouch for this skill. `facts` come from the local
+ * whole-bundle scan; without them the bundle counts as carrying executable
+ * content. Returns "blocked" with the reason printed when it may not install.
+ */
+export async function decideUnverifiedInstall(
+  args: PlatformSecurityGateArgs,
+  why: string,
+  facts?: UnverifiedBundleFacts,
+): Promise<PlatformSecurityGateResult> {
+  const name = platformSkillName(args.owner, args.repo, args.skillName);
+  console.log(yellow(`  Unverified: ${why}.`));
+  if (facts?.docsOnly && facts.clean) {
+    console.log(yellow("  Not verified by the platform; local scan clean (docs only: no scripts, executables or agent rules files)."));
     return "ok";
   }
-  if (report.overallVerdict === "PENDING") {
-    console.log(dim("\n  External scans are pending. Proceeding with install.\n"));
+  if (facts && facts.reasons.length > 0) {
+    console.log(dim(`  Executable content: ${facts.reasons.join(", ")}`));
   }
-  return "ok";
+  if (args.allowUnverified) {
+    console.log(yellow("  --allow-unverified: installing on the local scan alone."));
+    return "ok";
+  }
+  const interactive = args.interactive ?? canPromptForUnverified(args.yes);
+  if (interactive) {
+    const confirm = args.confirm ?? ((q: string) => createPrompter().promptConfirm(q, false));
+    if (await confirm(`Install unverified skill ${name}? It ships executable content (local scan only)`)) return "ok";
+    console.error(red("  Not installed."));
+    return "blocked";
+  }
+  console.error(red(`  BLOCKED: ${name} is unverified and ships executable content, and this run cannot ask (no TTY, CI, or -y).`));
+  console.error(dim("  Use --allow-unverified to install on the local scan alone."));
+  return "blocked";
+}
+
+/**
+ * Both steps at once, for callers without a bundle scan: an unverified skill
+ * is treated as carrying executable content.
+ */
+export async function platformSecurityGate(args: PlatformSecurityGateArgs): Promise<PlatformSecurityGateResult> {
+  const verdict = await platformSecurityVerdict(args);
+  if (verdict.state === "unverified") return decideUnverifiedInstall(args, verdict.why);
+  return verdict.state === "ok" ? "ok" : "blocked";
 }

@@ -52,7 +52,10 @@ function safeNumber(value: unknown, fallback: number): number {
 
 /**
  * Check external SAST scan results from the platform API.
- * Returns null on any network/API error (best-effort, non-fatal).
+ * Returns null when there is no answer: a skill the platform does not know
+ * (404), any other non-2xx, a network error or a timeout. Null means
+ * "unverified", never "clean": the install gate (lib/platform-security.ts)
+ * fails closed on it, as it does on a PENDING verdict.
  */
 export async function checkPlatformSecurity(
   skillName: string,

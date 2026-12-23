@@ -78,6 +78,9 @@ export function migrateStaleSkillFiles(
   return result;
 }
 
+/** Agent rules files: never turned into SKILL.md. */
+const AGENT_RULES_MD = new Set(["claude.md", "agents.md", "gemini.md", "copilot-instructions.md"]);
+
 /** Files to skip when looking for skill content candidates. */
 const SKIP_FILES = new Set([
   "README.md",
@@ -101,13 +104,22 @@ const SKIP_FILES = new Set([
  * its subfolders (references/, scripts/, assets/) are the skill's own files
  * and are never searched, so references/guide.md is not renamed to SKILL.md.
  */
-export function ensureSkillMdNaming(skillsDir: string): NamingResult {
+export interface SkillMdNamingOptions {
+  /**
+   * Only fix the case of a file already named SKILL.md (`skill.md`,
+   * `Skill.md`). Install and update paths use this: they never promote any
+   * other markdown file to SKILL.md.
+   */
+  caseOnly?: boolean;
+}
+
+export function ensureSkillMdNaming(skillsDir: string, opts: SkillMdNamingOptions = {}): NamingResult {
   const result: NamingResult = { renamedCount: 0, errors: [] };
 
   if (!existsSync(skillsDir)) return result;
   if (existsSync(join(skillsDir, "SKILL.md"))) return result;
 
-  enforceSkillMdInDir(skillsDir, result);
+  enforceSkillMdInDir(skillsDir, result, opts);
 
   // Recurse one level for namespace dirs (e.g., sw/)
   let entries: string[];
@@ -124,7 +136,7 @@ export function ensureSkillMdNaming(skillsDir: string): NamingResult {
       const stat = lstatSync(entryPath);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory() && !existsSync(join(entryPath, "SKILL.md"))) {
-        enforceSkillMdInDir(entryPath, result);
+        enforceSkillMdInDir(entryPath, result, opts);
       }
     } catch {
       // Skip unreadable entries
@@ -137,7 +149,7 @@ export function ensureSkillMdNaming(skillsDir: string): NamingResult {
 /**
  * Enforce SKILL.md naming in subdirectories of a single directory level.
  */
-function enforceSkillMdInDir(dir: string, result: NamingResult): void {
+function enforceSkillMdInDir(dir: string, result: NamingResult, opts: SkillMdNamingOptions = {}): void {
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -169,7 +181,8 @@ function enforceSkillMdInDir(dir: string, result: NamingResult): void {
     }
 
     const candidates = subEntries
-      .filter((f) => f.endsWith(".md") && !SKIP_FILES.has(f))
+      .filter((f) => (opts.caseOnly ? f.toLowerCase() === "skill.md" : f.endsWith(".md") && !SKIP_FILES.has(f)))
+      .filter((f) => !AGENT_RULES_MD.has(f.toLowerCase()))
       .sort();
 
     if (candidates.length === 0) continue;

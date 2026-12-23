@@ -87,6 +87,29 @@ beforeEach(() => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
+});
+
 vi.mock("../scanner/index.js", () => ({
   runTier1Scan: (...args: unknown[]) => mockRunTier1Scan(...args),
 }));
@@ -218,7 +241,7 @@ beforeEach(() => {
   mockDirectories.clear();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
 
   // Mock fetch: blocklist check API returns 503 (forcing fallback to local cache),
   // all other requests (e.g. fetching SKILL.md from GitHub) succeed normally.

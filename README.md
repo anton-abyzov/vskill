@@ -55,7 +55,7 @@ And the ones that aren't malicious often *don't even improve the model* — they
 
 vskill is built around three problems:
 
-- **Trust** — every install runs a 3-tier scan (58 patterns + hidden-content checks → blocklist → LLM intent). No `--skip-scan`.
+- **Trust** — every install runs a 3-tier scan (68 patterns + hidden-content checks → blocklist → LLM intent). No `--skip-scan`.
 - **Proof** — Skill Studio runs A/B evals so you can *show* a skill makes a model better, not assume it.
 - **Reach** — one skill, 53 agents (Claude Code, Cursor, Copilot, Codex, Windsurf, Zed, Gemini CLI, Ollama, …).
 
@@ -87,13 +87,18 @@ CORS-free by design: the browser only ever talks to localhost. The server proxie
   ┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐
   │  Source  │────>│   Scan   │────>│  Verify  │────>│ Install  │
   │          │     │          │     │          │     │          │
-  │ GitHub   │     │ 58 rules │     │ LLM      │     │ Pin SHA  │
+  │ GitHub   │     │ 68 rules │     │ LLM      │     │ Pin SHA  │
   │ Registry │     │ Blocklist│     │ intent   │     │ Lock ver │
   │ Local    │     │ Patterns │     │ analysis │     │ Symlink  │
   └──────────┘     └──────────┘     └──────────┘     └──────────┘
 ```
 
 Every install runs the full pipeline. SARIF v2.1.0 output is available for CI (`vskill audit --ci`).
+
+- **Whole folder scanned.** Install scans every file of the skill folder (scripts, references, assets), not only SKILL.md, before anything is written, and so does `update` for skills installed from GitHub. A file that fails the scan, a vendored `node_modules/` folder, or a HIGH/CRITICAL finding in an executable script refuses the install; `vskill install --force` overrides (not recommended). `update` has no override: it leaves the installed copy as it is. `vskill scan <folder>` runs the same per-file scan.
+- **Agent rules files are never installed.** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.clinerules` and `copilot-instructions.md` inside a skill folder are flagged and skipped, and no other file is renamed to SKILL.md.
+- **Unverified skills with code need a person or a flag.** When verified-skill.com has no report for the skill, cannot be reached, the scan is still pending, or GitHub will not confirm the repository is public, the local scan decides. A folder of docs only (no scripts, executables, `node_modules/`, archives or agent rules files) that scans completely clean installs with a line saying the platform did not verify it. A folder with executable content asks at a terminal (default No); without a TTY, in CI, or with `-y` it stops (exit code 3) unless you pass `--allow-unverified`. A CRITICAL platform report always blocks.
+- **Bundle hash in the lock.** `vskill.lock` stores `bundleSha` (a SHA-256 over every file of the folder) next to the SKILL.md `sha`. `update` and `outdated` compare it, so a change to any bundled file counts as an update, and the changed folder is rescanned and refused if it fails. Older lockfiles without it still work; the first update rescans the folder and records it.
 
 <br/>
 
@@ -185,8 +190,9 @@ npx vskill@latest submit owner/private-repo --skill my-skill --private --tenant 
 npx vskill@latest install my-skill --tenant <account> --version 1.0.0
 ```
 
-- `--version` (or `@version`) installs the commit the registry scanned for that version and pins it; an unknown version exits 1 and lists the published ones.
-- The lock records `tier: VERIFIED` only when the installed SKILL.md matches a published version; otherwise `UNSCANNED`, and the install names the registry's latest version.
+- Without a version, a public skill the registry has approved installs the commit of its newest approved version, not the default branch HEAD (the lock keeps the branch and is not pinned).
+- `--version` (or `@version`) installs the commit the registry scanned for that version and pins it; an unknown version exits 1 and lists the published ones. A ref you give in a GitHub URL is read as given.
+- The lock records `tier: VERIFIED` only when the Git tree SHA of the installed skill folder equals the registry's bundle hash for a published version (`git-tree:<sha>`). A SKILL.md match alone, a version without a bundle hash, or a folder that could not be compared is `UNSCANNED`, with a note saying which, and the install names the registry's latest version.
 - `install <name> -y` installs only a skill whose name matches exactly; otherwise it lists the candidates and exits 1.
 - **Republish:** push the SKILL.md change, then run the same `vskill submit` again. A changed SKILL.md is rescanned and published as a new version; an unchanged one reports the existing result. A rejected submission stays rejected until its SKILL.md changes.
 - `vskill outdated` reports a GitHub-sourced skill as outdated when its SKILL.md upstream differs from the installed one, the same check `vskill update` makes.

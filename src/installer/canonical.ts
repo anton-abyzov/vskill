@@ -1,3 +1,4 @@
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { mkdirSync, writeFileSync, symlinkSync, lstatSync, rmSync, existsSync, unlinkSync, chmodSync, readdirSync, rmdirSync } from "node:fs";
 // 0706 T-004: `relative` + `sep` (as pathSep) power the cross-platform
 // path-traversal guard. `path.relative` handles Windows backslash correctly.
@@ -316,6 +317,9 @@ export function writeAgentFiles(
   const anyPath = bundleOpts?.anyPath === true;
   const executables = bundleOpts?.executables;
   for (const [relPath, fileContent] of Object.entries(files)) {
+    // Agent rules files instruct any agent that opens the folder; a skill
+    // bundle never installs them (the install gate reports them).
+    if (isAgentRulesFile(relPath)) continue;
     const fullPath = resolveBundleTarget(targetDir, relPath, { anyPath });
     clearPathForFile(targetDir, fullPath);
     mkdirSync(dirname(fullPath), { recursive: true });

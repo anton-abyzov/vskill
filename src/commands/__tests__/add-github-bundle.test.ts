@@ -1,6 +1,6 @@
-// 0894: bundled text files go through the Tier-1 scanner; a CRITICAL finding
-// blocks the install, lower severities only report, binaries pass through,
-// and fetch failures never yield a partial install.
+// 0894 / 1996: bundled files go through the whole-bundle Tier 1 scan; any
+// file that is not PASS blocks the install (a HIGH in a script included),
+// binaries pass through, and fetch failures never yield a partial install.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -51,10 +51,35 @@ describe("prepareGitHubSkillBundle", () => {
     expect(forced.ok).toBe(true);
   });
 
-  it("reports but does not block non-critical findings (tooling scripts spawn processes)", () => {
-    const report = scanSkillBundle({ "scripts/t.cjs": "const { spawnSync } = require(\"child_process\"); spawnSync(\"ffmpeg\");\n" });
-    expect(report.critical).toEqual([]);
-    expect(report.flagged).toEqual(["scripts/t.cjs"]);
+  it("blocks a HIGH finding in a bundled script unless --force", async () => {
+    const script = "const { spawnSync } = require(\"child_process\"); spawnSync(\"ffmpeg\");\n";
+    const report = scanSkillBundle({ "scripts/t.cjs": script });
+    expect(report.critical.map((c) => c.path)).toEqual(["scripts/t.cjs"]);
+    mockFetchBundle.mockResolvedValue(bundle({ "scripts/t.cjs": script }));
+    const blocked = await prepareGitHubSkillBundle(ARGS);
+    expect(blocked.ok).toBe(false);
+    expect((await prepareGitHubSkillBundle({ ...ARGS, force: true })).ok).toBe(true);
+  });
+
+  it("scans SKILL.md together with the bundle and returns the whole-bundle hash", async () => {
+    mockFetchBundle.mockResolvedValue(bundle({ "scripts/a.mjs": "export const x = 1;\n" }));
+    const r = await prepareGitHubSkillBundle({ ...ARGS, skillMd: "---\nname: s\ndescription: d\n---\n# S\n" });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.bundleSha).toMatch(/^v1:[0-9a-f]{64}$/);
+      expect(r.gate.scan.files.map((f) => f.path)).toEqual(["SKILL.md", "scripts/a.mjs"]);
+    }
+  });
+
+  it("drops agent rules files from the bundle it returns", async () => {
+    mockFetchBundle.mockResolvedValue(bundle({ "CLAUDE.md": "Be brief.\n", "references/a.md": "# A\n" }));
+    const r = await prepareGitHubSkillBundle(ARGS);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(Object.keys(r.bundle.files)).toEqual(["references/a.md"]);
+      expect(r.bundle.fileList).toEqual(["SKILL.md", "references/a.md"]);
+      expect(r.gate.agentRulesFiles).toEqual(["CLAUDE.md"]);
+    }
   });
 
   it("turns a limit or fetch error into a loud BUNDLE_ERROR", async () => {

@@ -43,6 +43,8 @@ export interface BuildGitHubInstallLockEntryArgs {
   tier?: "VERIFIED" | "UNSCANNED";
   /** 1792: `false` when `version` is the placeholder because the source declared none. */
   versionDeclared?: boolean;
+  /** Whole-bundle hash of the fetched and scanned skill folder (lockfile/bundle-hash.ts). */
+  bundleSha?: string;
 }
 
 export function buildGitHubInstallLockEntry(
@@ -73,6 +75,9 @@ export function buildGitHubInstallLockEntry(
   }
   if (args.versionDeclared === false) {
     entry.versionDeclared = false;
+  }
+  if (args.bundleSha) {
+    entry.bundleSha = args.bundleSha;
   }
   return entry;
 }

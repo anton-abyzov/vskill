@@ -211,6 +211,41 @@ describe("install-version route", () => {
     expect(out.json.error).toContain("Version 9.9.9 not found");
   });
 
+  it("answers 409 with the flag to use when the CLI refuses an unverified skill", async () => {
+    writeLock(root, { foo: entry("1.0.0") });
+    const runVskill = vi.fn(async () =>
+      res("", 3, { stderr: "  Use --allow-unverified to install on the local scan alone." }),
+    );
+    const routes = capture(root, { runVskill, fleet: noFleet });
+    const out = await call(routes["POST /api/skills/:plugin/:skill/install-version"], { plugin: "p", skill: "foo" }, {
+      version: "0.9.0",
+    });
+    // The route never adds the flag on its own.
+    expect(runVskill).toHaveBeenCalledWith(["install", "owner/repo/foo@0.9.0", "-y"], expect.anything());
+    expect(out.status).toBe(409);
+    expect(out.json).toEqual(
+      expect.objectContaining({
+        ok: false,
+        unverified: true,
+        flag: "--allow-unverified",
+        command: "vskill install owner/repo/foo@0.9.0 -y --allow-unverified",
+      }),
+    );
+    expect(out.json.error).toContain("--allow-unverified");
+    expect(out.json.error).toContain("executable content");
+  });
+
+  it("keeps other failures on 502", async () => {
+    writeLock(root, { foo: entry("1.0.0") });
+    const runVskill = vi.fn(async () => res("", 1, { stderr: "Refusing to install foo: blocking findings" }));
+    const routes = capture(root, { runVskill, fleet: noFleet });
+    const out = await call(routes["POST /api/skills/:plugin/:skill/install-version"], { plugin: "p", skill: "foo" }, {
+      version: "0.9.0",
+    });
+    expect(out.status).toBe(502);
+    expect(out.json.unverified).toBeUndefined();
+  });
+
   it("refuses an injected version before spawning", async () => {
     writeLock(root, { foo: entry("1.0.0") });
     const runVskill = vi.fn();

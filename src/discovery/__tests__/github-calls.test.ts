@@ -59,6 +59,19 @@ const specweave: FakeRepo = {
   },
 };
 
+const scripted: FakeRepo = {
+  owner: "acme",
+  repo: "kit",
+  defaultBranch: "main",
+  headSha: "e".repeat(40),
+  commits: {
+    ["e".repeat(40)]: {
+      "skills/tidy/SKILL.md": md("tidy"),
+      "skills/tidy/scripts/tidy.sh": "#!/bin/sh\necho tidy\n",
+    },
+  },
+};
+
 let net: ReturnType<typeof createFakeNetwork>;
 let out: string[];
 
@@ -113,6 +126,26 @@ describe("AC-06: rate-limit fallback", () => {
     const text = out.join("\n");
     expect(text).toMatch(/rate limit/i);
     expect(text).not.toMatch(/may be private|private repo/i);
+  });
+
+  it("refuses a script-carrying skill on the same fallback without --allow-unverified", async () => {
+    // Only the repository and commit lookups are limited, so visibility stays
+    // unconfirmed while the folder listing still shows the script.
+    useNetwork({ repos: [scripted], metadataRateLimited: true });
+    await expect(install("acme/kit/tidy")).rejects.toThrow("exit:3");
+    expect(state.installed).toEqual([]);
+    const raw = net.rawCalls();
+    expect(raw.some((u) => u.includes("/acme/kit/HEAD/skills/tidy/SKILL.md")), raw.join("\n")).toBe(true);
+    const text = out.join("\n");
+    expect(text).toMatch(/rate limit/i);
+    expect(text).toContain("scripts/tidy.sh (script)");
+    expect(text).toContain("--allow-unverified");
+  });
+
+  it("installs the script-carrying skill on that fallback with --allow-unverified", async () => {
+    useNetwork({ repos: [scripted], metadataRateLimited: true });
+    await install("acme/kit/tidy", { allowUnverified: true });
+    expect(state.installed.map((i) => i.skillName)).toEqual(["tidy"]);
   });
 
   it("names the rate limit, not a private repo, when the guessed path is missing", async () => {

@@ -39,7 +39,8 @@ program
   .option("--repo <owner/repo>", "GitHub repo to install from (use with --plugin or --all)")
   .option("--all", "Install all plugins from --repo marketplace")
   .option("--global", "Install to global agent directories")
-  .option("--force", "Install even if scan finds issues")
+  .option("--force", "Install even if the scan blocks it (any finding that is not PASS, e.g. a HIGH in a bundled script)")
+  .option("--allow-unverified", "Install when verified-skill.com cannot vouch for the skill (unknown, unreachable or pending); required in non-interactive runs")
   .option("--agent <id>", "Install to specific agent only (repeatable)", collect, [])
   .option("--cwd", "Install relative to current directory instead of project root")
   .option("--copy", "Install as independent copies instead of symlinks (default: symlink)")
@@ -149,7 +150,7 @@ program
 
 program
   .command("scan <path>")
-  .description("Run tier-1 security scan on a SKILL.md file")
+  .description("Run the tier-1 security scan on a skill folder (every file) or a single file")
   .action(async (path: string) => {
     const { scanCommand } = await import("./commands/scan.js");
     await scanCommand(path);

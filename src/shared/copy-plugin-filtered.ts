@@ -11,11 +11,12 @@ import {
   writeFileSync,
   readFileSync,
   copyFileSync,
-  statSync,
+  lstatSync,
   readdirSync,
 } from "node:fs";
 import { join, basename } from "node:path";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 
 /**
  * Returns true for .md files that should NOT be installed into an agent's
@@ -47,28 +48,18 @@ export function shouldSkipFromCommands(relPath: string): boolean {
   return false;
 }
 
-/** Skip-list of .md files that are documentation, not skill content. */
-const COPY_SKIP_MD = new Set(["README.md", "CHANGELOG.md", "LICENSE.md", "FRESHNESS.md", "PLUGIN.md"]);
+/** True for an agent rules file (CLAUDE.md, AGENTS.md, .cursorrules, ...); never copied out of a skill. */
+export { isAgentRulesFile };
 
 /**
- * Check if a .md file inside a plugin should be promoted to SKILL.md.
- * Returns true when the file is likely skill content (not documentation, not inside agents/).
+ * Copy a plugin folder into an agent's skills folder. Only a file named
+ * SKILL.md becomes SKILL.md (with front matter ensured); no other markdown
+ * file is ever promoted, so nothing can replace the real SKILL.md.
+ * Symbolic links and agent rules files are never copied.
  */
-export function isSkillMdCandidate(entry: string, relPath: string): boolean {
-  if (!entry.endsWith(".md")) return false;
-  if (entry === "SKILL.md") return false;
-  if (COPY_SKIP_MD.has(entry)) return false;
-  const parts = relPath.split("/");
-  // Don't promote files inside agents/ subdirectories — those are agent templates
-  if (parts.some((p) => p === "agents")) return false;
-  // Don't promote files from commands/ — those are slash commands, not skill content
-  if (parts.some((p) => p === "commands")) return false;
-  return true;
-}
-
 export function copyPluginFiltered(sourceDir: string, targetDir: string, relBase = ""): void {
   mkdirSync(targetDir, { recursive: true });
-  const entries = readdirSync(sourceDir);
+  const entries = readdirSync(sourceDir).sort();
   for (const entry of entries) {
     // 0809: Drop vskill-internal sidecars at any directory level. Sidecar
     // provenance is re-derived by transfer() at copy time; never propagated
@@ -76,8 +67,11 @@ export function copyPluginFiltered(sourceDir: string, targetDir: string, relBase
     if (entry === ".vskill-source.json" || entry === ".vskill-meta.json") continue;
     const relPath = relBase ? `${relBase}/${entry}` : entry;
     const sourcePath = join(sourceDir, entry);
-    const stat = statSync(sourcePath);
+    // lstat: a symbolic link is never followed (the install scan skips it too).
+    const stat = lstatSync(sourcePath);
+    if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
+      if (entry === ".git" || entry === ".hg" || entry === ".svn") continue;
       // Flatten: root-level commands/ and skills/ merge into the parent target dir
       const isFlattened = !relBase && (entry === "commands" || entry === "skills");
       let nextTargetDir = isFlattened ? targetDir : join(targetDir, entry);
@@ -90,8 +84,8 @@ export function copyPluginFiltered(sourceDir: string, targetDir: string, relBase
         nextTargetDir = targetDir;
       }
       copyPluginFiltered(sourcePath, nextTargetDir, relPath);
-    } else if (stat.isFile() && !shouldSkipFromCommands(relPath)) {
-      if (entry === "SKILL.md" || isSkillMdCandidate(entry, relPath)) {
+    } else if (stat.isFile() && !shouldSkipFromCommands(relPath) && !isAgentRulesFile(relPath)) {
+      if (entry === "SKILL.md") {
         const raw = readFileSync(sourcePath, "utf-8");
         const skillName = basename(relBase || sourceDir);
         writeFileSync(join(targetDir, "SKILL.md"), ensureFrontmatter(raw, skillName), "utf-8");

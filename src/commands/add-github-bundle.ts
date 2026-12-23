@@ -1,30 +1,28 @@
 // ---------------------------------------------------------------------------
 // 0894: fetch + scan the complete folder of a GitHub skill for `vskill install`.
 //
-// Every bundled file goes through the same Tier-1 scanner as SKILL.md. Text
-// is scanned as-is; files that are not valid UTF-8 are scanned lossily, so a
-// stray NUL or 0xFF byte cannot hide `curl … | bash` from the scan.
+// SKILL.md and every bundled file go through one whole-bundle Tier 1 scan
+// (scanner/bundle-scan.ts) with per-file verdicts, through the shared install
+// gate (./bundle-gate.ts). Text is scanned as-is; files that are not valid
+// UTF-8 are scanned lossily, so a stray NUL or 0xFF byte cannot hide
+// `curl … | bash` from the scan.
 //
-// Blocking (unless --force):
-//   - a CRITICAL finding in any file, text or lossily decoded bytes — one
-//     stray 0xFF must not turn agents/x.md or a Makefile into a "binary";
-//   - an undecodable script-like file (mode 100755, `#!`, script extension)
-//     that cannot be decoded for scanning at all;
-//   - a native executable (ELF, Mach-O, PE, .node/.so/.dylib/.dll/.exe),
-//     which no static scan can vouch for.
-// Lower severities are reported, not blocking: skill tooling scripts
-// legitimately spawn processes and clean temp folders. Other binaries
-// (fonts, audio, images) pass through.
+// Blocking (unless --force): any file that is not PASS, which includes a HIGH
+// or CRITICAL finding in a script, a bundled node_modules folder, an
+// undecodable script, an archive that cannot be opened, or a native
+// executable no static scan can vouch for. Agent rules files are reported
+// and never installed. Other binaries (fonts, audio, images) pass through.
 // ---------------------------------------------------------------------------
 
 import {
+  bundleTreeHash,
   fetchGitHubSkillBundle,
   SkillBundleError,
   type FetchSkillBundleArgs,
   type GitHubSkillBundle,
 } from "../discovery/github-skill-bundle.js";
-import { runTier1Scan } from "../scanner/index.js";
-import { dim, red, yellow } from "../utils/output.js";
+import { dim, yellow } from "../utils/output.js";
+import { gateBundle, reportBundleGate, withoutAgentRulesFiles, type BundleGateResult } from "./bundle-gate.js";
 
 export interface BundleScanReport {
   /** Files that block the install without --force, with the reasons. */
@@ -33,7 +31,6 @@ export interface BundleScanReport {
   flagged: string[];
 }
 
-const SCRIPT_EXTENSIONS = /\.(sh|bash|zsh|fish|ksh|py|pyw|rb|pl|php|js|mjs|cjs|ts|mts|cts|ps1|psm1|bat|cmd|vbs|lua|tcl|applescript|command)$/i;
 const NATIVE_EXTENSIONS = /\.(node|so|dylib|dll|exe)$/i;
 
 /** ELF, Mach-O (thin + fat) or PE/COFF header. */
@@ -48,65 +45,51 @@ export function isNativeExecutable(path: string, bytes: Uint8Array): boolean {
   return false;
 }
 
-function looksLikeScript(path: string, bytes: Uint8Array, executable: boolean): boolean {
-  return executable || (bytes[0] === 0x23 && bytes[1] === 0x21) || SCRIPT_EXTENSIONS.test(path);
-}
-
-function criticalOf(text: string): string[] {
-  return runTier1Scan(text).findings
-    .filter((f) => f.severity === "critical")
-    .map((f) => `${f.patternId} ${f.patternName} (line ${f.lineNumber})`);
-}
-
-function hasFindings(text: string): boolean {
-  return runTier1Scan(text).findings.some((f) => f.severity !== "info");
-}
-
+/** Blocking and flagged files of a bundle, from the shared install gate. */
 export function scanSkillBundle(
   files: GitHubSkillBundle["files"],
   executables: readonly string[] = [],
 ): BundleScanReport {
-  const report: BundleScanReport = { critical: [], flagged: [] };
-  const exec = new Set(executables);
-  for (const [path, content] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
-    if (typeof content === "string") {
-      const crit = criticalOf(content);
-      if (crit.length > 0) report.critical.push({ path, findings: crit });
-      else if (hasFindings(content)) report.flagged.push(path);
-      continue;
-    }
-    if (isNativeExecutable(path, content)) {
-      report.critical.push({ path, findings: ["native executable: cannot be scanned"] });
-      continue;
-    }
-    const scriptLike = looksLikeScript(path, content, exec.has(path));
-    let text: string;
-    try {
-      // Lossy: invalid sequences become U+FFFD, NULs are dropped so they
-      // cannot split a pattern such as `cu\0rl | bash`.
-      text = new TextDecoder("utf-8").decode(content).replace(/\0/g, "");
-    } catch {
-      if (scriptLike) report.critical.push({ path, findings: ["script that cannot be scanned"] });
-      continue;
-    }
-    const crit = criticalOf(text);
-    if (crit.length > 0) report.critical.push({ path, findings: crit });
-    else if (scriptLike && hasFindings(text)) report.flagged.push(path);
-  }
-  return report;
+  const gate = gateBundle(files, { executables });
+  const blocked = new Set(gate.blocking.map((b) => b.path));
+  return {
+    critical: gate.blocking,
+    flagged: gate.scan.files
+      .filter((f) => !blocked.has(f.path) && f.findings.some((x) => x.severity !== "info"))
+      .map((f) => f.path),
+  };
 }
 
 export type PreparedBundle =
-  | { ok: true; bundle: GitHubSkillBundle }
+  | {
+      ok: true;
+      /** The bundle to install: agent rules files already removed. */
+      bundle: GitHubSkillBundle;
+      /** Whole-bundle hash of what was fetched and scanned (SKILL.md included when given). */
+      bundleSha: string;
+      /**
+       * `git-tree:<sha>` of the folder, comparable with the registry's bundle
+       * hash; null when the install cannot be tied to one tree (see bundleTreeHash).
+       */
+      treeHash: string | null;
+      gate: BundleGateResult;
+    }
   | { ok: false; verdict: "BUNDLE_ERROR" | "FAIL"; message: string };
 
 /**
- * Download the skill folder and scan it. A failed download, a case
- * collision or a blocking finding comes back as `ok: false`; an unlistable
- * or over-limit folder comes back degraded with a warning printed.
+ * Download the skill folder and scan it together with its SKILL.md. A failed
+ * download, a case collision or a blocking finding comes back as
+ * `ok: false`; an unlistable or over-limit folder comes back degraded with a
+ * warning printed. Agent rules files are dropped from the returned bundle.
  */
 export async function prepareGitHubSkillBundle(
-  args: FetchSkillBundleArgs & { force?: boolean },
+  args: FetchSkillBundleArgs & {
+    force?: boolean;
+    /** The SKILL.md that will be installed; scanned and hashed with the bundle. */
+    skillMd?: string;
+    /** Name used in messages. */
+    label?: string;
+  },
 ): Promise<PreparedBundle> {
   let bundle: GitHubSkillBundle;
   try {
@@ -138,24 +121,19 @@ export async function prepareGitHubSkillBundle(
     console.log(yellow(`  Not installed: ${s.path} (${s.reason})`));
   }
 
-  const scan = scanSkillBundle(bundle.files, bundle.executables);
-  if (scan.flagged.length > 0) {
-    const list = scan.flagged.slice(0, 5).join(", ") + (scan.flagged.length > 5 ? ", ..." : "");
-    console.log(dim(`  Non-blocking scan findings in ${scan.flagged.length} bundled file(s): ${list}`));
+  const scanned = args.skillMd !== undefined ? { "SKILL.md": args.skillMd, ...bundle.files } : bundle.files;
+  const gate = gateBundle(scanned, { force: args.force, executables: bundle.executables });
+  const refusal = reportBundleGate(gate, args.label ?? (args.skillMdPath.replace(/\/?SKILL\.md$/, "") || args.repo));
+  if (refusal) return { ok: false, verdict: "FAIL", message: refusal };
+
+  if (gate.agentRulesFiles.length > 0) {
+    const dropped = new Set(gate.agentRulesFiles);
+    bundle = {
+      ...bundle,
+      files: withoutAgentRulesFiles(bundle.files),
+      executables: bundle.executables.filter((p) => !dropped.has(p)),
+      fileList: bundle.fileList.filter((p) => !dropped.has(p)),
+    };
   }
-  if (scan.critical.length > 0) {
-    const lines = scan.critical
-      .slice(0, 10)
-      .map((c) => `    ${c.path}: ${c.findings.slice(0, 3).join("; ")}`)
-      .join("\n");
-    if (!args.force) {
-      return {
-        ok: false,
-        verdict: "FAIL",
-        message: `Blocking findings in ${scan.critical.length} bundled file(s):\n${lines}\n  Use --force to install anyway (not recommended).`,
-      };
-    }
-    console.log(red(`  --force: installing despite blocking findings in bundled files:\n${lines}`));
-  }
-  return { ok: true, bundle };
+  return { ok: true, bundle, bundleSha: gate.bundleSha, treeHash: bundleTreeHash(bundle, args.skillMd), gate };
 }

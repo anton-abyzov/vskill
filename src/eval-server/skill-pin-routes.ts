@@ -17,6 +17,10 @@
 // install-version runs the bundled CLI with a fixed argv:
 //   vskill install owner/repo/skill@X -y [--global]
 // which installs and pins (0932). `pin: false` clears the pin afterwards.
+// `-y` means the CLI cannot ask: a skill verified-skill.com has no verdict
+// for that ships executable content is refused (exit UNVERIFIED_EXIT_CODE),
+// and the route answers 409 with `unverified: true` and the command that
+// installs it anyway. The route never adds --allow-unverified itself.
 //
 // push-fleet runs the Persi CLI with a fixed argv:
 //   specweave-studio fleet skills --all --skill owner/repo/skill --version X [--no-pin] --json
@@ -32,6 +36,7 @@ import { whichSync } from "./utils/which.js";
 import { runVskill, runCommand, lastLine, stripAnsi, type VskillRunResult } from "./vskill-cli-runner.js";
 import { findSkillLockEntry, writePin, type SkillLockMatch } from "./skill-lock-lookup.js";
 import { isSafeSkillName } from "./skill-update-routes.js";
+import { UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
 
 /** Same shape Persi's fleet contract accepts (StudioFleetSkillName). */
 export const FLEET_SKILL_NAME_RE =
@@ -433,6 +438,25 @@ export function registerSkillPinRoutes(
     }
     const run = await deps.runVskill(argv, { cwd: root, timeoutMs: 180_000 });
     const after = findSkillLockEntry(root, params.skill);
+    if (!run.spawnError && !run.timedOut && run.code === UNVERIFIED_EXIT_CODE) {
+      const command = `vskill ${argv.join(" ")} --allow-unverified`;
+      sendJson(
+        res,
+        {
+          ok: false,
+          unverified: true,
+          flag: "--allow-unverified",
+          command,
+          error:
+            `Couldn't install ${version}: verified-skill.com has no verdict for this version and it ships executable ` +
+            `content, so it was not installed. To install it on the local scan alone, run: ${command}`,
+          ...pinState(after),
+        },
+        409,
+        req,
+      );
+      return;
+    }
     const failed = run.spawnError || run.timedOut || run.code !== 0 || after?.entry.version !== version;
     if (failed) {
       const detail = run.spawnError

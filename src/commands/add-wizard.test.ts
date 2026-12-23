@@ -21,6 +21,7 @@ vi.mock("node:fs", () => ({
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   statSync: (...args: unknown[]) => mockStatSync(...args),
+  lstatSync: (...args: unknown[]) => ({ isSymbolicLink: () => false, ...(mockStatSync(...args) as object) }),
   copyFileSync: (...args: unknown[]) => mockCopyFileSync(...args),
   rmSync: (...args: unknown[]) => mockRmSync(...args),
 }));
@@ -67,6 +68,29 @@ vi.mock("../lockfile/index.js", () => ({
 // Mock scanner, blocklist, security, API client, discovery
 // ---------------------------------------------------------------------------
 const mockRunTier1Scan = vi.fn();
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
+});
+
 vi.mock("../scanner/index.js", () => ({
   runTier1Scan: (...args: unknown[]) => mockRunTier1Scan(...args),
 }));
@@ -213,7 +237,7 @@ beforeEach(() => {
     recordRepoVisibility(owner, repo, { private: false, visibility: "public" });
     return "main";
   });
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
   mockEnsureLockfile.mockReturnValue({ skills: {}, agents: [] });
   mockFindProjectRoot.mockReturnValue("/projects/myapp");
   mockFilterAgents.mockImplementation((agents: unknown[]) => agents);

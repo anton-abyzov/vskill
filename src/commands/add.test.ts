@@ -25,6 +25,7 @@ vi.mock("node:fs", () => ({
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   statSync: (...args: unknown[]) => mockStatSync(...args),
+  lstatSync: (...args: unknown[]) => ({ isSymbolicLink: () => false, ...(mockStatSync(...args) as object) }),
   copyFileSync: (...args: unknown[]) => mockCopyFileSync(...args),
   rmSync: (...args: unknown[]) => mockRmSync(...args),
 }));
@@ -118,7 +119,38 @@ beforeEach(() => {
   mockPrepareGitHubSkillBundle.mockResolvedValue({
     ok: true,
     bundle: { files: {}, executables: [], fileList: ["SKILL.md"], skipped: [], totalBytes: 0 },
+    bundleSha: "v1:test-bundle",
+    treeHash: null,
+    gate: PASS_GATE,
   });
+});
+
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+// What the local scan says about a bundle when the platform has no verdict:
+// executable content unless a test says the bundle is docs only.
+const mockBundleFacts = vi.fn();
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  bundleFacts: (...args: unknown[]) => mockBundleFacts(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockBundleFacts.mockReturnValue({ clean: true, docsOnly: false, reasons: ["scripts/run.sh (script)"] });
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
 });
 
 vi.mock("../scanner/index.js", () => ({
@@ -303,8 +335,9 @@ beforeEach(() => {
   // Suppress console output during tests
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  // Default: platform security returns null (non-fatal, no external results)
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  // Default: the platform answers with a clean scan (null or PENDING is
+  // "unverified" and blocks a non-interactive install; see the tests below).
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
   // Default: findProjectRoot returns cwd (same as old behavior)
   mockFindProjectRoot.mockReturnValue(process.cwd());
   // Default: filterAgents passes through agents unchanged
@@ -755,6 +788,11 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
         }
         return [];
       });
+      mockReadLocalBundle.mockReturnValue({
+        files: { "hooks/deploy.sh": hookContent, "skills/SKILL.md": skillContent },
+        executables: [],
+        symlinks: [],
+      });
 
       // The scan should receive concatenated content from all files
       mockRunTier1Scan.mockReturnValue(
@@ -802,12 +840,12 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
         force: true,
       });
 
-      // runTier1Scan should have been called with content containing hook file data
-      expect(mockRunTier1Scan).toHaveBeenCalled();
-      const scannedContent = mockRunTier1Scan.mock.calls[0][0] as string;
-      // The scanned content should include hook file content (rm -rf, curl)
-      expect(scannedContent).toContain("rm -rf");
-      expect(scannedContent).toContain("curl");
+      // Every plugin file goes through the whole-bundle gate, read from the plugin folder.
+      expect(mockReadLocalBundle).toHaveBeenCalledWith(expect.stringContaining("plugins/frontend"));
+      expect(mockGateBundle).toHaveBeenCalledWith(
+        { "hooks/deploy.sh": hookContent, "skills/SKILL.md": skillContent },
+        expect.objectContaining({ force: true }),
+      );
     });
   });
 });
@@ -947,7 +985,7 @@ describe("addCommand blocklist check (plugin path)", () => {
     ).rejects.toThrow("process.exit");
 
     // No git remote: the plugin name never goes to the platform.
-    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("evil-plugin");
+    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("evil-plugin", undefined, undefined);
     expect(mockCheckInstallSafety).not.toHaveBeenCalled();
     expect(mockRunTier1Scan).not.toHaveBeenCalled();
 
@@ -983,9 +1021,9 @@ describe("addCommand blocklist check (plugin path)", () => {
 
     await addCommand("source", { plugin: "safe-plugin", pluginDir: "/tmp/test" });
 
-    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("safe-plugin");
+    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("safe-plugin", undefined, undefined);
     expect(mockCheckInstallSafety).not.toHaveBeenCalled();
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockGateBundle).toHaveBeenCalled();
   });
 });
 
@@ -1068,7 +1106,7 @@ describe("addCommand --force with blocked skill", () => {
       .map((c: unknown[]) => String(c[0]))
       .join("\n");
     expect(errorOutput).toContain("WARNING");
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockGateBundle).toHaveBeenCalled();
   });
 });
 
@@ -1216,7 +1254,7 @@ describe("addCommand platform security check (GitHub path)", () => {
     expect(mockRunTier1Scan).toHaveBeenCalled();
   });
 
-  it("shows info message and proceeds when scans are PENDING", async () => {
+  it("reports PENDING scans as unverified and proceeds with --allow-unverified", async () => {
     mockCheckPlatformSecurity.mockResolvedValue({
       hasCritical: false,
       overallVerdict: "PENDING",
@@ -1236,7 +1274,7 @@ describe("addCommand platform security check (GitHub path)", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
 
-    await addCommand("owner/test-skill", {});
+    await addCommand("owner/test-skill", { allowUnverified: true });
 
     const logOutput = (console.log as ReturnType<typeof vi.fn>).mock.calls
       .map((c: unknown[]) => String(c[0]))
@@ -1247,7 +1285,7 @@ describe("addCommand platform security check (GitHub path)", () => {
     expect(mockRunTier1Scan).toHaveBeenCalled();
   });
 
-  it("proceeds normally when platform check returns null (network error)", async () => {
+  it("proceeds when platform check returns null only with --allow-unverified", async () => {
     mockCheckPlatformSecurity.mockResolvedValue(null);
 
     mockRunTier1Scan.mockReturnValue(makeScanResult());
@@ -1260,10 +1298,41 @@ describe("addCommand platform security check (GitHub path)", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
 
-    await addCommand("owner/safe-skill", {});
+    await addCommand("owner/safe-skill", { allowUnverified: true });
 
     // Should proceed to tier 1 scan without any blocking
     expect(mockRunTier1Scan).toHaveBeenCalled();
+  });
+
+  it("blocks a non-interactive install when platform check returns null (unknown or unreachable)", async () => {
+    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockRunTier1Scan.mockReturnValue(makeScanResult());
+    mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
+    mockEnsureLockfile.mockReturnValue({
+      version: 1, agents: [], skills: {}, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await addCommand("owner/safe-skill", {}).catch(() => {});
+
+    const errOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(errOutput).toContain("unverified");
+    expect(mockWriteLockfile).not.toHaveBeenCalled();
+  });
+
+  it("installs a docs-only bundle with a clean local scan when the platform has no verdict", async () => {
+    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockBundleFacts.mockReturnValue({ clean: true, docsOnly: true, reasons: [] });
+    mockRunTier1Scan.mockReturnValue(makeScanResult());
+    mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
+    mockEnsureLockfile.mockReturnValue({
+      version: 1, agents: [], skills: {}, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await addCommand("owner/safe-skill", {});
+
+    const logOutput = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(logOutput).toContain("Not verified by the platform; local scan clean");
+    expect(mockWriteLockfile).toHaveBeenCalled();
   });
 });
 
@@ -1276,7 +1345,7 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
@@ -1536,7 +1605,7 @@ describe("addCommand source format routing", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockCheckRepoExists.mockResolvedValue(true);
@@ -1708,7 +1777,7 @@ describe("addCommand source format routing", () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockClear();
     vi.clearAllMocks();
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockCheckRepoExists.mockResolvedValue(true);
@@ -2928,7 +2997,7 @@ describe("addCommand project root consistency", () => {
     }) as unknown as typeof fetch;
 
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
@@ -3066,7 +3135,7 @@ describe("addCommand error handling in discovery flow", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3123,7 +3192,7 @@ describe("addCommand flat name identifier guidance", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3196,7 +3265,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3839,7 +3908,7 @@ describe("addCommand unregistered plugin discovery", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
       version: 1,
@@ -3967,7 +4036,7 @@ describe("resolveViaSearch (flat name search disambiguation)", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -4330,7 +4399,7 @@ describe("skill versioning (0584)", () => {
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFilterAgents.mockImplementation((agents: unknown[]) => agents);
     mockFindProjectRoot.mockReturnValue(process.cwd());
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockEnsureLockfile.mockReturnValue({
       version: 1,
       agents: [],
@@ -4480,7 +4549,7 @@ describe("private repos never reach verified-skill.com", () => {
 
       await addCommand("source", { plugin: "career", pluginDir: "/tmp/secret-skills" });
 
-      expect(mockRunTier1Scan).toHaveBeenCalled(); // the install itself ran
+      expect(mockGateBundle).toHaveBeenCalled(); // the install itself ran
       expect(client.reportInstallBatch).not.toHaveBeenCalled();
       expect(mockCheckInstallSafety).not.toHaveBeenCalled();
       expect(platformArgs()).not.toMatch(/secret-skills|resume-tuner|career/);
@@ -4619,7 +4688,8 @@ describe("private repos never reach verified-skill.com", () => {
       await addCommand("acme/secret-skills/resume-tuner", { yes: true }).catch(() => {});
 
       expect(mockRunTier1Scan).toHaveBeenCalled();
-      expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("resume-tuner");
+      // The repository scopes the local match; it never leaves the machine.
+      expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("resume-tuner", undefined, "https://github.com/acme/secret-skills");
       expect(platformArgs()).not.toMatch(/secret-skills|resume-tuner/);
     });
   });

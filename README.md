@@ -196,6 +196,9 @@ npx vskill@latest install my-skill --tenant <account> --version 1.0.0
 - `install <name> -y` installs only a skill whose name matches exactly; otherwise it lists the candidates and exits 1.
 - **Republish:** push the SKILL.md change, then run the same `vskill submit` again. A changed SKILL.md is rescanned and published as a new version; an unchanged one reports the existing result. A rejected submission stays rejected until its SKILL.md changes.
 - `vskill outdated` reports a GitHub-sourced skill as outdated when its SKILL.md upstream differs from the installed one, the same check `vskill update` makes.
+- `vskill update` leaves plugin installs as they are, in a project and with `--global`, and prints the `vskill install` command that refreshes each one.
+- Only a 404 from GitHub counts as "not there". After any other failed read (rate limit, outage, network) the install or update entry stops with exit 1 and writes nothing. Set `GITHUB_TOKEN` or run `vskill auth login` when the rate limit is the cause.
+- An agent whose folder was refused is named, left out of `vskill.lock`, and makes the run exit 1; the other agents stay installed.
 
 ### Audit a site's WebMCP tools
 

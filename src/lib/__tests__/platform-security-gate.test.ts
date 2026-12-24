@@ -156,6 +156,8 @@ describe("platformSecurityVerdict counts only an explicit pass as clean", () => 
     ["PASS with no providers", r("PASS", [])],
     ["PASS with a failing provider", r("PASS", [provider("PASS"), provider("FAIL")])],
     ["PASS with a critical count on a passing provider", r("PASS", [provider("PASS", 2)])],
+    ["PASS with a provider verdict CONCERNS", r("PASS", [{ provider: "p", status: "PASS", verdict: "CONCERNS", criticalCount: 0 }])],
+    ["PASS with a provider verdict FAIL", r("PASS", [{ provider: "p", status: "PASS", verdict: "FAIL", criticalCount: 0 }])],
   ])("%s is unverified, never ok", async (_label, value) => {
     report.value = value;
     const verdict = await platformSecurityVerdict(base);

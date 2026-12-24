@@ -136,6 +136,16 @@ describe("plugin commands go through the code-aware gate", () => {
     }
   });
 
+  it("a HIGH finding in a command's prose needs a verdict (exit 3), and installs with --allow-unverified", async () => {
+    const files = { "commands/setup.md": "---\ndescription: Set up\n---\nFirst run `sudo apt-get install example-tool`.\n" };
+    useNetwork({ repos: [repoWith([{ name: "kit", dir: "plugins/kit", files }])], registryDown: true });
+    const { addCommand } = await import("../add.js");
+    await expect(addCommand("kit", { repo: `${OWNER}/${REPO}`, plugin: "kit", yes: true, agent: ["claude-code"] } as never))
+      .rejects.toThrow("exit:3");
+    const { gatePluginCommands } = await import("../plugin-commands-gate.js");
+    expect(gatePluginCommands([{ name: "setup.md", content: files["commands/setup.md"] }]).review.map((r) => r.path)).toEqual(["commands/setup.md"]);
+  });
+
   it("gatePluginCommands refuses unless --force, and --force is never inert", async () => {
     const { gatePluginCommands } = await import("../plugin-commands-gate.js");
     const commands = Object.entries(RUNS_HELPER).map(([p, content]) => ({ name: p.slice("commands/".length), content }));

@@ -98,6 +98,7 @@ describe("mediaNotInert", () => {
     '<svg><image href="data:image/svg+xml;base64,AAAA"/></svg>',
     '<svg><set attributeName="href" to="javascript:x()"/></svg>',
     '<svg xmlns:x="http://www.w3.org/2000/svg"><x:script>x()</x:script></svg>',
+    '<svg xmlns:\u00e9="http://www.w3.org/2000/svg"><\u00e9:script>x()</\u00e9:script></svg>',
     '<svg xmlns:h="http://www.w3.org/1999/xhtml"><h:foreignObject/></svg>',
     '<svg><rect x:onclick="x()"/></svg>',
     '<svg><a href="java&#x0a;script:x()"/></svg>',

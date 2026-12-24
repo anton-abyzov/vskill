@@ -569,6 +569,7 @@ async function installMarketplaceRepo(
       // Blocked skills — refuse installation
       console.log(red(`  ${blockedCount} blocked skill${blockedCount === 1 ? "" : "s"} — cannot install.\n`));
       selectedUnregistered = [];
+      raiseExitCode(1);
     } else if (isTTY()) {
       const prompter = createPrompter();
       const proceed = await prompter.promptConfirm(
@@ -585,6 +586,7 @@ async function installMarketplaceRepo(
       // Non-interactive: only --allow-unverified installs unverified plugins.
       console.log(dim("  Use --allow-unverified to install unverified plugins in non-interactive mode."));
       selectedUnregistered = [];
+      raiseExitCode(UNVERIFIED_EXIT_CODE);
     }
   }
 
@@ -659,6 +661,8 @@ async function installMarketplaceRepo(
     const pluginPath = localPluginPath(plugin.source);
     if (pluginPath === null) {
       console.log(dim(`  Skipping ${bold(plugin.name)}: its source is not a folder of this repo.`));
+      // A path that steps out of its folder is refused; another repo's source is only skipped.
+      if (typeof plugin.source === "string") raiseExitCode(1);
       results.push({ name: plugin.name, installed: false, method: "failed" });
       continue;
     }
@@ -675,7 +679,7 @@ async function installMarketplaceRepo(
         // Nested layout: {pluginPath}/skills/{skillName}/SKILL.md. A failed
         // or blocked folder leaves nothing of this plugin on disk.
         const skillDirs = ((await skillsRes.json()) as Array<{ name: string; type: string }>)
-          .filter((e) => e.type === "dir");
+          .filter((e) => e.type === "dir" && !e.name.startsWith("."));
         for (const sd of skillDirs) {
           safeSegment(sd.name, "skill folder name");
           const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
@@ -2275,7 +2279,7 @@ async function installRepoPlugin(
       { headers: { "User-Agent": "vskill-cli" } },
     );
     if (res.ok) {
-      skillEntries = ((await res.json()) as GHEntry[]).filter((e) => e.type === "dir");
+      skillEntries = ((await res.json()) as GHEntry[]).filter((e) => e.type === "dir" && !e.name.startsWith("."));
     }
   } catch { /* skills dir might not exist */ }
   for (const e of skillEntries) safeSegment(e.name, "skill folder name");

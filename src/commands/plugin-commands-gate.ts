@@ -9,7 +9,7 @@
 
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import type { UnverifiedBundleFacts } from "../lib/platform-security.js";
-import { bundleFacts, gateBundle, reportBundleGate, type BlockingFile } from "./bundle-gate.js";
+import { bundleFacts, commandReviewFindings, gateBundle, reportBundleGate, type BlockingFile } from "./bundle-gate.js";
 
 export interface PluginCommand {
   name: string;
@@ -44,5 +44,12 @@ export function gatePluginCommands(
   const facts = siblings.length > 0
     ? { ...base, docsOnly: false, reasons: [...base.reasons, ...siblings].slice(0, 5) }
     : base;
-  return { refusal, review: gate.review ?? [], facts, installable };
+  // Each command is also scanned alone as agent instructions; a review
+  // finding either scan raises counts.
+  const review = new Map((gate.review ?? []).map((b) => [b.path, new Set(b.findings)]));
+  for (const c of commands) {
+    const path = `commands/${c.name}`;
+    for (const f of commandReviewFindings(c.content)) review.set(path, (review.get(path) ?? new Set()).add(f));
+  }
+  return { refusal, review: [...review].map(([path, f]) => ({ path, findings: [...f] })), facts, installable };
 }

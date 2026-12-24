@@ -111,7 +111,7 @@ export function notInertByType(path: string, content: string | Uint8Array | null
 // are not inert. A media name that arrives as text (other than SVG), or an
 // SVG that arrives as bytes, is not inert either.
 
-const SVG_ACTIVE = /<\s*(?:[\w.-]+:)?(?:script|foreignObject|handler)\b|[\s"'/:]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|vbscript|data)\s*:/i;
+const SVG_ACTIVE = /<\s*(?:[^\s<>/:]+:)?(?:script|foreignObject|handler)\b|[\s"'/:]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|vbscript|data)\s*:/i;
 /** An internal DTD subset can define entities that build a link scheme from parts. */
 const SVG_DTD_SUBSET = /<!ENTITY\b|<!DOCTYPE[^>]*\[/i;
 

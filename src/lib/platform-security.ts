@@ -10,7 +10,7 @@
 // 1. platformSecurityVerdict, before anything is downloaded: a CRITICAL
 //    provider finding blocks unless --force (exit 1). Only an explicit pass
 //    counts as clean: overall PASS or CERTIFIED with every provider PASS
-//    and no critical count anywhere. Everything else is "unverified" (the
+//    (status, and verdict when given) and no critical count anywhere. Everything else is "unverified" (the
 //    exit 3 path, never a silent install): no answer (unknown skill,
 //    unreachable, any non-2xx), PENDING, TIMED_OUT, FAIL without a CRITICAL
 //    finding, CONCERNS, an unknown or missing verdict, no providers, and a
@@ -132,7 +132,7 @@ export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): P
   }
   const passed = (report.overallVerdict === "PASS" || report.overallVerdict === "CERTIFIED") &&
     report.providers.length > 0 &&
-    report.providers.every((p) => p.status === "PASS" && !(p.criticalCount > 0));
+    report.providers.every((p) => p.status === "PASS" && (p.verdict === null || p.verdict === "PASS") && !(p.criticalCount > 0));
   if (passed) return { state: "ok" };
   const what: Record<string, string> = {
     PENDING: "are pending",

@@ -93,6 +93,17 @@ describe("inert boundary by file name and bytes alone", () => {
     }
   }
 
+  // Canary: the mocks above are live. Unmocked, the fenced run of a
+  // markdown file that reads as a script makes this bundle not inert; with
+  // the text checks off it is markdown only, so it counts as inert here.
+  it("the text checks are switched off in this file", async () => {
+    const r = await silent({
+      "SKILL.md": "# Kit\n\n```sh\nbash references/setup.md\n```\n",
+      "references/setup.md": "#!/bin/sh\necho vskill-probe-marker\n",
+    });
+    expect(r.docsOnly).toBe(true);
+  });
+
   it("markdown and well-formed media alone still install with no question", async () => {
     const r = await silent({ "SKILL.md": SKILL_TEXTS[0], "references/guide.md": "# Guide\n", "assets/logo.png": PNG });
     expect(r).toEqual({ docsOnly: true, A: true, C: true });

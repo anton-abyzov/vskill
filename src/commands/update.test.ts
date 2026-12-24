@@ -17,7 +17,16 @@ vi.mock("node:fs", () => ({
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   unlinkSync: (...args: unknown[]) => mockUnlinkSync(...args),
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
-  readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+  // Without an encoding the real call returns bytes.
+  readFileSync: (...args: unknown[]) => {
+    const out = mockReadFileSync(...args);
+    return args.length === 1 && typeof out === "string" ? Buffer.from(out) : out;
+  },
+  // Every skill folder exists and is real; a path with an extension is a file.
+  lstatSync: (p: unknown) => {
+    const file = /\.\w+$/.test(String(p).slice(String(p).lastIndexOf("/") + 2));
+    return { isSymbolicLink: () => false, isDirectory: () => !file, isFile: () => file, nlink: 1 };
+  },
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   rmdirSync: (...args: unknown[]) => mockRmdirSync(...args),
 }));

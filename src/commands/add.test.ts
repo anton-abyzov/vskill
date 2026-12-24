@@ -19,13 +19,23 @@ vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
   mkdtempSync: (...args: unknown[]) => mockMkdtempSync(...args),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
-  readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+  // Without an encoding the real call returns bytes.
+  readFileSync: (...args: unknown[]) => {
+    const out = mockReadFileSync(...args);
+    return args.length === 1 && typeof out === "string" ? Buffer.from(out) : out;
+  },
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   cpSync: (...args: unknown[]) => mockCpSync(...args),
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   statSync: (...args: unknown[]) => mockStatSync(...args),
-  lstatSync: (...args: unknown[]) => ({ isSymbolicLink: () => false, ...(mockStatSync(...args) as object) }),
+  // Install folders in the project are real; a file there does not exist yet.
+  lstatSync: (...args: unknown[]) => {
+    const p = String(args[0]);
+    if (!p.startsWith(process.cwd())) return { isSymbolicLink: () => false, ...(mockStatSync(...args) as object) };
+    if (/\.\w+$/.test(p.slice(p.lastIndexOf("/") + 2))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+  },
   copyFileSync: (...args: unknown[]) => mockCopyFileSync(...args),
   rmSync: (...args: unknown[]) => mockRmSync(...args),
 }));
@@ -760,8 +770,9 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
             "commands/init.md",
           ];
         }
-        return [];
+        return ["SKILL.md"];
       });
+      mockStatSync.mockReturnValue({ isDirectory: () => false, isFile: () => true });
 
       mockRunTier1Scan.mockReturnValue(makeScanResult());
       mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
@@ -1031,6 +1042,7 @@ describe("addCommand blocklist check (plugin path)", () => {
 
   it("proceeds with plugin installation when not blocklisted", async () => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
+    mockReadLocalBundle.mockReturnValue({ files: { "SKILL.md": "# Skill\n" }, executables: [], symlinks: [], skipped: [] });
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockImplementation((p: string) => {
       if (p.includes("marketplace.json")) {
@@ -1125,6 +1137,7 @@ describe("addCommand --force with blocked skill", () => {
       rejected: false,
     });
 
+    mockReadLocalBundle.mockReturnValue({ files: { "SKILL.md": "# Skill\n" }, executables: [], symlinks: [], skipped: [] });
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockImplementation((p: string) => {
       if (p.includes("marketplace.json")) {

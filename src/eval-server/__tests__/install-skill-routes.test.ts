@@ -218,7 +218,7 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
           if (url === "https://api.github.com/repos/jorgemuza/orbit/contents/skills/qmetry/SKILL.md?ref=abc123") {
             return {
               ok: true,
-              text: async () => [
+              arrayBuffer: async () => new TextEncoder().encode([
                 "---",
                 "name: qmetry",
                 "description: Manage QMetry cases",
@@ -227,8 +227,8 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
                 "",
                 "Use orbit qm commands.",
                 "",
-              ].join("\n"),
-            } as Response;
+              ].join("\n")).buffer,
+            } as unknown as Response;
           }
           return { ok: false, status: 404, json: async () => ({}), text: async () => "" } as Response;
         }) as unknown as typeof fetch;

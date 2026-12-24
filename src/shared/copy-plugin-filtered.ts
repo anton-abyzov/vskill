@@ -60,6 +60,8 @@ export interface PluginWriteOptions {
   root?: string;
   /** Delete what is at targetDir first, once every check passed. A link there is unlinked, never followed. */
   replace?: boolean;
+  /** Called before the first change at targetDir, once every check passed. */
+  onWrite?: () => void;
 }
 
 /** One file of a plugin copy: where it comes from and where it lands. */
@@ -135,9 +137,11 @@ export function writePluginFiltered(files: Readonly<Record<string, string | Uint
   const root = opts.root ?? dirname(targetDir);
   if (opts.replace) {
     assertRealDirs(root, dirname(targetDir));
+    opts.onWrite?.();
     rmSync(targetDir, { recursive: true, force: true });
   }
   ensureRealDirs(root, targetDir);
+  opts.onWrite?.();
   const exec = new Set(opts.executables ?? []);
   for (const { source, rel, content } of plan) {
     const dest = join(targetDir, rel);

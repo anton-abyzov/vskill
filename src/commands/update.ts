@@ -689,7 +689,7 @@ async function updateTarget(
     const release = (next: SkillLockEntry): void => {
       const note = releasedNote(name, releaseOwners(lock.skills, owners.map((o) => ({
         ...o, written: { name, bundleSha: next.bundleSha, files: next.files, approved: isApprovedTier(next.tier) },
-      }))));
+      }))), owners);
       if (note) console.log(yellow(`  ${note}`));
     };
 

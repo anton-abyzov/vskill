@@ -16,7 +16,7 @@ import { getAgent } from "../agents/agents-registry.js";
 import { checkInstallSafety } from "../blocklist/blocklist.js";
 import { prepareGitHubSkillBundle } from "../commands/add-github-bundle.js";
 import { buildGitHubInstallLockEntry } from "../commands/add-lockfile.js";
-import { approvedCommitMissing, approvedVersionUnknown, isApprovedTier, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
+import { approvedCommitMissing, approvedVersionUnknown, isApprovedTier, noLongerListed, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
 import { getBranchHeadSha, getDefaultBranch } from "../discovery/github-tree.js";
 import { textOnlyStandardBundle } from "../installer/bundle-files.js";
 import {
@@ -111,7 +111,11 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
   const safety = await checkInstallSafety(skillName, undefined, `https://github.com/${owner}/${repo}`);
   if (safety.blocked) throw new Error(`${name} is on the blocklist${safety.entry?.reason ? `: ${safety.entry.reason}` : ""}. Nothing was installed.`);
 
-  const record = await getSkill(name).catch((err: Error) => {
+  // 1996: a copy recorded VERIFIED is not replaced once the registry lists the skill no more.
+  const installed = readLockfile(req.lockDir)?.skills?.[skillName];
+  const record = await getSkill(name).catch((err: Error & { status?: number }) => {
+    const delisted = noLongerListed(owner, repo, skillName, { ok: false, status: err.status }, installed);
+    if (delisted) throw new Error(delisted);
     throw new Error(`Could not look up ${name} on verified-skill.com: ${err.message}`);
   });
   const recorded = parseGitHubRepoRef(record.repoUrl);
@@ -125,8 +129,10 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
 
   // One commit for SKILL.md, the bundle and the lock.
   const pin = await resolveDefaultPin(owner, repo, skillName, false);
+  const delisted = noLongerListed(owner, repo, skillName, pin.lookup, installed);
+  if (delisted) throw new Error(delisted);
   // A version the user named needs the list, not the newest one.
-  const unknown = wanted !== undefined && pin.lookup?.ok ? null : approvedVersionUnknown(owner, repo, skillName, false, pin);
+  const unknown = wanted !== undefined && pin.lookup?.ok ? null : approvedVersionUnknown(owner, repo, skillName, false, pin, installed);
   if (unknown) throw new Error(`${unknown}. Nothing was installed; try again later.`);
   const selected = selectVersion(name, wanted, pin.lookup?.ok ? pin.lookup.versions : [], pin.approved);
   const branch = await getDefaultBranch(owner, repo);

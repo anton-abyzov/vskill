@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { earlierFiles, folderOwners, foreignOwner, releaseOwners } from "../folder-owners.js";
+import { claimant, earlierFiles, folderOwners, foreignOwner, releasedNote, releaseOwners } from "../folder-owners.js";
 import type { SkillLockEntry } from "../types.js";
 
 let root: string;
@@ -44,6 +44,30 @@ describe("folderOwners", () => {
     expect(foreignOwner(owners, "github:O/R")).toBeNull();
     expect(foreignOwner(owners, "github:o/r-2")?.key).toBe("tools");
     expect(foreignOwner(owners, "local:/x")?.key).toBe("tools");
+  });
+});
+
+describe("an entry that does not say what it owns", () => {
+  const older = entry({ source: "marketplace:o/r#tools" });
+
+  it("refuses nobody, and loses VERIFIED for any existing folder written", () => {
+    const skills: Record<string, SkillLockEntry> = { tools: older };
+    expect(folderOwners(skills, "kit", [{ name: "kit" }], at())).toEqual([]);
+    folder("kit");
+    const owners = folderOwners(skills, "kit", [{ name: "kit", approved: true }], at());
+    expect(owners).toMatchObject([{ key: "tools", unsure: true }]);
+    expect(foreignOwner(owners, "github:x/y")).toBeNull();
+    const released = releaseOwners(skills, owners);
+    expect(skills.tools.tier).toBe("UNSCANNED");
+    expect(releasedNote("kit", released, owners)).toContain("does not say which skill folders tools installed");
+    expect(claimant(skills, "kit", "kit", [claude()])).toBeNull();
+  });
+
+  it("owns the folder named like it", () => {
+    folder("tools");
+    const owners = folderOwners({ tools: older }, "x", [{ name: "tools" }], at());
+    expect(owners).toHaveLength(1);
+    expect(foreignOwner(owners, "github:x/y")?.key).toBe("tools");
   });
 });
 

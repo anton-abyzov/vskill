@@ -9,6 +9,7 @@ import { detectInstalledAgents } from "../agents/agents-registry.js";
 import { agentGlobalInstallDirs } from "../agents/global-dirs.js";
 import { readLockfile, removeSkillFromLock } from "../lockfile/index.js";
 import { resolveLocalSkillRoot } from "../lockfile/local-root.js";
+import { claimant } from "../lockfile/folder-owners.js";
 import { claudePluginUninstall } from "../utils/claude-plugin.js";
 import { isPluginEnabled } from "../settings/index.js";
 import {
@@ -66,6 +67,27 @@ export async function removeCommand(
     process.exit(1);
   }
 
+  // Detect installed agents
+  const agents = await detectInstalledAgents();
+
+  // 1996: every folder below is deleted, so one that another entry (a plugin
+  // that installed a skill of this name) also names is not this entry's to delete.
+  const claimed =
+    (opts.global ? null : claimant(lock?.skills, skillName, skillName, [
+      ...agents.map((a) => join(projectRoot, a.localSkillsDir)), join(projectRoot, ".agents", "skills"),
+    ])) ??
+    (opts.local ? null : [globalAgentsRoot, dirname(globalAgentsRoot)].map((root) => claimant(readLockfile(root)?.skills, skillName, skillName, [
+      ...agents.flatMap((a) => agentGlobalInstallDirs(a, resolveTilde)), join(globalAgentsRoot, "skills"),
+    ])).find((o) => o !== null) ?? null);
+  if (claimed) {
+    console.error(
+      red(`Not removing ${skillName}: ${claimed.path} also belongs to ${claimed.key}, installed from ${claimed.entry.source}. Nothing was removed.\n`) +
+        dim(`Run vskill remove ${claimed.key} first, then remove ${skillName}.`),
+    );
+    process.exit(1);
+    return;
+  }
+
   // Confirmation prompt
   if (!opts.force) {
     const yes = await confirm(
@@ -77,8 +99,6 @@ export async function removeCommand(
     }
   }
 
-  // Detect installed agents
-  const agents = await detectInstalledAgents();
   let removedCount = 0;
   const removedFrom: string[] = [];
   // F5: track which agents actually had files deleted so the per-agent

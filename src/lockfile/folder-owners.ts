@@ -4,7 +4,9 @@
 // single skills, so two entries can come to name one folder. A folder that
 // belongs to an entry of another source is never written over; when two
 // entries of one repository share a folder, an entry whose copy was replaced
-// by one nobody approved is no longer VERIFIED.
+// by one nobody approved is no longer VERIFIED. An older marketplace entry
+// that records neither skills nor files may own any folder: it does not stop
+// an install, and is not VERIFIED once another entry wrote over one.
 // ---------------------------------------------------------------------------
 
 import { realpathSync } from "node:fs";
@@ -42,6 +44,8 @@ export interface FolderOwner {
   /** Where the folder is. */
   path: string;
   written: WrittenFolder;
+  /** The entry does not record its folders; this one may be its own. */
+  unsure?: true;
 }
 
 const isMarketplace = (entry: SkillLockEntry): boolean => !!entry.source?.startsWith("marketplace:");
@@ -58,6 +62,9 @@ function entryFolders(key: string, entry: SkillLockEntry): string[] {
   const skills = entry.skills?.length ? entry.skills : topFolders(entry.files);
   return skills.length > 0 ? skills : [key];
 }
+
+/** An older marketplace entry: nothing in it says which folders it wrote. */
+const recordsNoFolders = (entry: SkillLockEntry): boolean => isMarketplace(entry) && !entry.skills?.length && !entry.files?.length;
 
 const real = (dir: string): string => {
   try {
@@ -84,14 +91,28 @@ export function folderOwners(skills: Skills | undefined, self: string, folders: 
   const out: FolderOwner[] = [];
   for (const [key, entry] of Object.entries(skills ?? {})) {
     if (key === self) continue;
+    const baseWith = (folder: string) => at.bases().find((b) => lstatOrNull(join(b, folder)) && installedInto(entry, b, at));
+    const named = new Set<WrittenFolder>();
     for (const folder of entryFolders(key, entry)) {
       const written = byFolder.get(foldPathCase(folder));
       if (!written) continue;
-      const base = at.bases().find((b) => lstatOrNull(join(b, folder)) && installedInto(entry, b, at));
+      named.add(written);
+      const base = baseWith(folder);
       if (base) out.push({ key, entry, path: join(base, folder), written });
+    }
+    if (!recordsNoFolders(entry)) continue;
+    for (const written of folders) {
+      const base = named.has(written) ? undefined : baseWith(written.name);
+      if (base) out.push({ key, entry, path: join(base, written.name), written, unsure: true });
     }
   }
   return out;
+}
+
+/** The first entry other than `self` that names `folder`, when one of `bases` holds it: deleting the folder there would take that entry's skill. */
+export function claimant(skills: Skills | undefined, self: string, folder: string, bases: readonly string[]): FolderOwner | null {
+  // No agent is resolved, so an entry counts for every folder: a copy is kept rather than lost.
+  return folderOwners(skills, self, [{ name: folder }], { bases: () => bases, baseOf: () => null, shared: "" }).find((o) => !o.unsure) ?? null;
 }
 
 /** The repository (or, without one, the source string) an entry comes from. */
@@ -107,7 +128,7 @@ export function sameOrigin(a: string | undefined, b: string | undefined): boolea
 
 /** The first owner that comes from another source than `source`, or null. */
 export function foreignOwner(owners: readonly FolderOwner[], source: string): FolderOwner | null {
-  return owners.find((o) => !sameOrigin(o.entry.source, source)) ?? null;
+  return owners.find((o) => !o.unsure && !sameOrigin(o.entry.source, source)) ?? null;
 }
 
 /** Why `name` is not installed over a folder of another source. */
@@ -141,13 +162,14 @@ export function earlierFiles(skills: Skills | undefined, self: string, folder: s
 /**
  * Take VERIFIED from the entries whose folder was just written over with a
  * bundle that is not theirs and not approved. A single skill is also marked
- * stale, so `update` writes its own copy again. Returns the entries changed.
+ * stale, so `update` writes its own copy again. An entry that may own the
+ * folder loses it whatever was written. Returns the entries changed.
  */
 export function releaseOwners(skills: Record<string, SkillLockEntry>, owners: readonly FolderOwner[]): string[] {
   const changed = new Set<string>();
-  for (const { key, written } of owners) {
+  for (const { key, written, unsure } of owners) {
     const entry = skills[key];
-    if (!entry || !isApproved(entry.tier) || written.approved) continue;
+    if (!entry || !isApproved(entry.tier) || (written.approved && !unsure)) continue;
     const single = !isMarketplace(entry) && !fillsSkillsFolder(key, entry);
     if (single && entry.bundleSha && entry.bundleSha === written.bundleSha) continue;
     skills[key] = {
@@ -161,7 +183,13 @@ export function releaseOwners(skills: Record<string, SkillLockEntry>, owners: re
 }
 
 /** What to tell the user about releaseOwners. */
-export function releasedNote(name: string, released: readonly string[]): string | null {
+export function releasedNote(name: string, released: readonly string[], owners: readonly FolderOwner[] = []): string | null {
+  const unsure = released.filter((key) => owners.every((o) => o.key !== key || o.unsure) && owners.some((o) => o.key === key));
+  if (unsure.length > 0) {
+    const sure = releasedNote(name, released.filter((key) => !unsure.includes(key)));
+    return `${sure ? `${sure} ` : ""}The lockfile does not say which skill folders ${unsure.join(", ")} installed, and ${name} wrote over one that may be among them, ` +
+      `so ${unsure.length === 1 ? "it is" : "they are"} recorded as UNSCANNED now. Install ${unsure.length === 1 ? "it" : "them"} again to go back.`;
+  }
   if (released.length === 0) return null;
   return `${name} replaced a skill folder of ${released.join(", ")} with a copy that is not approved, so ${released.length === 1 ? "it is" : "they are"} recorded as UNSCANNED now. Install ${released.length === 1 ? "it" : "them"} again to go back.`;
 }

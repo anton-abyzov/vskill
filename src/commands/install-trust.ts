@@ -28,7 +28,9 @@
 // 1996: a lookup that failed is not "no approved version". `update` then
 // fails the entry, and `add` refuses to replace a copy recorded VERIFIED. A
 // first `add` reads the branch, as unverified content (settleBundle). The same
-// holds when versions are listed but the newest names no full commit.
+// holds when versions are listed but the newest names no full commit, and when
+// the registry no longer lists a skill whose installed copy it approved
+// (noLongerListed); there `add --allow-unverified` takes the branch.
 // ---------------------------------------------------------------------------
 
 import {
@@ -72,7 +74,7 @@ export async function resolveDefaultPin(
   return { lookup, approved: lookup.ok ? latestApprovedVersion(lookup.versions) : null };
 }
 
-type InstalledCopy = Pick<SkillLockEntry, "tier" | "source">;
+type InstalledCopy = Pick<SkillLockEntry, "tier" | "source" | "scope">;
 
 /** True when `installed` is this repository's copy, recorded as approved. */
 function approvedCopy(owner: string, repo: string, installed: InstalledCopy | undefined): boolean {
@@ -80,9 +82,25 @@ function approvedCopy(owner: string, repo: string, installed: InstalledCopy | un
 }
 
 /**
+ * Why a copy recorded as approved is not replaced once verified-skill.com
+ * lists no version of its skill (a 404 or an empty list), and how to go on.
+ * Null for a copy that was never approved: it follows its branch.
+ */
+export function noLongerListed(
+  owner: string, repo: string, skillName: string, lookup: RegistryLookup | undefined, installed: InstalledCopy | undefined,
+): string | null {
+  if (!lookup || (lookup.ok ? lookup.versions.length > 0 : lookup.status !== 404) || !approvedCopy(owner, repo, installed)) return null;
+  const level = installed!.scope === "user" ? " --global" : "";
+  return (
+    `verified-skill.com no longer lists ${owner}/${repo}/${skillName}, so nothing approves replacing the installed copy, and it was left as it is. ` +
+    `Remove it with vskill remove ${skillName}${level}, or take the unapproved branch with vskill install ${owner}/${repo}/${skillName}${level} --allow-unverified`
+  );
+}
+
+/**
  * Why the approved version of a skill is not known: verified-skill.com did
- * not answer (a 404 is an answer), its newest version names no full commit,
- * or GitHub did not say whether the repository is public, so nobody was
+ * not answer (a 404 is an answer, except over an approved copy: see
+ * noLongerListed), its newest version names no full commit, or GitHub did not say whether the repository is public, so nobody was
  * asked. Null when it is known, or when the repository is private. A
  * repository that is private or gone now, but whose installed copy was
  * approved, is unknown too: that copy was public when it was installed.
@@ -90,6 +108,8 @@ function approvedCopy(owner: string, repo: string, installed: InstalledCopy | un
 export function approvedVersionUnknown(
   owner: string, repo: string, skillName: string, privateRepo: boolean, pin: DefaultPin, installed?: InstalledCopy,
 ): string | null {
+  const delisted = noLongerListed(owner, repo, skillName, pin.lookup, installed);
+  if (delisted) return delisted;
   if (pin.lookup?.ok && pin.lookup.versions.length > 0 && !pin.approved) {
     return (
       `verified-skill.com lists ${pin.lookup.versions[0].version} as the newest version of ${owner}/${repo}/${skillName} ` +
@@ -110,11 +130,19 @@ export function approvedVersionUnknown(
 /**
  * `add` with the approved version unknown: the refusal when that would
  * replace a copy of this skill recorded VERIFIED, else null after saying that
- * the branch is read.
+ * the branch is read. --allow-unverified is the user's consent only for a
+ * skill the registry no longer lists; a failed lookup is no answer to accept.
  */
 export function refuseOverVerified(
-  unknown: string | null, owner: string, repo: string, installed: InstalledCopy | undefined,
+  owner: string, repo: string, skillName: string, privateRepo: boolean, pin: DefaultPin, installed: InstalledCopy | undefined, allowUnverified: boolean,
 ): string | null {
+  const delisted = noLongerListed(owner, repo, skillName, pin.lookup, installed);
+  if (delisted && !allowUnverified) return `${delisted}.`;
+  if (delisted) {
+    console.log(yellow(`  verified-skill.com no longer lists ${owner}/${repo}/${skillName}. --allow-unverified: replacing the approved copy with the branch as unverified content.`));
+    return null;
+  }
+  const unknown = approvedVersionUnknown(owner, repo, skillName, privateRepo, pin, installed);
   if (!unknown) return null;
   if (approvedCopy(owner, repo, installed)) {
     return `${unknown}. The installed copy is an approved one and was left as it is. Try again later, or give the GitHub URL of the skill's folder on a branch to take that branch as it is.`;

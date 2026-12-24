@@ -202,11 +202,11 @@ describe.each(PATHS)("the approved version (%s)", (_how, install, folder) => {
     expect(kitText(folder)).toContain("Approved.");
   });
 
-  it("missing at its commit: exit 1; --allow-unverified takes the branch as UNSCANNED", async () => {
+  it("missing at its commit: exit 3; --allow-unverified takes the branch as UNSCANNED", async () => {
     const repo = movedRepo(kit("Branch."), { "skills/other/SKILL.md": named("other") });
     online({ repos: [repo], registry: { [ID]: [{ version: "1.0.0", gitSha: APPROVED, bundleHash: null }] } });
     for (const opts of [{}, { force: true }]) {
-      expect(await run(() => install(opts))).toBe(1);
+      expect(await run(() => install(opts))).toBe(3);
       expect(out()).toContain("--allow-unverified");
       expect(snapshot(p.project)).toEqual([]);
     }

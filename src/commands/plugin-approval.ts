@@ -94,7 +94,7 @@ export async function readApprovedPluginSkill(args: PluginSkillReadArgs): Promis
   if (content === null) {
     const missing = approvedCommitMissing(owner, repo, pin.approved, skillMdPath);
     if (!(await takesUnapproved(args.consent, missing))) {
-      throw new InstallRefusal(`${missing} To take the whole plugin as unverified content, install it again with --allow-unverified.`, 1);
+      throw new InstallRefusal(`${missing} To take the whole plugin as unverified content, install it again with --allow-unverified.`, 3);
     }
     console.log(yellow(`  ${skillName}: the approved commit ${commit.slice(0, 12)} has no ${skillMdPath}. Reading the branch as unverified content.`));
     return { content: args.branchContent, ref: args.branchRef, pin };

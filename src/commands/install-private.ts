@@ -7,6 +7,7 @@ import { filterAgents } from "../utils/agent-filter.js";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
 import { installSkillToAgents } from "../installer/multi-install.js";
 import { getProjectRoot, readLockfile, writeLockfile, type SkillLockEntry } from "../lockfile/index.js";
+import { nameMap } from "../lockfile/migration.js";
 import { runTier1Scan } from "../scanner/index.js";
 import { downloadPrivateSkill, resolvePrivateSkill, resolvePrivateTenant, type PrivateDownload, type PrivateTenant } from "../api/private-skills.js";
 
@@ -91,7 +92,7 @@ export async function installPrivateCommand(source: string | undefined, opts: Pr
     const copy = opts.copy ?? old?.hostedPrivate?.copy ?? false;
     installBundle(name, download, agents, scope, projectRoot, copy, old?.files, previousInventories);
     const now = new Date().toISOString();
-    const lock = existing ?? { version: 1 as const, agents: [], skills: {}, createdAt: now, updatedAt: now };
+    const lock = existing ?? { version: 1 as const, agents: [], skills: nameMap<SkillLockEntry>(), createdAt: now, updatedAt: now };
     const next = lockEntry(tenant, slug, download, scope, agents, copy);
     next.hostedPrivate!.agents = [...new Set([...(old?.hostedPrivate?.agents ?? []), ...next.hostedPrivate!.agents])];
     next.hostedPrivate!.agentFiles = { ...previousInventories, ...next.hostedPrivate!.agentFiles };

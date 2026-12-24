@@ -68,3 +68,13 @@ describe("Unicode normal forms collide", () => {
     expect(() => sanitizeInstallBundleFiles({ "café.md": "a", "café.md": "b" })).toThrow(/collide/);
   });
 });
+
+describe("Windows device names", () => {
+  it.each(["CON", "prn", "Aux", "nul", "COM1", "com9", "LPT1", "lpt9", "nul.md", "CON.txt", "aux.tar.gz", "Com3.Md"])("refuses %s", (name) => {
+    expect(unsafeSegment(name)).toBe("is a Windows device name");
+    expect(() => sanitizeInstallBundleFiles({ [`references/${name}`]: "x" })).toThrow(/Windows device name/);
+  });
+  it.each(["console", "auxiliary.md", "com0", "com10", "lpt", "nullable", "my-con"])("accepts %s", (name) => {
+    expect(unsafeSegment(name)).toBeNull();
+  });
+});

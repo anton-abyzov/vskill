@@ -21,11 +21,19 @@ export function migrateLockEntry(entry: SkillLockEntry): SkillLockEntry {
 }
 
 /**
+ * 1996: an empty name-keyed map without a prototype, so a name such as
+ * `toString` reads as absent instead of an inherited Object method.
+ */
+export function nameMap<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+/**
  * Migrate an entire lockfile, applying migrateLockEntry to every skill.
  * Returns a new VskillLock (no mutation).
  */
 export function migrateLock(lock: VskillLock): VskillLock {
-  const skills: Record<string, SkillLockEntry> = {};
+  const skills = nameMap<SkillLockEntry>();
   for (const [name, entry] of Object.entries(lock.skills)) {
     skills[name] = migrateLockEntry(entry);
   }

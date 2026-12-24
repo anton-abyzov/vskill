@@ -14,6 +14,10 @@ export const MAX_SEGMENT_LENGTH = 128;
 // skills map). "prototype" is an ordinary key there and an ordinary skill name.
 const RESERVED = new Set(["__proto__", "constructor"]);
 
+// Windows device names: `CON`, `nul.md` or `com1.tar.gz` open the device,
+// not a file, whatever the extension or case.
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
 /** A name refused as a path segment. */
 export class UnsafePathError extends Error {
   constructor(message: string) {
@@ -25,8 +29,9 @@ export class UnsafePathError extends Error {
 /**
  * Why `raw` is not one safe path segment, or null. Checked on the NFC form:
  * no separator, no `.` or `..`, no leading dot, no control character, no
- * colon, no trailing dot or space, not an object key like `__proto__`, and
- * at most MAX_SEGMENT_LENGTH characters.
+ * colon, no trailing dot or space, not an object key like `__proto__`, not
+ * a Windows device name (`CON`, `nul.md`), and at most MAX_SEGMENT_LENGTH
+ * characters.
  */
 export function unsafeSegment(raw: unknown): string | null {
   const why = unsafeFileSegment(raw);
@@ -50,6 +55,7 @@ export function unsafeFileSegment(raw: unknown): string | null {
   if (name.includes(":")) return "contains a colon";
   if (/[. ]$/.test(name)) return "ends with a dot or space";
   if (RESERVED.has(name.toLowerCase())) return "is a reserved name";
+  if (WINDOWS_DEVICE.test(name)) return "is a Windows device name";
   return null;
 }
 

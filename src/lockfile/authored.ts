@@ -14,6 +14,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { nameMap } from "./migration.js";
 
 const FILE_NAME = "vskill.authored.json";
 const SCHEMA_VERSION = 1;
@@ -37,7 +38,7 @@ function authoredPath(projectRoot: string): string {
 }
 
 function emptyFile(): AuthoredFile {
-  return { version: SCHEMA_VERSION, skills: {} };
+  return { version: SCHEMA_VERSION, skills: nameMap() };
 }
 
 function readFile(projectRoot: string): AuthoredFile {
@@ -49,7 +50,7 @@ function readFile(projectRoot: string): AuthoredFile {
     if (parsed && typeof parsed === "object" && parsed.skills && typeof parsed.skills === "object") {
       return {
         version: typeof parsed.version === "number" ? parsed.version : SCHEMA_VERSION,
-        skills: parsed.skills as AuthoredFile["skills"],
+        skills: Object.assign(nameMap(), parsed.skills) as AuthoredFile["skills"],
       };
     }
     return emptyFile();

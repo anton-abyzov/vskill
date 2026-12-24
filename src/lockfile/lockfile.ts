@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import type { VskillLock, SkillLockEntry } from "./types.js";
 import { getProjectRoot } from "./project-root.js";
-import { migrateLock } from "./migration.js";
+import { migrateLock, nameMap } from "./migration.js";
 import { isKnownPrivateRepo } from "../lib/repo-visibility.js";
 
 const LOCKFILE_NAME = "vskill.lock";
@@ -64,7 +64,7 @@ export function ensureLockfile(dir?: string): VskillLock {
   const lock: VskillLock = {
     version: 1,
     agents: [],
-    skills: {},
+    skills: nameMap(),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

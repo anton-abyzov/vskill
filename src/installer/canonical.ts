@@ -7,7 +7,7 @@ import os from "node:os";
 import type { AgentDefinition } from "../agents/agents-registry.js";
 import { resolveTilde } from "../utils/paths.js";
 import { ensureFrontmatter, stripClaudeFields } from "./frontmatter.js";
-import { resolveBundleTarget, type BundleContent } from "./bundle-files.js";
+import { assertBundlePaths, resolveBundleTarget, type BundleContent } from "./bundle-files.js";
 import { assertInside, safeSkillName, skillDirIn, UnsafePathError } from "./safe-segment.js";
 import { removeStaleFiles } from "./installed-files.js";
 import { assertRealDirs, ensureRealDirs, lstatOrNull } from "./real-dirs.js";
@@ -305,8 +305,8 @@ function clearPathForFile(root: string, fullPath: string): void {
 /**
  * Write bundled files alongside SKILL.md in a target directory.
  * Keys are relative paths (e.g., "agents/frontend.md", "assets/font.woff2");
- * values are text or raw bytes, written as-is. Paths were policy-checked when
- * the bundle entered the installer, so only traversal is re-checked here.
+ * values are text or raw bytes, written as-is. Every path is checked before
+ * the first change.
  */
 export function writeAgentFiles(
   targetDir: string,
@@ -316,6 +316,7 @@ export function writeAgentFiles(
   if (bundleOpts?.root !== undefined) assertRealDirs(bundleOpts.root, targetDir);
   if (!lstatOrNull(targetDir)?.isDirectory()) throw new Error("Skill directory must be a real directory before writing files");
   const files = agentFiles ?? {};
+  assertBundlePaths(files, bundleOpts);
   if (bundleOpts?.previousFiles) {
     removeStaleFiles(targetDir, bundleOpts.previousFiles, new Set(Object.keys(files)));
   }
@@ -372,6 +373,7 @@ export function installSymlink(
   const needsCanonical = agents.some(a => !COPY_FALLBACK_AGENTS.has(a.id));
 
   // Check every destination before writing any, so a refusal leaves nothing half-installed.
+  assertBundlePaths(agentFiles, bundleOpts);
   const plannedCanonical = needsCanonical ? skillDirIn(resolveCanonicalSkillsDir(opts), skillName) : undefined;
   if (plannedCanonical) {
     assertSafeInstallParent(resolveCanonicalSkillsDir(opts), opts);
@@ -473,6 +475,7 @@ export function installCopy(
   const installed: string[] = [];
 
   // Check every destination before writing any (see installSymlink).
+  assertBundlePaths(agentFiles, bundleOpts);
   for (const agent of agents) {
     const skillsDir = isSatisfiedByCanonical(agent, opts) ? resolveCanonicalSkillsDir(opts) : resolveAgentSkillsDir(agent, opts);
     assertSafeInstallParent(skillsDir, opts);

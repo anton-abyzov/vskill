@@ -24,6 +24,7 @@ import {
   type FetchSkillBundleArgs,
   type GitHubSkillBundle,
 } from "../discovery/github-skill-bundle.js";
+import { assertBundlePaths } from "../installer/bundle-files.js";
 import { dim, yellow } from "../utils/output.js";
 import { gateBundle, reportBundleGate, withoutAgentRulesFiles, type BundleGateResult } from "./bundle-gate.js";
 
@@ -86,8 +87,8 @@ export type PreparedBundle =
 
 /**
  * Download the skill folder and scan it together with its SKILL.md. A failed
- * download, a case collision or a blocking finding comes back as
- * `ok: false`; an unlistable or over-limit folder comes back degraded with a
+ * download or listing, an unsafe path, a case collision or a blocking finding
+ * comes back as `ok: false`; a truncated or over-limit folder comes back degraded with a
  * warning printed. Agent rules files are dropped from the returned bundle.
  */
 export async function prepareGitHubSkillBundle(
@@ -102,6 +103,8 @@ export async function prepareGitHubSkillBundle(
   let bundle: GitHubSkillBundle;
   try {
     bundle = await fetchGitHubSkillBundle(args);
+    // 1996: a path the installer would refuse fails here, before any write.
+    assertBundlePaths(bundle.files, { anyPath: true });
   } catch (err) {
     const message = err instanceof SkillBundleError
       ? err.message

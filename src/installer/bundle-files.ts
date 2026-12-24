@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { isAbsolute, join, relative, sep as pathSep } from "node:path";
 import { unsafeFileSegment } from "./safe-segment.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 const STANDARD_BUNDLE_PREFIXES = [
@@ -70,6 +71,17 @@ export function assertSafeBundlePath(relPath: string, opts: BundlePathOptions = 
     );
   }
   return normalized;
+}
+
+/**
+ * 1996: check every path of a bundle before the first write, so a refused
+ * install or update leaves the files on disk as they were. Agent rules files
+ * are never written and are skipped here too.
+ */
+export function assertBundlePaths(files: Readonly<Record<string, unknown>> | undefined, opts: BundlePathOptions = {}): void {
+  for (const relPath of Object.keys(files ?? {})) {
+    if (!isAgentRulesFile(relPath)) assertSafeBundlePath(relPath, opts);
+  }
 }
 
 export function resolveBundleTarget(

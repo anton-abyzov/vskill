@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.0] - 2026-12-24
+
+### Changed
+
+- `vskill install` adds a skill without a prompt only when verified-skill.com approved the exact files being installed, or every file in the skill is plain markdown. Anything else stops at the unverified gate: answer the prompt, or pass `--allow-unverified` in scripts and CI (exit code 3 otherwise).
+- A skill that fails a blocking check, or that verified-skill.com marks critical, is not installed (exit code 1).
+- Only a missing file (HTTP 404) counts as absent. Any other read failure stops that install instead of trying another branch, path or registry copy.
+- A verified copy on disk is never replaced by unapproved content without your consent, and a partly written install is marked as unscanned in the lock file.
+- `vskill remove` accepts several names and refuses to delete a folder that another lock entry owns.
+- Skill Studio's remote install follows the same rules.
+
 ## [1.2.25] - 2026-12-16
 
 ### Added

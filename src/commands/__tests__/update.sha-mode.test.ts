@@ -124,7 +124,7 @@ function lockWithSha(sha: string) {
       myskill: {
         version: "1.0.0",
         sha,
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:foo/bar",
         files: ["SKILL.md"],

@@ -116,7 +116,7 @@ function writeLock(): void {
       "resume-tuner": {
         version: "1.0.0",
         sha: "a".repeat(64),
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:acme/secret-skills",
         sourceType: "github",

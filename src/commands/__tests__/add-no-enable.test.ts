@@ -173,7 +173,7 @@ describe("rollbackInstall", () => {
     expect(mockRmSync).toHaveBeenCalled();
     const removed = mockRmSync.mock.calls.map((c) => c[0] as string).join("\n");
     expect(removed).toMatch(/foo$/);
-    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo");
+    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo", expect.any(String));
   });
 
   it("is best-effort: a single rm failure does not suppress lockfile removal", () => {
@@ -181,6 +181,6 @@ describe("rollbackInstall", () => {
       throw new Error("permission denied");
     });
     expect(() => rollbackInstall("foo", [CLAUDE_AGENT], {})).not.toThrow();
-    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo");
+    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo", expect.any(String));
   });
 });

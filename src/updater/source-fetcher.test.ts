@@ -71,6 +71,7 @@ function mockFetchOk(text: string) {
     ok: true,
     status: 200,
     text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     json: async () => JSON.parse(text),
   };
 }

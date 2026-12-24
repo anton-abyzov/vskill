@@ -270,10 +270,21 @@ vi.mock("../installer/canonical.js", () => ({
   writeAgentFiles: (...args: unknown[]) => mockWriteAgentFiles(...args),
   prepareSkillDirectory: (dir: string) => mockMkdirSync(dir, { recursive: true }),
 }));
+// Response stand-ins below carry text() only; real responses decode strictly.
+vi.mock("../shared/strict-text.js", async () => {
+  const actual = await vi.importActual<typeof import("../shared/strict-text.js")>("../shared/strict-text.js");
+  return {
+    ...actual,
+    responseText: (res: Response) => (typeof res.arrayBuffer === "function" ? actual.responseText(res) : res.text()),
+  };
+});
 vi.mock("../installer/real-dirs.js", () => ({
-  ensureRealDirs: () => {},
+  ensureRealDirs: (_root: string, dir: string) => mockMkdirSync(dir, { recursive: true }),
   assertRealDirs: () => {},
-  writeFileInside: (_root: string, file: string, ...rest: unknown[]) => mockWriteFileSync(file, ...rest),
+  writeFileInside: (_root: string, file: string, ...rest: unknown[]) => {
+    mockMkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+    return mockWriteFileSync(file, ...rest);
+  },
 }));
 
 // ---------------------------------------------------------------------------

@@ -137,11 +137,11 @@ describe("namespaced skills never write or delete through a linked folder", () =
       mkdirSync(join(project, dirname(linked)), { recursive: true });
       symlinkSync(outside, join(project, linked), "dir");
       const before = snapshot(outside);
+      const projectBefore = snapshot(project);
       expect(() => install("sw/kit", content, agents, opts(), { "references/a.md": "a" }, { anyPath: true })).toThrow(UnsafePathError);
       expect(snapshot(outside)).toEqual(before);
       // Checked before anything was written: no half install either.
-      expect(existsSync(join(project, ".agents/skills/sw/kit"))).toBe(false);
-      expect(existsSync(join(project, ".claude/skills/sw/kit"))).toBe(false);
+      expect(snapshot(project)).toEqual(projectBefore);
     });
   }
 

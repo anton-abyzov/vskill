@@ -107,6 +107,17 @@ export function skillDirIn(base: string, name: unknown, what = "skill name"): st
   return target;
 }
 
+/**
+ * skillDirIn for a removal: a lockfile written by an old version may hold a
+ * key with more than two parts (`owner/repo/skill`). Each part is still one
+ * safe segment, and the folder stays strictly inside `base`.
+ */
+export function installedSkillDirIn(base: string, name: string): string {
+  const target = join(base, ...name.split("/").map((p) => safeSegment(p, "skill name")));
+  assertInside(base, target, "skill name");
+  return target;
+}
+
 /** `join(base, name)` for one safe segment `name`, checked to stay inside `base`. */
 export function childPath(base: string, name: unknown, what: string): string {
   const target = join(base, safeSegment(name, what));

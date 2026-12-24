@@ -26,10 +26,15 @@ function stepsBelow(root: string, dir: string): string[] {
   return rel ? rel.split(sep).filter(Boolean) : [];
 }
 
-function refuse(path: string, linked: boolean): never {
+/** What the caller was about to do, for the refusal message. */
+export type DirAction = "install" | "remove";
+
+function refuse(path: string, linked: boolean, action: DirAction = "install"): never {
+  const what = `${path}: it is ${linked ? "a symbolic link" : "not a folder"}. `;
   throw new UnsafePathError(
-    `Refusing to install through ${path}: it is ${linked ? "a symbolic link" : "not a folder"}. ` +
-      "Remove it and install again.",
+    action === "remove"
+      ? `Refusing to remove anything through ${what}Nothing was removed there; delete the link, or the skill behind it, yourself.`
+      : `Refusing to install through ${what}Remove it and install again.`,
   );
 }
 
@@ -38,13 +43,13 @@ function refuse(path: string, linked: boolean): never {
  * (root itself excluded, `dir` included) is a symbolic link or not a folder.
  * Creates and changes nothing.
  */
-export function assertRealDirs(root: string, dir: string): void {
+export function assertRealDirs(root: string, dir: string, action: DirAction = "install"): void {
   let cur = resolve(root);
   for (const part of stepsBelow(root, dir)) {
     cur = join(cur, part);
     const st = lstatOrNull(cur);
     if (!st) return;
-    if (st.isSymbolicLink() || !st.isDirectory()) refuse(cur, st.isSymbolicLink());
+    if (st.isSymbolicLink() || !st.isDirectory()) refuse(cur, st.isSymbolicLink(), action);
   }
 }
 

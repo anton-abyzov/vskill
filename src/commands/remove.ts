@@ -15,7 +15,7 @@ import {
   buildPerAgentReport,
   resolvePluginId,
 } from "../lib/skill-lifecycle.js";
-import { assertSkillsRoot, removeSkillFolder } from "../installer/installed-files.js";
+import { assertSkillsRoot, linksToSharedSkills, removeSkillFolder } from "../installer/installed-files.js";
 import { raiseExitCode } from "./exit-code.js";
 import { bold, green, red, yellow, dim } from "../utils/output.js";
 
@@ -143,7 +143,7 @@ export async function removeCommand(
   // linked one must be found first.
   if (!opts.global) {
     try {
-      assertSkillsRoot(join(projectRoot, ".agents", "skills"), { global: false, projectRoot });
+      assertSkillsRoot(join(projectRoot, ".agents", "skills"), { global: false, projectRoot }, "remove");
     } catch (err) {
       console.error(yellow("Failed to remove canonical store (project): ") + dim((err as Error).message));
       raiseExitCode(1);
@@ -196,7 +196,10 @@ export async function removeCommand(
       // installed through the canonical folder alone, so removing it is what
       // removes the skill for them.
       for (const agent of agents) {
-        if (agent.readsSharedSkills?.[global ? "global" : "project"] === true) {
+        if (
+          agent.readsSharedSkills?.[global ? "global" : "project"] === true ||
+          linksToSharedSkills(join(projectRoot, agent.localSkillsDir), { global, projectRoot })
+        ) {
           removedAgentIds.add(agent.id);
         }
       }

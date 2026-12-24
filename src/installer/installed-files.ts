@@ -10,8 +10,8 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync, un
 import os from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { resolveBundleTarget } from "./bundle-files.js";
-import { assertRealDirs, lstatOrNull } from "./real-dirs.js";
-import { skillDirIn, UnsafePathError } from "./safe-segment.js";
+import { assertRealDirs, lstatOrNull, type DirAction } from "./real-dirs.js";
+import { installedSkillDirIn, skillDirIn, UnsafePathError } from "./safe-segment.js";
 
 export interface SkillsScope {
   global: boolean;
@@ -19,8 +19,25 @@ export interface SkillsScope {
 }
 
 /** Project scope: refuse a skills folder reached through a link anywhere below the project root. */
-export function assertSkillsRoot(skillsDir: string, scope: SkillsScope): void {
-  if (!scope.global) assertRealDirs(scope.projectRoot, skillsDir);
+export function assertSkillsRoot(skillsDir: string, scope: SkillsScope, action: DirAction = "install"): void {
+  if (!scope.global) assertRealDirs(scope.projectRoot, skillsDir, action);
+}
+
+/**
+ * True when a project's `skillsDir` is reached through a link that ends at
+ * the shared `.agents/skills` of the same project, itself a real folder. Its
+ * skills are the shared ones, so removing the shared folder removes them.
+ */
+export function linksToSharedSkills(skillsDir: string, scope: SkillsScope): boolean {
+  if (scope.global) return false;
+  const shared = join(scope.projectRoot, ".agents", "skills");
+  if (relative(shared, skillsDir) === "") return false;
+  try {
+    assertRealDirs(scope.projectRoot, shared);
+    return realpathSync(skillsDir) === realpathSync(shared);
+  } catch {
+    return false;
+  }
 }
 
 /** The folder of skill `name` in `skillsDir`, after checking every folder above it. */
@@ -42,12 +59,16 @@ function present(p: string): boolean {
 
 /**
  * Delete skill `name` from `skillsDir`; false when nothing is there. A link
- * at the skill folder itself is unlinked, never followed. Throws
- * UnsafePathError for an unsafe name or a linked folder above the skill.
+ * at the skill folder itself is unlinked, never followed. A `skillsDir` that
+ * links to the project's own shared folder holds nothing of its own (false):
+ * the caller removes the shared copy. Throws UnsafePathError for an unsafe
+ * name or any other linked folder above the skill.
  */
 export function removeSkillFolder(skillsDir: string, name: string, scope: SkillsScope): boolean {
-  if (!present(skillDirIn(skillsDir, name))) return false;
-  rmSync(checkedSkillDir(skillsDir, name, scope), { recursive: true, force: true });
+  const dir = installedSkillDirIn(skillsDir, name);
+  if (!present(dir) || linksToSharedSkills(skillsDir, scope)) return false;
+  assertRealDirs(scope.global ? skillsDir : scope.projectRoot, dirname(dir), "remove");
+  rmSync(dir, { recursive: true, force: true });
   return true;
 }
 

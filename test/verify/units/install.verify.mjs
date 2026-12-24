@@ -113,6 +113,7 @@ function runInstall(ctx) {
       "--cwd",
       "--no-enable",
       "--yes",
+      "--allow-unverified", // the fixture ships plugin.json, which is not markdown
     ],
     { cwd: ctx.workdir, env, encoding: "utf8", timeout: 30000 },
   );

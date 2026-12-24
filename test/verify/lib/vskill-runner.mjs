@@ -64,6 +64,7 @@ export function installBaseline(ctx, extraArgs = []) {
       "--cwd",
       "--no-enable",
       "--yes",
+      "--allow-unverified", // the fixture ships plugin.json, which is not markdown
       ...extraArgs,
     ],
     ctx,

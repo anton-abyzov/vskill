@@ -1706,7 +1706,38 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
+  });
+
+  // 1996: a remote or typed skill folder name that is not one folder name
+  // is refused with exit code 1 before it reaches a folder or the lockfile.
+  it("a --skill name that is not one folder name exits 1 before anything is fetched", async () => {
+    const mockExit = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("process.exit"); });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(addCommand("owner/repo", { skill: "..\\..\\x" })).rejects.toThrow("process.exit");
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(err.mock.calls.flat().join(" ")).toContain("Refusing skill folder");
+    } finally {
+      mockExit.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  it("a discovered skill folder named like an object key is refused with exit code 1", async () => {
+    mockDiscoverSkills.mockResolvedValue([
+      { name: "__proto__", path: "skills/__proto__/SKILL.md", rawUrl: "https://raw.githubusercontent.com/owner/repo/main/skills/__proto__/SKILL.md" },
+    ]);
+    const prior = process.exitCode;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await addCommand("owner/repo", {});
+      expect(err.mock.calls.flat().join(" ")).toContain("Refusing skill folder");
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = prior;
+      err.mockRestore();
+    }
   });
 
   // TC-021: GitHub URL with .git suffix stripped
@@ -1717,7 +1748,7 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo.git", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   // F1: tree deep link installs ONLY the referenced skill, not the whole repo
@@ -1766,7 +1797,7 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   // TC-022: No source provided exits with error
@@ -2034,7 +2065,7 @@ describe("addCommand registry install (no slash in source)", () => {
 
     await addCommand("remotion-dev-skills-remotion", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("remotion-dev", "skills");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("remotion-dev", "skills", expect.objectContaining({ onRefused: expect.any(Function) }));
     // installOneGitHubSkill now uses canonical installer
     expect(mockInstallSymlink).toHaveBeenCalled();
   });
@@ -2063,7 +2094,7 @@ describe("addCommand registry install (no slash in source)", () => {
 
     await addCommand("some-skill", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("bob", "some-skill");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("bob", "some-skill", expect.objectContaining({ onRefused: expect.any(Function) }));
     expect(mockRunTier1Scan).toHaveBeenCalled();
   });
 
@@ -3694,7 +3725,7 @@ describe("addCommand marketplace integration", () => {
     await addCommand("owner/repo", {});
 
     // Should call discoverSkills
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   it("TC-006: --plugin flag bypasses marketplace detection", async () => {

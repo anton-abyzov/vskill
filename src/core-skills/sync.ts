@@ -149,7 +149,7 @@ export function syncCoreSkills(
     const skill = readSkillFiles(join(coreSkillsDir, skillName));
     if (!skill) continue;
 
-    const namespacedName = join("sw", skillName);
+    const namespacedName = `sw/${skillName}`; // "/" on every platform: installSymlink refuses a backslash
     try {
       installSymlink(
         namespacedName,

@@ -45,6 +45,7 @@ import {
   textOnlyStandardBundle,
   type BundleContent,
 } from "./bundle-files.js";
+import { assertInside, safeSkillName, skillDirIn } from "./safe-segment.js";
 
 export type AgentInstallStatus = "installed" | "exported" | "skipped" | "error";
 
@@ -137,6 +138,8 @@ export function installSkillForAgent(
   rawSkillContent?: string,
 ): AgentInstallResult {
   try {
+    // 1996: the name becomes folder and file names (Tier 1 and Tier 2).
+    skill = { ...skill, name: safeSkillName(skill.name) };
     if (agent.installMode === "clipboard") {
       return dispatchTier3(agent, skill, scope);
     }
@@ -169,7 +172,6 @@ function usesTransformer(agent: AgentDefinition, scope: "project" | "user"): boo
 }
 
 const FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/;
-const NAME_RE = /^name:\s*(.+?)\s*$/m;
 const VERSION_RE = /^version:\s*(.+?)\s*$/m;
 const DESCRIPTION_RE = /^description:\s*(.+?)\s*$/m;
 
@@ -200,20 +202,19 @@ export function parseSkillForInstall(
   const fmMatch = normalized.match(FRONTMATTER_RE);
   let originalFrontmatter = "";
   let body = normalized;
-  let nameFromFm: string | undefined;
   let version: string | undefined;
   let descriptionFromFm: string | undefined;
   if (fmMatch) {
     originalFrontmatter = fmMatch[1];
     body = fmMatch[2];
-    const nameMatch = originalFrontmatter.match(NAME_RE);
-    if (nameMatch) nameFromFm = unquoteYaml(nameMatch[1]);
     const versionMatch = originalFrontmatter.match(VERSION_RE);
     if (versionMatch) version = unquoteYaml(versionMatch[1]);
     const descMatch = originalFrontmatter.match(DESCRIPTION_RE);
     if (descMatch) descriptionFromFm = unquoteYaml(descMatch[1]);
   }
-  const name = nameFromFm || fallbackName;
+  // 1996: the install name is the folder name the caller validated. A
+  // frontmatter `name:` never chooses a folder or file name.
+  const name = fallbackName;
   const skill: ParsedSkill = {
     name,
     description: descriptionFromFm || extractDescription(body, name),
@@ -390,11 +391,13 @@ function dispatchTier2(
   const installRoot = resolveAgentInstallRoot(agent, installOpts);
 
   let files: TransformedFile[];
+  // Bundle files go under <installRoot>/skills/<name> and nowhere else.
+  let bundleFiles = new Set<TransformedFile>();
+  let bundleRoot = "";
   try {
-    files = [
-      ...agent.formatTransformer(skill, scope),
-      ...buildTier2BundleFiles(skill),
-    ];
+    bundleRoot = skillDirIn(join(installRoot, "skills"), skill.name);
+    bundleFiles = new Set(buildTier2BundleFiles(skill));
+    files = [...agent.formatTransformer(skill, scope), ...bundleFiles];
   } catch (err) {
     return {
       agentId: agent.id,
@@ -435,6 +438,7 @@ function dispatchTier2(
         writtenPaths.push(`${joined} (${r.status})`);
       } else {
         assertNoTraversal(installRoot, joined);
+        if (bundleFiles.has(file)) assertInside(bundleRoot, joined, "bundled skill file");
         mkdirSync(dirname(joined), { recursive: true });
         writeFileSync(joined, file.content, { mode: file.mode });
         writtenPaths.push(joined);

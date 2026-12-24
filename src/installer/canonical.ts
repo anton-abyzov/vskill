@@ -8,6 +8,7 @@ import type { AgentDefinition } from "../agents/agents-registry.js";
 import { resolveTilde } from "../utils/paths.js";
 import { ensureFrontmatter, stripClaudeFields } from "./frontmatter.js";
 import { resolveBundleTarget, type BundleContent } from "./bundle-files.js";
+import { assertInside, safeSkillName, skillDirIn, UnsafePathError } from "./safe-segment.js";
 
 export interface InstallOptions {
   global: boolean;
@@ -123,7 +124,13 @@ export function __resetSymlinkWarning(): void {
   warnedAboutSymlinkFallback = false;
 }
 
-export function createRelativeSymlink(target: string, linkPath: string): boolean {
+/**
+ * Link `linkPath` to `target`, replacing what is at `linkPath`. With `root`
+ * (the skills folder), `linkPath` must sit strictly inside it; nothing is
+ * removed otherwise.
+ */
+export function createRelativeSymlink(target: string, linkPath: string, root?: string): boolean {
+  if (root !== undefined) assertStrictlyInside(root, linkPath);
   try {
     const relTarget = relative(dirname(linkPath), target);
     // Remove existing symlink/dir at linkPath
@@ -221,7 +228,15 @@ function assertSafeInstallParent(dir: string, opts: InstallOptions): void {
   }
 }
 
-function prepareSkillDirectory(dir: string): void {
+/** Throws UnsafePathError unless `target` is inside `root` and is not `root`. */
+function assertStrictlyInside(root: string, target: string): void {
+  assertInside(root, target, "skill folder");
+  if (resolve(root) === resolve(target)) throw new UnsafePathError(`Refusing to replace the skills folder ${root}.`);
+}
+
+/** Make `dir` a real folder strictly inside the skills folder `root`. */
+function prepareSkillDirectory(dir: string, root: string): void {
+  assertStrictlyInside(root, dir);
   const st = lstatOrNull(dir);
   if (st && !st.isDirectory()) unlinkSync(dir);
   mkdirSync(dir, { recursive: true });
@@ -358,6 +373,8 @@ export function installSymlink(
   agentFiles?: Record<string, BundleContent>,
   bundleOpts?: BundleWriteOptions,
 ): string[] {
+  // 1996: the name becomes a folder; check it before anything is created.
+  skillName = safeSkillName(skillName);
   content = ensureFrontmatter(content, folderName(skillName), true);
   const strippedContent = stripClaudeFields(content, skillName);
 
@@ -366,8 +383,9 @@ export function installSymlink(
 
   let canonicalSkillDir: string | undefined;
   if (needsCanonical) {
-    canonicalSkillDir = join(ensureCanonicalDir(opts.projectRoot, opts.global), skillName);
-    prepareSkillDirectory(canonicalSkillDir);
+    const canonicalRoot = ensureCanonicalDir(opts.projectRoot, opts.global);
+    canonicalSkillDir = skillDirIn(canonicalRoot, skillName);
+    prepareSkillDirectory(canonicalSkillDir, canonicalRoot);
     writeSkillMd(canonicalSkillDir, strippedContent);
     writeAgentFiles(canonicalSkillDir, agentFiles, bundleOptionsForAgents(bundleOpts, agents.filter((agent) => !COPY_FALLBACK_AGENTS.has(agent.id)).map((agent) => agent.id)));
   }
@@ -382,7 +400,7 @@ export function installSymlink(
     }
 
     const agentSkillsDir = resolveAgentSkillsDir(agent, opts);
-    const linkPath = join(agentSkillsDir, skillName);
+    const linkPath = skillDirIn(agentSkillsDir, skillName);
 
     // Never link the canonical folder onto itself (an agent whose skills dir
     // IS the shared folder); removing the "existing" path would delete it.
@@ -400,7 +418,7 @@ export function installSymlink(
       COPY_FALLBACK_AGENTS.has(agent.id) &&
       canonicalSkillDir &&
       strippedContent === content &&
-      createRelativeSymlink(canonicalSkillDir, linkPath)
+      createRelativeSymlink(canonicalSkillDir, linkPath, agentSkillsDir)
     ) {
       installed.push(linkPath);
       continue;
@@ -408,20 +426,20 @@ export function installSymlink(
     if (COPY_FALLBACK_AGENTS.has(agent.id)) {
       // Claude Code gets full content with all fields
       const agentContent = agent.id === "claude-code" ? content : strippedContent;
-      prepareSkillDirectory(linkPath);
+      prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, agentContent);
       writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
       installed.push(linkPath);
       continue;
     }
 
-    const ok = createRelativeSymlink(canonicalSkillDir!, linkPath);
+    const ok = createRelativeSymlink(canonicalSkillDir!, linkPath, agentSkillsDir);
 
     if (ok) {
       installed.push(linkPath);
     } else {
       // Fallback to copy on symlink failure — use stripped content for non-Claude
-      prepareSkillDirectory(linkPath);
+      prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, strippedContent);
       writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
       installed.push(linkPath);
@@ -444,6 +462,7 @@ export function installCopy(
   agentFiles?: Record<string, BundleContent>,
   bundleOpts?: BundleWriteOptions,
 ): string[] {
+  skillName = safeSkillName(skillName);
   content = ensureFrontmatter(content, folderName(skillName), true);
   const strippedContent = stripClaudeFields(content, skillName);
   const installed: string[] = [];
@@ -456,12 +475,12 @@ export function installCopy(
     const agentSkillsDir = isSatisfiedByCanonical(agent, opts)
       ? ensureCanonicalDir(opts.projectRoot, opts.global)
       : resolveAgentSkillsDir(agent, opts);
-    const skillDir = join(agentSkillsDir, skillName);
+    const skillDir = skillDirIn(agentSkillsDir, skillName);
     if (installed.includes(skillDir)) continue;
     // No skill-level link may redirect a copy, including a shared reader's
     // canonical skill folder. Shared parent directories are checked first.
     assertSafeInstallParent(agentSkillsDir, opts);
-    prepareSkillDirectory(skillDir);
+    prepareSkillDirectory(skillDir, agentSkillsDir);
     writeSkillMd(skillDir, agentContent);
     const sharing = agents.filter((other) => resolveEffectiveSkillsDir(other, opts) === agentSkillsDir).map((other) => other.id);
     writeAgentFiles(skillDir, agentFiles, bundleOptionsForAgents(bundleOpts, sharing));

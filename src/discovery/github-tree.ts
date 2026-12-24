@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { yellow } from "../utils/output.js";
+import { unsafeSegment } from "../installer/safe-segment.js";
 import { createGitHubFetch, githubFetch } from "../lib/github-fetch.js";
 import { recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
 
@@ -63,6 +64,8 @@ export interface GitHubDiscoveryOptions {
   fetchImpl?: typeof fetch;
   /** 0932: list the tree at this ref (a commit sha) instead of the default branch. */
   ref?: string;
+  /** 1996: called with each refused skill folder (GitHubDiscoveryResult.refused). */
+  onRefused?: (name: string, path: string) => void;
   /** 0932: false skips the per-skill SKILL.md reads that fill `description`. */
   descriptions?: boolean;
 }
@@ -70,6 +73,8 @@ export interface GitHubDiscoveryOptions {
 export interface GitHubDiscoveryResult {
   skills: DiscoveredSkill[];
   error?: GitHubDiscoveryFailure;
+  /** 1996: skill folders whose name is not one safe path segment; never in `skills`. */
+  refused?: Array<{ name: string; path: string }>;
 }
 
 function hasOwn<K extends PropertyKey>(obj: object, key: K): obj is Record<K, unknown> {
@@ -399,6 +404,7 @@ export async function discoverSkills(
   options?: GitHubDiscoveryOptions,
 ): Promise<DiscoveredSkill[]> {
   const result = await discoverSkillsDetailed(owner, repo, options);
+  for (const r of result.refused ?? []) options?.onRefused?.(r.name, r.path);
   return result.skills;
 }
 
@@ -431,6 +437,14 @@ export async function discoverSkillsDetailed(
   }
 
   const skills: DiscoveredSkill[] = [];
+  // 1996: a folder name that is not one safe path segment is refused here,
+  // before it can name a folder on disk or a lockfile key.
+  const refused: Array<{ name: string; path: string }> = [];
+  const unsafe = (name: string, path: string): boolean => {
+    if (unsafeSegment(name) === null) return false;
+    if (!refused.some((r) => r.path === path)) refused.push({ name, path });
+    return true;
+  };
   // Collect agents/*.md paths per skill for a second pass
   const agentFilesBySkill = new Map<string, Record<string, string>>();
 
@@ -439,6 +453,7 @@ export async function discoverSkillsDetailed(
 
     // Root SKILL.md
     if (entry.path === "SKILL.md") {
+      if (unsafe(repo, entry.path)) continue;
       skills.push({
         name: repo,
         path: "SKILL.md",
@@ -451,6 +466,7 @@ export async function discoverSkillsDetailed(
     const match = entry.path.match(/^skills\/([^/]+)\/SKILL\.md$/);
     if (match) {
       const skillName = match[1];
+      if (unsafe(skillName, entry.path)) continue;
       // If already discovered via plugins/, replace (skills/ takes priority)
       const idx = skills.findIndex((s) => s.name === skillName);
       const newSkill: DiscoveredSkill = {
@@ -474,8 +490,9 @@ export async function discoverSkillsDetailed(
     const rootDirMatch = entry.path.match(/^([^/]+)\/SKILL\.md$/);
     if (rootDirMatch) {
       const skillName = rootDirMatch[1];
+      // A hidden top-level folder (.github, .claude, a tool's own .x) is not a skill.
+      if (NON_SKILL_ROOT_DIRS.has(skillName.toLowerCase()) || skillName.startsWith(".") || unsafe(skillName, entry.path)) continue;
       if (
-        !NON_SKILL_ROOT_DIRS.has(skillName.toLowerCase()) &&
         !skills.some((s) => s.name === skillName)
       ) {
         skills.push({
@@ -493,6 +510,7 @@ export async function discoverSkillsDetailed(
     );
     if (pluginMatch) {
       const skillName = pluginMatch[1];
+      if (unsafe(skillName, entry.path)) continue;
       skills.push({
         name: skillName,
         path: entry.path,
@@ -550,7 +568,8 @@ export async function discoverSkillsDetailed(
     if (urls) skill.agentRawUrls = urls;
   }
 
-  if (options?.descriptions === false) return { skills };
+  const done = (): GitHubDiscoveryResult => (refused.length > 0 ? { skills, refused } : { skills });
+  if (options?.descriptions === false) return done();
 
   // Fetch descriptions in parallel with a 3s timeout per skill
   await Promise.allSettled(
@@ -577,5 +596,5 @@ export async function discoverSkillsDetailed(
     }),
   );
 
-  return { skills };
+  return done();
 }

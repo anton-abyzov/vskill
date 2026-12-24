@@ -104,10 +104,12 @@ describe("media is inert only when well formed", () => {
     expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
-  it.each(Object.keys(INERT_MEDIA))("well-formed %s stays inert", async (name) => {
+  // Media is never inert: even well-formed media asks without a verdict.
+  it.each(Object.keys(INERT_MEDIA))("well-formed %s still asks without a verdict", async (name) => {
     const m = await modes(INERT_MEDIA[name]);
-    expect(m.facts.reasons).toEqual([]);
-    expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
+    expect(m.facts.docsOnly).toBe(false);
+    expect(m.facts.reasons.join(" ")).toContain("media file, not markdown");
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
   it("the built probes are the formats they claim", async () => {
@@ -125,7 +127,7 @@ describe("media is inert only when well formed", () => {
   });
 });
 
-describe("text carried inside well-formed media", () => {
+describe("text carried inside media (extra reasons only)", () => {
   // Chunks are built with zero CRCs: the walker checks structure, not CRCs.
   const chunk = (type: string, data: Uint8Array | string): Uint8Array => {
     const body = typeof data === "string" ? Buffer.from(data, "latin1") : Buffer.from(data);
@@ -164,14 +166,14 @@ describe("text carried inside well-formed media", () => {
     expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
-  it("an honest PNG with a tEXt Software tag and an uncompressed iTXt stays inert", async () => {
+  it("an honest PNG with a tEXt Software tag and an uncompressed iTXt has only the type reason", async () => {
     const png = pngWith(
       chunk("tEXt", "Software\0Adobe ImageReady"),
       chunk("iTXt", "Description\0\0\0en\0\0A logo for the docs page"),
     );
     const m = await modes({ "SKILL.md": skill("See assets/logo.png."), "assets/logo.png": png });
-    expect(m.facts.reasons).toEqual([]);
-    expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
+    expect(m.facts.reasons).toEqual(["assets/logo.png (media file, not markdown)"]);
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
   it.each([
@@ -199,7 +201,7 @@ describe("text carried inside well-formed media", () => {
     expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
-  it("a clean well-formed PNG over the size cap is not inert, never inert by default", async () => {
+  it("a clean well-formed PNG over the size cap says its text was not scanned", async () => {
     const { MEDIA_TEXT_SCAN_MAX, mediaNotInert } = await import("../../scanner/inert.js");
     const png = pngWith(chunk("IDAT", new Uint8Array(MEDIA_TEXT_SCAN_MAX)));
     expect(mediaNotInert("assets/big.png", png)).toBeNull();
@@ -208,11 +210,11 @@ describe("text carried inside well-formed media", () => {
     expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 
-  it("a clean binary under the cap stays inert", async () => {
+  it("a clean binary under the cap has only the type reason", async () => {
     const png = pngWith(chunk("IDAT", new Uint8Array(1024 * 1024).map((_, i) => (i * 131) & 0xff)));
     const m = await modes({ "SKILL.md": skill("See assets/logo.png."), "assets/logo.png": png });
-    expect(m.facts.reasons).toEqual([]);
-    expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
+    expect(m.facts.reasons).toEqual(["assets/logo.png (media file, not markdown)"]);
+    expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });
 });
 

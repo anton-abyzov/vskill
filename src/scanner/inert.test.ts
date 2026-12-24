@@ -13,8 +13,8 @@ describe("inertFileType", () => {
     expect(inertFileType(path, text)).toBe(type);
   });
 
-  // Only markdown text and well-formed media are inert; the name and bytes
-  // decide, never what another file says about this one.
+  // Only markdown text is inert; the name and bytes decide, never what
+  // another file says about this one. Media of any kind is not inert.
   it.each([
     ["LICENSE", "MIT"],
     ["NOTICE", "x"],
@@ -35,6 +35,14 @@ describe("inertFileType", () => {
     ["assets/logo.png", null],
     ["assets/logo.png", "echo not an image"],
     ["docs/readme.md", null],
+    ["assets/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"],
+    ["docs/a.md ", "# x"],
+    ["docs/a.md.", "# x"],
+    ["docs/nul.md", "# x\u0000y"],
+    ["docs/esc.md", "# x\u001b[0m"],
+    ["docs/ff.md", "# x\u000cy"],
+    ["docs/bom.md", "# x\ufeffy"],
+    ["docs/half.md", "# x\ud800y"],
   ] as const)("%s is not an inert type", (path, text) => {
     expect(inertFileType(path, text)).toBeNull();
     expect(notInertByType(path, text)).not.toBeNull();
@@ -42,6 +50,12 @@ describe("inertFileType", () => {
 
   it("a markdown name on bytes is not inert", () => {
     expect(inertFileType("docs/readme.md", Uint8Array.from([0x23, 0x20, 0x78]))).toBeNull();
+  });
+
+  it("allows one leading byte order mark, tabs, line breaks and any case of the extension", () => {
+    expect(inertFileType("docs/a.MD", "\ufeff# x\r\n\tindented\n")).toBe("markdown");
+    expect(inertFileType("docs/a.Markdown", "# x\n")).toBe("markdown");
+    expect(inertFileType("docs/a.MD", Uint8Array.from([0x23, 0x00]))).toBeNull();
   });
 });
 
@@ -72,7 +86,7 @@ describe("mediaNotInert", () => {
 
   it("a well-formed PNG or WOFF2 is inert media", () => {
     expect(mediaNotInert("assets/logo.png", png)).toBeNull();
-    expect(inertFileType("assets/logo.png", png)).toBe("media");
+    expect(inertFileType("assets/logo.png", png)).toBeNull();
     expect(mediaNotInert("fonts/a.woff2", woff2)).toBeNull();
   });
 

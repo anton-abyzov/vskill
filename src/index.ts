@@ -40,7 +40,7 @@ program
   .option("--all", "Install all plugins from --repo marketplace")
   .option("--global", "Install to global agent directories")
   .option("--force", "Install despite hard-fail scan findings (loader and indicator rules, bundled node_modules); never skips the verdict check, so it still needs an approved verdict or --allow-unverified")
-  .option("--allow-unverified", "Install without a verdict for this exact folder. A skill installs with no prompt only when verified-skill.com approved this exact folder or the folder holds only markdown and well-formed media with no findings; anything else (LICENSE, .txt, data files and scripts included) prompts, or exits 3 without a terminal")
+  .option("--allow-unverified", "Install without a verdict for this exact folder. A skill installs with no prompt only when verified-skill.com approved this exact folder or every file is a markdown text with no findings; anything else (images, SVG, PDF, fonts, LICENSE, .txt, data files and scripts included) prompts, or exits 3 without a terminal")
   .option("--agent <id>", "Install to specific agent only (repeatable)", collect, [])
   .option("--cwd", "Install relative to current directory instead of project root")
   .option("--copy", "Install as independent copies instead of symlinks (default: symlink)")

@@ -9,21 +9,15 @@
 // what SKILL.md says about a file. A bundle is inert only when all of these
 // hold:
 //
-//   (a) every file is a markdown text by extension (.md, .mdx, .markdown)
-//       or well-formed media (inertFileType, notInertByType). Media is
-//       well formed only when its magic number matches its extension and no
-//       byte follows its end marker (PNG IEND, JPEG EOI, GIF trailer, the
-//       RIFF length, and so on; mediaNotInert below); a format whose end
-//       cannot be checked is not inert, nor is a PNG with a compressed
-//       text chunk, nor media whose printable text runs have a HIGH or
-//       CRITICAL finding (mediaTextRuns). An SVG is inert only without a
-//       script, event handler, foreignObject, internal DTD subset, data:
-//       link, javascript:/vbscript: anywhere, or animation of a link. Every
-//       other file is not inert: LICENSE, NOTICE and any name without an
-//       extension, .txt, JSON, YAML, TOML and other data or config, and
-//       every script. This rule alone keeps every byte that is not markdown
-//       or media off the silent path; the checks below can only add
-//       reasons, never grant;
+//   (a) every file is a markdown text (notInertByType): its name ends in
+//       .md, .mdx or .markdown, in any case, and its content is valid UTF-8
+//       with no NUL, no C0 control character other than tab, line feed and
+//       carriage return, and no byte order mark except one at the start.
+//       Every other file is not inert, whatever its bytes: images, SVG,
+//       PDF, fonts, audio and video, LICENSE and other names without an
+//       extension, .txt, data and config, and every script. This rule alone
+//       decides which files may take the silent path. The media structure,
+//       SVG and media text checks below, (b) and (c) only add reasons;
 //   (b) no file of any kind has a HIGH or CRITICAL finding, including one in
 //       a markdown code block (bundle-gate.ts sends them all to review; the
 //       info downgrade inside fences applies to the score and listing only);
@@ -49,19 +43,13 @@
 // script-kind.ts, (b), (c) and the sibling check can only take inertness
 // away, never grant it.
 //
-// Residual, kept on purpose and pinned by tests: a markdown-only bundle
-// whose prose or fenced text tells the agent to fetch or write code and run
-// it (`npx -y <package>`, `curl <url> | sh`, "save this block as x.sh and
-// run it") ships nothing executable. With a HIGH or CRITICAL finding that is
-// a review finding (b); without one it installs, and is left to the
-// platform judge. A script kept inside a .md file and run because the prose
-// says so is the same residual: (c) and the sniff catch some such cases,
-// but no new prose rule is added for it. Data hidden inside compressed or
-// pixel data of a media file, or encoded in its text, is the same residual:
-// it needs prose telling the agent to extract, decode and run it.
-// Well-formed media can also carry plain text that prose tells the agent to
-// run: the media text pass flags only text that matches a scan rule, so
-// such a file is the same residual.
+// Residual, kept on purpose and pinned by tests: content inside a markdown
+// file that prose tells the agent to run (a script kept in a .md file,
+// `npx -y <package>`, `curl <url> | sh`, "save this block as x.sh and run
+// it") ships no other file type. With a HIGH or CRITICAL finding it is a
+// review finding (b); without one it installs, and is left to the platform
+// judge. (c) and the sniff catch some such cases; no new prose rule is
+// added for it.
 //
 // Keep this module free of imports and Node APIs so vskill-platform can
 // share it; its copy there predates the round 7 media and run-command rules.
@@ -69,53 +57,50 @@
 
 const MARKDOWN = /\.(?:md|markdown|mdx)$/i;
 const MEDIA = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf)$/i;
+/** C0 controls other than tab, line feed and carriage return. */
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/;
+/** A UTF-16 surrogate without its pair: the text did not come from valid UTF-8. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-export type InertFileType = "markdown" | "media";
+export type InertFileType = "markdown";
 
 /**
  * The inert type of a bundle file, or null: the allowlist (a) in the header.
- * `content` is the file's text, or its bytes when it is not UTF-8 text. A
- * markdown name is inert only as text; a media name only as media that
- * passes mediaNotInert. Every other name is null, whatever its content:
- * this decision reads only the name and the bytes, never another file.
+ * `content` is the file's text, or its bytes when it is not UTF-8 text. Only
+ * a markdown name with markdown text is inert; every other file is null,
+ * whatever its content. This reads only the name and the bytes.
  */
 export function inertFileType(path: string, content: string | Uint8Array | null): InertFileType | null {
-  const base = path.split(/\/|!\//).pop() ?? path;
-  if (MEDIA.test(base)) return mediaNotInert(path, content) === null ? "media" : null;
-  if (MARKDOWN.test(base)) return typeof content === "string" ? "markdown" : null;
-  return null;
+  return notInertByType(path, content) === null ? "markdown" : null;
 }
 
 /**
  * Why one bundle file keeps the bundle from being inert by name and bytes
- * alone, or null when it is a markdown text or well-formed media. The
- * caller adds the checks that need the scanner (media text, findings).
+ * alone, or null when it is a markdown text (rule a). Media checks, findings
+ * and run commands are the caller's extra reasons; none of them can make a
+ * file inert.
  */
 export function notInertByType(path: string, content: string | Uint8Array | null): string | null {
   const base = path.split(/\/|!\//).pop() ?? path;
-  if (MEDIA.test(base)) return mediaNotInert(path, content);
-  if (MARKDOWN.test(base)) return typeof content === "string" ? null : "markdown name on a file that is not text";
-  return "not markdown or media";
+  if (!MARKDOWN.test(base)) return MEDIA.test(base) ? "media file, not markdown" : "not markdown";
+  if (typeof content !== "string") return "markdown name on a file that is not UTF-8 text";
+  if (content.includes("\0") || CONTROL.test(content)) return "markdown file with a NUL or control character";
+  if (content.indexOf("\ufeff", 1) >= 0) return "markdown file with a byte order mark after its start";
+  if (LONE_SURROGATE.test(content)) return "markdown file that is not valid UTF-8";
+  return null;
 }
 
-// ---- Media ---------------------------------------------------------------------------
+// ---- Media (extra reasons only) ------------------------------------------------------
 //
-// SVG is markup a browser runs: inert only without a script element, an
-// event-handler attribute, foreignObject (under any namespace prefix), an
-// internal DTD subset, a data: link, javascript: or vbscript: anywhere in
-// the text, or an animation of a link. Other media is inert only when its
-// magic number matches its extension and its structure, walked from the
-// header, ends exactly at the end of the file: PNG at IEND, JPEG at EOI
-// (segments and scan data walked, so an embedded thumbnail's EOI does not
-// count), GIF at its trailer (blocks walked), WebP, WAV and AVI at their
-// RIFF length, BMP and EOT at their header length, ICO at its last image,
-// WOFF and WOFF2 at their header length, TrueType and OpenType at their
-// last table, PDF at its last %%EOF (whitespace after it only), MP4, MOV,
-// M4A, AVIF and HEIC at their last box, Ogg at its last page, WebM at its
-// last top-level element. Formats with no end this module can check (MP3,
-// FLAC, TIFF, font collections) are not inert. A media name that arrives as
-// text (other than SVG), or an SVG that arrives as bytes, is not inert
-// either.
+// No media file is inert (rule a). The checks below only add a reason to
+// the output when a media file is also malformed or active; passing them
+// never makes a file inert. SVG: a script element, an event-handler
+// attribute, foreignObject, an internal DTD subset, a data: link,
+// javascript: or vbscript:, or an animation of a link. Other media: the
+// magic number does not match the extension, or the structure walked from
+// the header does not end exactly at the end of the file (PNG IEND, JPEG
+// EOI, GIF trailer, RIFF length, last box, page or element, and so on), or
+// the format has no end this module can check (MP3, FLAC, TIFF).
 
 const SVG_ACTIVE = /<\s*(?:[^\s<>/:]+:)?(?:script|foreignObject|handler)\b|[\s"'/:]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|vbscript|data)\s*:/i;
 /** An internal DTD subset can define entities that build a link scheme from parts. */
@@ -135,7 +120,8 @@ function decodeEntities(text: string): string {
 }
 
 /**
- * True when an SVG's text holds nothing a browser runs: no script,
+ * True when an SVG's text holds none of the active parts this module looks
+ * for (an extra reason only; an SVG is never inert): no script,
  * foreignObject or handler element under any namespace prefix, no event
  * handler attribute, no data: link, no javascript: or vbscript: anywhere,
  * no animation (animate, set, ...) that targets href or xlink:href (all
@@ -352,9 +338,9 @@ const MEDIA_END: Array<[RegExp, (b: Uint8Array) => number]> = [
 ];
 
 /**
- * Why a media file is not inert, or null when it is inert or is not media
- * (see the section header). `content` is the file's text, its bytes, or
- * null when unknown.
+ * An extra reason a media file is malformed or active, or null (see the
+ * section header). Null never makes the file inert. `content` is the
+ * file's text, its bytes, or null when unknown.
  */
 export function mediaNotInert(path: string, content: string | Uint8Array | null): string | null {
   const base = path.split(/\/|!\//).pop() ?? path;
@@ -396,21 +382,15 @@ function pngTextNotInert(b: Uint8Array): string | null {
   return null;
 }
 
-// ---- Text inside media -------------------------------------------------------------
+// ---- Text inside media (extra reasons only) ---------------------------------------
 //
-// Well-formed media can still carry text: a PNG tEXt chunk, a JPEG comment,
-// EXIF fields, font names, PDF metadata. The gate scans the printable runs
-// of every media file that passed mediaNotInert (bundle-gate.ts) and takes
-// inertness away on a HIGH or CRITICAL finding, except LC-004 (an opaque
-// base64 or hex literal), which skips media data by design: metadata blobs
-// and signatures are base64. A file over MEDIA_TEXT_SCAN_MAX bytes is not
-// scanned and so is not inert. Residual: a payload hidden in compressed or
-// pixel data (a PDF stream, image samples), or encoded in a way the
-// scanner's decode pass does not unwrap, is not read; using it needs prose
-// telling the agent to extract, decode and run it, the same markdown-only
-// residual left to the platform judge.
+// Media can carry text: a PNG tEXt chunk, a JPEG comment, EXIF fields, font
+// names, PDF metadata. The gate scans the printable runs of media files
+// (bundle-gate.ts) and adds a reason on a HIGH or CRITICAL finding, except
+// LC-004 (an opaque base64 or hex literal), which skips media data by
+// design. Media is never inert, so this pass only explains a prompt.
 
-/** Largest media file the strings pass reads; a larger one is not inert. */
+/** Largest media file the strings pass reads. */
 export const MEDIA_TEXT_SCAN_MAX = 16 * 1024 * 1024;
 const MIN_RUN = 8;
 

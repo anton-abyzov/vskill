@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import { isAbsolute, join, relative, sep as pathSep } from "node:path";
+import { unsafeFileSegment } from "./safe-segment.js";
 
 const STANDARD_BUNDLE_PREFIXES = [
   "agents/",
@@ -56,6 +57,11 @@ export function assertSafeBundlePath(relPath: string, opts: BundlePathOptions = 
   const parts = normalized.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) {
     throw new Error(`Bundled skill file path escapes the skill directory: ${relPath}`);
+  }
+  // 1996: each segment is one safe file name (a leading dot is allowed).
+  for (const part of parts) {
+    const why = unsafeFileSegment(part);
+    if (why) throw new Error(`Unsafe bundled skill file path ${JSON.stringify(relPath).slice(0, 120)}: a segment ${why}`);
   }
   if (!opts.anyPath && !isStandardBundlePath(normalized)) {
     throw new Error(

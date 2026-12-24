@@ -21,8 +21,8 @@
 //    whose exact Git tree verified-skill.com has not approved (a name-level
 //    "ok", a private repository and a forced gate included). The local
 //    scan has already blocked on its own findings. Only a positively inert
-//    bundle (scanner/inert.ts: markdown text and well-formed media only, by
-//    name and bytes, no HIGH or CRITICAL finding anywhere, no script,
+//    bundle (scanner/inert.ts: markdown text files only, by name and
+//    bytes; any image, SVG, PDF, font, audio or video file is not inert; no HIGH or CRITICAL finding anywhere, no script,
 //    executable bit, node_modules, archive or agent rules file) installs
 //    with no question, with a line saying the platform did not verify it. Anything else installs with
 //    --allow-unverified, after a yes at a terminal (default No), and never
@@ -159,7 +159,7 @@ export async function decideUnverifiedInstall(
   const name = args.label ?? platformSkillName(args.owner, args.repo, args.skillName);
   console.log(yellow(`  Unverified: ${why}.`));
   if (facts?.docsOnly && facts.clean) {
-    console.log(yellow("  Not verified by the platform; local scan clean (inert: markdown and well-formed media only, no findings)."));
+    console.log(yellow("  Not verified by the platform; local scan clean (inert: markdown files only, no findings)."));
     return "ok";
   }
   if (facts && facts.reasons.length > 0) {
@@ -177,7 +177,7 @@ export async function decideUnverifiedInstall(
   const interactive = args.interactive ?? canPromptForUnverified(args.yes);
   if (interactive) {
     const confirm = args.confirm ?? ((q: string) => createPrompter().promptConfirm(q, false));
-    if (await confirm(`Install unverified skill ${name}? It is not inert: it ships more than markdown and media, or has findings (local scan only)`)) return "ok";
+    if (await confirm(`Install unverified skill ${name}? It is not inert: it ships more than markdown files, or has findings (local scan only)`)) return "ok";
     console.error(red("  Not installed."));
     return "blocked";
   }
@@ -185,7 +185,7 @@ export async function decideUnverifiedInstall(
   // that run the CLI without a terminal surface the last stderr line.
   console.error(
     red(
-      `  BLOCKED: ${name} is unverified and not inert (more than markdown and media, or scan findings), and this run cannot ask (no TTY, CI, or -y). ` +
+      `  BLOCKED: ${name} is unverified and not inert (more than markdown files, or scan findings), and this run cannot ask (no TTY, CI, or -y). ` +
         "Use --allow-unverified to install on the local scan alone.",
     ),
   );

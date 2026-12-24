@@ -371,7 +371,7 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
     // <name>` without a terminal and shows this line (classifyUpdateRun).
     console.log(
       red(
-        `  Refusing to update ${args.name}: unverified by verified-skill.com and not inert (more than markdown and media, or scan findings); ` +
+        `  Refusing to update ${args.name}: unverified by verified-skill.com and not inert (more than markdown files, or scan findings); ` +
           `rerun with --allow-unverified to update on the local scan alone.`,
       ),
     );

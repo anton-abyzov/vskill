@@ -60,7 +60,7 @@ import {
 import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
 import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
-import { exitCodeOf, raiseExitCode } from "./exit-code.js";
+import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
 import { decideRegistryTier, decideRegistryTierForSkills, printTierDecision, readPluginDirSkills } from "../lib/registry-tier.js";
@@ -671,7 +671,7 @@ async function installMarketplaceRepo(
 
     try {
       // Discover skills: try {pluginPath}/skills/ first, then fall back to {pluginPath}/SKILL.md
-      const skillsUrl = `https://api.github.com/repos/${owner}/${repo}/contents${pathSegment}/skills`;
+      const skillsUrl = `https://api.github.com/repos/${owner}/${repo}/contents${pathSegment}/skills?ref=${encodeURIComponent(readRef)}`;
       const skillsRes = await githubFetch(skillsUrl, { headers: { "User-Agent": "vskill-cli" } });
       const fetched: FetchedSkill[] = [];
       let flat = false;
@@ -1775,9 +1775,8 @@ async function installOneGitHubSkill(
   /** 1996: this skill's folder, fetched and gated with its siblings at `ref`. */
   sibling?: SiblingSkill,
 ): Promise<SkillInstallResult> {
-  if (ref && sourceSkillPath) {
-    rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${sourceSkillPath}`;
-  }
+  if (refuseUnsafeName(skillName, sourceSkillPath)) return { skillName, installed: false, verdict: "UNSAFE_NAME" };
+  if (ref && sourceSkillPath) rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${sourceSkillPath}`;
   // Blocklist + rejection check BEFORE fetching (prevents misleading 404)
   const repoUrl = `https://github.com/${owner}/${repo}`;
   const safety = await checkRepoInstallSafety(skillName, owner, repo);
@@ -2836,7 +2835,7 @@ async function addCommandInner(
   }
 
   // Discovery mode: find all skills in the repo
-  const discovered: DiscoveredSkill[] = (await discoverSkills(owner, repo)) || [];
+  const discovered: DiscoveredSkill[] = (await discoverSkills(owner, repo, { onRefused: refuseUnsafeName })) || [];
 
   if (discovered.length === 0) {
     // Fallback: discovery returned nothing — try root SKILL.md directly
@@ -3484,8 +3483,8 @@ async function installSingleSkillLegacy(
   pluginNamespace?: string,
   refOverride?: string,
 ): Promise<void> {
-  // Blocklist + rejection check BEFORE fetching (prevents misleading 404)
-  const skillName = skill || repo;
+  const skillName = skill || repo; // blocklist + rejection check BEFORE fetching (prevents misleading 404)
+  if (refuseUnsafeName(skillName, skillSubpathOverride)) return process.exit(1);
   const repoUrl = `https://github.com/${owner}/${repo}`;
   const safety = await checkRepoInstallSafety(skillName, owner, repo);
   if (safety.blocked && !opts.force) {

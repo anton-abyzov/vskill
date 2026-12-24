@@ -27,13 +27,23 @@ export class UnsafePathError extends Error {
  * at most MAX_SEGMENT_LENGTH characters.
  */
 export function unsafeSegment(raw: unknown): string | null {
+  const why = unsafeFileSegment(raw);
+  if (why) return why;
+  return (raw as string).normalize("NFC").startsWith(".") ? "starts with a dot" : null;
+}
+
+/**
+ * unsafeSegment for one segment of a file path inside a skill folder, where
+ * a leading dot is allowed (`.env.example`, `.gitignore`); `.` and `..` are
+ * still refused, and so is everything else unsafeSegment refuses.
+ */
+export function unsafeFileSegment(raw: unknown): string | null {
   if (typeof raw !== "string") return "is not a string";
   const name = raw.normalize("NFC");
   if (name.length === 0) return "is empty";
   if (name.length > MAX_SEGMENT_LENGTH) return `is longer than ${MAX_SEGMENT_LENGTH} characters`;
   if (/[/\\]/.test(name)) return "contains a path separator";
   if (name === "." || name === "..") return "is a relative path step";
-  if (name.startsWith(".")) return "starts with a dot";
   if (/[\u0000-\u001f\u007f]/.test(name)) return "contains a control character";
   if (name.includes(":")) return "contains a colon";
   if (/[. ]$/.test(name)) return "ends with a dot or space";
@@ -55,6 +65,29 @@ export function assertInside(base: string, target: string, what = "path"): void 
   if (rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
     throw new UnsafePathError(`Refusing to write ${what} outside ${base}.`);
   }
+}
+
+/**
+ * A skill name as installed: one safe segment, or a namespace and a name
+ * joined by `/` (`sw/<name>`), each part checked by safeSegment. A
+ * backslash is refused on every platform. Throws UnsafePathError.
+ */
+export function safeSkillName(raw: unknown, what = "skill name"): string {
+  if (typeof raw !== "string") return safeSegment(raw, what);
+  const parts = raw.split("/");
+  if (parts.length > 2) throw new UnsafePathError(`Refusing ${what} ${JSON.stringify(raw).slice(0, 80)}: it has more than one namespace.`);
+  return parts.map((p) => safeSegment(p, what)).join("/");
+}
+
+/**
+ * The folder of skill `name` (safeSkillName) inside the skills root `base`,
+ * checked to stay strictly inside it. Touches nothing on disk.
+ */
+export function skillDirIn(base: string, name: unknown, what = "skill name"): string {
+  const target = join(base, ...safeSkillName(name, what).split("/"));
+  assertInside(base, target, what);
+  if (resolve(target) === resolve(base)) throw new UnsafePathError(`Refusing ${what}: it names the skills folder itself.`);
+  return target;
 }
 
 /** `join(base, name)` for one safe segment `name`, checked to stay inside `base`. */

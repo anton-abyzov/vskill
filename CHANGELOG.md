@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.1] - 2026-12-24
+
+### Changed
+
+- `vskill update` checks the blocklist before it writes anything, including for pinned skills, plugins and skills that did not change. A blocked skill is not updated (exit code 1), and an unverified update stops at the same gate as an install (exit code 3 without `--allow-unverified`).
+- A plugin installed from a repository is enabled by itself only when verified-skill.com approved every skill in it at that commit. Otherwise the files are written and `vskill` asks before enabling.
+- Private hosted skills follow the same unverified gate on install and update, and are checked against the local blocklist without sending their names anywhere.
+
 ## [1.3.0] - 2026-12-24
 
 ### Changed

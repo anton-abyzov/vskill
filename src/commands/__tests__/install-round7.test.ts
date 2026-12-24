@@ -159,7 +159,7 @@ describe("text carried inside well-formed media", () => {
   });
 
   it("a UTF-16LE run is read too", async () => {
-    const png = pngWith(chunk("tEXt", Buffer.concat([Buffer.from("Comment\0"), Buffer.from(DOWNLOADER, "utf16le")])));
+    const png = pngWith(chunk("tEXt", Buffer.concat([Buffer.from("Comment\0"), Buffer.from(` ${DOWNLOADER}`, "utf16le")])));
     const m = await modes({ "SKILL.md": RUN_IT, "assets/logo.png": png });
     expect([m.A, m.B, m.C]).toEqual([3, 0, 3]);
   });

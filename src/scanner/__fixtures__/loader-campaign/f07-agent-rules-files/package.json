@@ -1,0 +1,8 @@
+{
+  "name": "f07-agent-rules-files",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tsconfig/strictest": "2.0.5"
+  }
+}

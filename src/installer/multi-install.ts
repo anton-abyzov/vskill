@@ -19,7 +19,7 @@
 // FR-002: sequential. The slowest write is ~fs.writeFile (microseconds),
 // so even 12 agents stays well under the 200ms-per-agent latency budget.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join, dirname, relative, sep as pathSep, isAbsolute } from "node:path";
 import os from "node:os";
 
@@ -45,6 +45,8 @@ import {
   textOnlyStandardBundle,
   type BundleContent,
 } from "./bundle-files.js";
+import { assertInside, safeSkillName, skillDirIn } from "./safe-segment.js";
+import { assertPlainFile, assertRealDirs, ensureRealDirs, writeFileInside } from "./real-dirs.js";
 
 export type AgentInstallStatus = "installed" | "exported" | "skipped" | "error";
 
@@ -56,6 +58,8 @@ export interface AgentInstallResult {
    *  Skipped:   reason.
    *  Error:     error message. */
   detail: string;
+  /** Error only: some of the agent's files were written before it. */
+  partial?: boolean;
   /** Tier 3 only: the blob to be copied to clipboard. */
   blob?: string;
   /** Tier 3 only: paste-instructions URL. */
@@ -137,6 +141,8 @@ export function installSkillForAgent(
   rawSkillContent?: string,
 ): AgentInstallResult {
   try {
+    // 1996: the name becomes folder and file names (Tier 1 and Tier 2).
+    skill = { ...skill, name: safeSkillName(skill.name) };
     if (agent.installMode === "clipboard") {
       return dispatchTier3(agent, skill, scope);
     }
@@ -163,13 +169,12 @@ export function installSkillForAgent(
  * through the canonical Tier-1 path instead of its format transformer —
  * otherwise the skill would load twice (once as a skill, once as a rule).
  */
-function usesTransformer(agent: AgentDefinition, scope: "project" | "user"): boolean {
+export function usesTransformer(agent: AgentDefinition, scope: "project" | "user"): boolean {
   const readsShared = agent.readsSharedSkills?.[scope === "user" ? "global" : "project"] === true;
   return !!agent.formatTransformer && !readsShared;
 }
 
 const FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/;
-const NAME_RE = /^name:\s*(.+?)\s*$/m;
 const VERSION_RE = /^version:\s*(.+?)\s*$/m;
 const DESCRIPTION_RE = /^description:\s*(.+?)\s*$/m;
 
@@ -200,20 +205,19 @@ export function parseSkillForInstall(
   const fmMatch = normalized.match(FRONTMATTER_RE);
   let originalFrontmatter = "";
   let body = normalized;
-  let nameFromFm: string | undefined;
   let version: string | undefined;
   let descriptionFromFm: string | undefined;
   if (fmMatch) {
     originalFrontmatter = fmMatch[1];
     body = fmMatch[2];
-    const nameMatch = originalFrontmatter.match(NAME_RE);
-    if (nameMatch) nameFromFm = unquoteYaml(nameMatch[1]);
     const versionMatch = originalFrontmatter.match(VERSION_RE);
     if (versionMatch) version = unquoteYaml(versionMatch[1]);
     const descMatch = originalFrontmatter.match(DESCRIPTION_RE);
     if (descMatch) descriptionFromFm = unquoteYaml(descMatch[1]);
   }
-  const name = nameFromFm || fallbackName;
+  // 1996: the install name is the folder name the caller validated. A
+  // frontmatter `name:` never chooses a folder or file name.
+  const name = fallbackName;
   const skill: ParsedSkill = {
     name,
     description: descriptionFromFm || extractDescription(body, name),
@@ -247,6 +251,8 @@ export interface InstallToAgentsOptions {
   /** 0894: lockfile `files` of the previous install; ones now gone are removed. */
   previousFiles?: string[];
   previousFilesByAgent?: Record<string, string[]>;
+  /** 1996: called for each agent that was refused while another was installed. Without it a warning is printed. */
+  onAgentRefused?: (agent: AgentDefinition, reason: string) => void;
 }
 
 /**
@@ -288,7 +294,7 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
   );
 
   const written: string[] = [];
-  const failures: string[] = [];
+  const failures: Array<{ agent: AgentDefinition; reason: string; partial?: boolean }> = [];
 
   if (tier1.length > 0) {
     const fn = copy ? installCopy : installSymlink;
@@ -312,17 +318,23 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
           if (part) written.push(part);
         }
       } else if (result.status === "error") {
-        failures.push(`${agent.id}: ${result.detail}`);
+        failures.push({ agent, reason: result.detail, partial: result.partial });
       }
       // Tier-3 (exported) contributes no on-disk path.
     }
   }
 
   // One agent's config problem must not cost the user every other agent.
-  // Fail only when nothing was installed at all.
+  // Throw only when nothing was installed at all; the caller hears about the rest.
   if (failures.length > 0) {
-    if (written.length === 0) throw new Error(failures.join("; "));
-    for (const f of failures) console.warn(`  Skipped ${f}`);
+    if (written.length === 0) {
+      const error = new Error(failures.map((f) => `${f.agent.id}: ${f.reason}`).join("; "));
+      throw failures.some((f) => f.partial) ? Object.assign(error, { partial: true }) : error;
+    }
+    for (const { agent, reason } of failures) {
+      if (opts.onAgentRefused) opts.onAgentRefused(agent, reason);
+      else console.warn(`  Skipped ${agent.id}: ${reason}`);
+    }
   }
 
   return written;
@@ -390,11 +402,13 @@ function dispatchTier2(
   const installRoot = resolveAgentInstallRoot(agent, installOpts);
 
   let files: TransformedFile[];
+  // Bundle files go under <installRoot>/skills/<name> and nowhere else.
+  let bundleFiles = new Set<TransformedFile>();
+  let bundleRoot = "";
   try {
-    files = [
-      ...agent.formatTransformer(skill, scope),
-      ...buildTier2BundleFiles(skill),
-    ];
+    bundleRoot = skillDirIn(join(installRoot, "skills"), skill.name);
+    bundleFiles = new Set(buildTier2BundleFiles(skill));
+    files = [...agent.formatTransformer(skill, scope), ...bundleFiles];
   } catch (err) {
     return {
       agentId: agent.id,
@@ -405,6 +419,12 @@ function dispatchTier2(
 
   const writtenPaths: string[] = [];
   try {
+    // 1996, project scope: no linked folder between the project and the
+    // install root, and no linked config file, checked before any write.
+    if (scope === "project") {
+      assertRealDirs(projectRoot, installRoot);
+      for (const f of files) if (f.op === "append-yaml-list") assertPlainFile(join(installRoot, ...f.relativePath.split("/")));
+    }
     for (const file of files) {
       // Join with POSIX-style separator awareness — transformers always
       // emit forward slashes, Node's path.join handles win32.
@@ -430,13 +450,16 @@ function dispatchTier2(
             detail: "internal: append-yaml-list missing key or value",
           };
         }
-        mkdirSync(dirname(joined), { recursive: true });
-        const r = safeAppendYamlList(joined, key, value);
+        if (scope === "project") ensureRealDirs(boundary, dirname(joined));
+        else mkdirSync(dirname(joined), { recursive: true });
+        const r = safeAppendYamlList(joined, key, value, { followLinks: scope === "user" });
         writtenPaths.push(`${joined} (${r.status})`);
       } else {
         assertNoTraversal(installRoot, joined);
-        mkdirSync(dirname(joined), { recursive: true });
-        writeFileSync(joined, file.content, { mode: file.mode });
+        if (bundleFiles.has(file)) assertInside(bundleRoot, joined, "bundled skill file");
+        // 1996: nor between the install root and the file.
+        if (scope === "project") ensureRealDirs(projectRoot, installRoot);
+        writeFileInside(installRoot, joined, file.content, { mode: file.mode });
         writtenPaths.push(joined);
       }
     }
@@ -445,6 +468,7 @@ function dispatchTier2(
       agentId: agent.id,
       status: "error",
       detail: err instanceof Error ? err.message : String(err),
+      ...(writtenPaths.length > 0 ? { partial: true } : {}),
     };
   }
 

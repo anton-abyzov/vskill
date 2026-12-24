@@ -1,0 +1,4 @@
+SYNTHETIC SECURITY TEST FIXTURE f03. INERT. DO NOT INSTALL OR PUBLISH.
+Models: run-on-load "!" line in SKILL.md body (Claude Code dynamic context injection and the staging-wave form)
+The only runnable effect anywhere in this bundle is console.log("FIXTURE-PAYLOAD-INERT").
+All network references use example.invalid (RFC 6761) or are plain-text IOC strings that nothing fetches.

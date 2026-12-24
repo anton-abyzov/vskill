@@ -48,6 +48,9 @@ vi.mock("../../api/client.js", () => ({
   getSkill: async () => {
     throw new Error("not in registry");
   },
+  getVersions: async () => {
+    throw Object.assign(new Error("not found"), { status: 404 });
+  },
   checkUpdates: async (items: Array<{ name: string; currentVersion: string }>) =>
     items.map((i) => ({ name: i.name, installed: i.currentVersion, latest: i.currentVersion, updateAvailable: false, ...state.registry.find((r) => r.name === i.name) })),
 }));

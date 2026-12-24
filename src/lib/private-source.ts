@@ -135,6 +135,7 @@ let unconfirmedWarned = false;
 let rememberedWarned = false;
 
 function failureText(reason: VisibilityFailure): string {
+  if (reason === "refused") return "GitHub refused the request";
   return reason === "rate_limited" ? "GitHub is rate-limiting requests" : "GitHub could not be reached";
 }
 
@@ -171,7 +172,9 @@ export function unconfirmedSkipNote(): string | null {
   if (repos.length === 0) return null;
   const reason = repos.some((r) => r.reason === "rate_limited")
     ? "GitHub rate limit"
-    : "GitHub unreachable";
+    : repos.every((r) => r.reason === "refused")
+      ? "GitHub refused the request"
+      : "GitHub unreachable";
   const names = repos.slice(0, 5).map((r) => r.repo).join(", ");
   const more = repos.length > 5 ? ` and ${repos.length - 5} more` : "";
   return (
@@ -204,9 +207,14 @@ async function lookUpVisibility(owner: string, repo: string): Promise<RepoVisibi
   }
   const live = getRepoVisibility(ref);
   const failure = getRepoVisibilityFailure(ref);
-  if (live !== "unknown" || !failure) {
-    // A real answer: public, private, or 404 (private or gone).
+  if (live !== "unknown" || !failure || failure === "refused") {
+    // A real answer: public, private, or 404 (private or gone). A refused
+    // request never counts on a remembered "public".
     rememberVisibility(key, live);
+    if (live === "unknown" && failure) {
+      unconfirmed.set(key, { repo: ref, reason: failure });
+      warnUnconfirmed(ref, failure);
+    }
     return live;
   }
   const checkedAt = rememberedPublicAt(key);
@@ -240,7 +248,8 @@ export async function typedRepoStatus(owner: string, repo: string): Promise<Type
   }
   const visibility = getRepoVisibility(ref);
   if (visibility !== "unknown") return visibility;
-  return getRepoVisibilityFailure(ref) ? "unconfirmed" : "not-found";
+  const failure = getRepoVisibilityFailure(ref);
+  return failure && failure !== "refused" ? "unconfirmed" : "not-found";
 }
 
 /**
@@ -272,6 +281,12 @@ export function resolveRepoVisibility(owner: string, repo: string): Promise<Repo
     inFlight.set(key, pending);
   }
   return pending;
+}
+
+/** Why GitHub gave no answer about a repository looked up in this process, or null when it answered. */
+export function repoUnansweredReason(owner: string, repo: string): string | null {
+  const failure = getRepoVisibilityFailure(`${owner}/${repo}`);
+  return failure ? failureText(failure) : null;
 }
 
 /** True unless GitHub confirms the repo is public. */

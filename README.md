@@ -55,7 +55,7 @@ And the ones that aren't malicious often *don't even improve the model* — they
 
 vskill is built around three problems:
 
-- **Trust** — every install runs a 3-tier scan (58 patterns + hidden-content checks → blocklist → LLM intent). No `--skip-scan`.
+- **Trust** — every install runs a 3-tier scan (68 patterns + hidden-content checks → blocklist → LLM intent). No `--skip-scan`.
 - **Proof** — Skill Studio runs A/B evals so you can *show* a skill makes a model better, not assume it.
 - **Reach** — one skill, 53 agents (Claude Code, Cursor, Copilot, Codex, Windsurf, Zed, Gemini CLI, Ollama, …).
 
@@ -87,13 +87,18 @@ CORS-free by design: the browser only ever talks to localhost. The server proxie
   ┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐
   │  Source  │────>│   Scan   │────>│  Verify  │────>│ Install  │
   │          │     │          │     │          │     │          │
-  │ GitHub   │     │ 58 rules │     │ LLM      │     │ Pin SHA  │
+  │ GitHub   │     │ 68 rules │     │ LLM      │     │ Pin SHA  │
   │ Registry │     │ Blocklist│     │ intent   │     │ Lock ver │
   │ Local    │     │ Patterns │     │ analysis │     │ Symlink  │
   └──────────┘     └──────────┘     └──────────┘     └──────────┘
 ```
 
 Every install runs the full pipeline. SARIF v2.1.0 output is available for CI (`vskill audit --ci`).
+
+- **Whole folder scanned.** Install scans every file of the skill folder (scripts, references, assets), not only SKILL.md, before anything is written, and so does `update` for skills installed from GitHub. A file that fails the scan, a vendored `node_modules/` folder, or a HIGH/CRITICAL finding in an executable script refuses the install; `vskill install --force` overrides those findings (not recommended), and the install then still needs an approved verdict or `--allow-unverified`. `update` has no override: it leaves the installed copy as it is. `vskill scan <folder>` runs the same per-file scan.
+- **Agent rules files are never installed.** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`, `.clinerules` and `copilot-instructions.md` inside a skill folder are flagged and skipped, and no other file is renamed to SKILL.md.
+- **Installs without a question only when approved or inert.** A skill installs with no prompt only when verified-skill.com approved this exact folder and the local scan has no hard-fail finding, or when the folder holds nothing that can run. Everything else asks at a terminal (default No) and, without a TTY, in CI or with `-y`, stops with exit code 3 unless you pass `--allow-unverified`; `--force` lifts hard-fail findings only and never skips this check. A listed skill name is not an approval: the verdict must cover the same Git tree. "Holds nothing that can run" is decided from file names and bytes alone: every file is a markdown text file (`.md`, `.mdx`, `.markdown`, valid UTF-8 with no NUL or control characters other than tab and line breaks), with no HIGH or CRITICAL finding, in code blocks too. Any other file needs a verdict or a yes: every image, SVG, PDF, font, audio and video file, `LICENSE`, `NOTICE` and other names without an extension, `.txt`, JSON, YAML or TOML data, and every script. Text that runs a bundle file is a further reason to ask; the skills of one plugin, one marketplace install or one repository-wide install (`vskill install owner/repo`) are checked as one bundle. Residual: content inside a markdown file that the skill's prose tells the agent to run ships no other file type, so it is left to the platform review. A CRITICAL platform report always blocks. Only an explicit pass from verified-skill.com counts as clean: FAIL without a CRITICAL finding, CONCERNS, pending, unknown or missing answers are treated as unverified (exit 3 without a terminal), even when an approved version matches the folder. Plugin hooks and MCP servers are installed by the agent host (`claude plugin install`), not checked by this scan, and the install says so.
+- **Bundle hash in the lock.** `vskill.lock` stores `bundleSha` (a SHA-256 over every file of the folder) next to the SKILL.md `sha`. `update` and `outdated` compare it, so a change to any bundled file counts as an update, and the changed folder is rescanned and refused if it fails. Older lockfiles without it still work; the first update rescans the folder and records it.
 
 <br/>
 
@@ -185,11 +190,26 @@ npx vskill@latest submit owner/private-repo --skill my-skill --private --tenant 
 npx vskill@latest install my-skill --tenant <account> --version 1.0.0
 ```
 
-- `--version` (or `@version`) installs the commit the registry scanned for that version and pins it; an unknown version exits 1 and lists the published ones.
-- The lock records `tier: VERIFIED` only when the installed SKILL.md matches a published version; otherwise `UNSCANNED`, and the install names the registry's latest version.
+- Without a version, a public skill the registry has approved installs the commit of its newest approved version, not the default branch HEAD (the lock keeps the branch and is not pinned). When that commit does not hold the skill, the install stops; to take a branch as it is, give the skill's folder URL. When verified-skill.com or GitHub does not answer, or the newest listed version names no full approved commit, the approved version is unknown: a first install then reads the branch as unverified content (only markdown installs without `--allow-unverified`, and it is recorded `UNSCANNED`), and an install over a copy recorded `VERIFIED` exits 1 and leaves it as it is. The same goes for a `VERIFIED` copy whose repository is private or gone now, or that verified-skill.com no longer lists; for the last one the message gives the two ways on: remove it, or install it again with `--allow-unverified`. The copy is kept the same way when a plugin of that repository recorded `VERIFIED` holds the skill's folder or its name in the lock; Skill Studio and `vskill update` follow the same rule. Plugins are the exception: a plugin install always reads the branch commit, also over a plugin recorded `VERIFIED`, and records `VERIFIED` only when every skill in it matches an approved version.
+- `--version` (or `@version`) installs the commit the registry scanned for that version and pins it; an unknown version exits 1 and lists the published ones. A ref you give in a GitHub URL is read as given.
+- The lock records `tier: VERIFIED` only when the Git tree SHA of the installed skill folder equals the registry's bundle hash for a published version (`git-tree:<sha>`). A SKILL.md match alone, a version without a bundle hash, or a folder that could not be compared is `UNSCANNED`, with a note saying which, and the install names the registry's latest version.
 - `install <name> -y` installs only a skill whose name matches exactly; otherwise it lists the candidates and exits 1.
 - **Republish:** push the SKILL.md change, then run the same `vskill submit` again. A changed SKILL.md is rescanned and published as a new version; an unchanged one reports the existing result. A rejected submission stays rejected until its SKILL.md changes.
 - `vskill outdated` reports a GitHub-sourced skill as outdated when its SKILL.md upstream differs from the installed one, the same check `vskill update` makes.
+- `vskill update` moves a skill to its newest approved version. When that version cannot be looked up, names no full approved commit, or is no longer listed for a copy recorded `VERIFIED`, the entry fails with exit 1 and the installed copy stays, also with `--allow-unverified`; the branch is never read in its place. A skill that was never approved follows its branch.
+- `vskill update` leaves plugin installs as they are, in a project and with `--global`, and prints the `vskill install` command that refreshes each one.
+- Only a 404 from GitHub counts as "not there". After any other failed read (rate limit, outage, network) the install or update entry stops with exit 1 and writes nothing. Set `GITHUB_TOKEN` or run `vskill auth login` when the rate limit is the cause.
+- `vskill update` reads only the repository, branch or commit, and path in the lock. A skill moved or deleted upstream is reported with exit 1 and stays as it is; install it again from its new folder.
+- A file GitHub lists but does not serve, or serves with other content (a cut or empty `SKILL.md` included), fails the install. A folder over the install limits (1,000 files, 25 MB per file, 100 MB in all) installs in part only with your consent or `--allow-unverified`, and is never `VERIFIED`.
+- Reinstalling a plugin removes the files the last install wrote and the new version no longer has.
+- A lock entry names one source. Installing the same skill name from another repository or another branch for some agents leaves the entry to those agents and names the others.
+- When an install or `update --agent` leaves other agents with an earlier copy, the lock names them under `stale`, the entry is `VERIFIED` only if that copy was approved too, and the next `vskill update` writes them again.
+- A skill folder that belongs to an entry from another source is never written over: the install or update exits 1 and names the entry to remove first. When two entries of one repository share a folder, the entry whose approved copy was replaced by an unapproved one is recorded as `UNSCANNED`, also when a plugin install fails partway. A single-skill install or update that fails partway records the skill as `UNSCANNED` and `stale`, and the next `vskill update` writes it again. A marketplace entry from an older version that lists neither skills nor files is recorded as `UNSCANNED` once another install writes over an existing skill folder beside it.
+- `vskill remove` exits 1 and removes nothing when another lock entry, such as a plugin, also names the skill's folder, also with `--force`; remove that entry first. Entries that each name a folder of the other are removed together: `vskill remove one two`.
+- A file listing GitHub cuts short, a name that matches several skills, and files or skills that would share one path on a case-insensitive disk are refused. The message gives the folder URL to install one skill.
+- `--agent` limits every install, marketplace plugins included, to the agents it names. An unknown agent exits 1 before anything is written.
+- Skill Studio installs `owner/repo/skill` under the same rules as the CLI. A skill that needs your consent is refused there with the terminal command to run. A skill copied from this machine is recorded as `UNSCANNED`.
+- An agent whose folder was refused is named, left out of `vskill.lock`, and makes the run exit 1; the other agents stay installed.
 
 ### Audit a site's WebMCP tools
 

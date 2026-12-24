@@ -152,6 +152,6 @@ describe("idempotency + rollback (T-012)", () => {
     rollbackInstall("foo", [agent], {});
 
     expect(mockRmSync).toHaveBeenCalled();
-    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo");
+    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo", expect.any(String));
   });
 });

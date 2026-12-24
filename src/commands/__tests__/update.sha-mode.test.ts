@@ -51,9 +51,24 @@ vi.mock("../../installer/canonical.js", () => ({
   installSymlink: (...args: unknown[]) => mockInstallSymlink(...args),
 }));
 
-vi.mock("../../scanner/index.js", () => ({
+vi.mock("../../scanner/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scanner/index.js")>()),
   runTier1Scan: () => ({ verdict: "PASS", score: 100, findings: [], criticalCount: 0, highCount: 0, mediumCount: 0 }),
 }));
+
+// 1996: the whole-folder read has its own tests (update-bundle.test.ts);
+// here the folder holds SKILL.md only, so the SKILL.md sha decides.
+vi.mock("../../updater/source-fetcher.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../updater/source-fetcher.js")>();
+  const { computeBundleSha } = await import("../../lockfile/bundle-hash.js");
+  return {
+    ...actual,
+    fetchGitHubSourceBundle: async (_p: unknown, _e: unknown, fetched: { content: string }) => ({
+      files: {}, executables: [], fileList: ["SKILL.md"],
+      bundleSha: computeBundleSha({ "SKILL.md": fetched.content }),
+    }),
+  };
+});
 
 const mockGetDefaultBranch = vi.hoisted(() => vi.fn());
 vi.mock("../../discovery/github-tree.js", () => ({
@@ -109,7 +124,7 @@ function lockWithSha(sha: string) {
       myskill: {
         version: "1.0.0",
         sha,
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:foo/bar",
         files: ["SKILL.md"],
@@ -121,7 +136,13 @@ function lockWithSha(sha: string) {
 }
 
 function fetchOk(text: string) {
-  return { ok: true, status: 200, text: async () => text, json: async () => ({}) };
+  return {
+    ok: true,
+    status: 200,
+    text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+    json: async () => ({}),
+  };
 }
 
 function writtenSkills() {

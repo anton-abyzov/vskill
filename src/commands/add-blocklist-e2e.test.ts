@@ -25,6 +25,13 @@ const mockReaddirSync = vi.fn();
 const mockStatSync = vi.fn();
 const mockDirectories = vi.hoisted(() => new Set<string>());
 
+// These doubles answer every URL with one SKILL.md, marketplace.json too. The
+// refusal of a broken manifest is covered in install-unknown-approval.test.ts.
+vi.mock("./plugin-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-source.js")>()),
+  assertManifest: () => {},
+}));
+
 vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => { mockDirectories.add(String(args[0])); return mockMkdirSync(...args); },
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
@@ -85,6 +92,32 @@ beforeEach(() => {
     ok: true,
     bundle: { files: {}, executables: [], fileList: ["SKILL.md"], skipped: [], totalBytes: 0 },
   });
+});
+
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], review: [], listed: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+  commandReviewFindings: () => [],
+  // The mocked bundle is SKILL.md alone: inert.
+  bundleFacts: () => ({ clean: true, docsOnly: true, reasons: [] }),
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [], skipped: [] });
 });
 
 vi.mock("../scanner/index.js", () => ({
@@ -218,7 +251,7 @@ beforeEach(() => {
   mockDirectories.clear();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
 
   // Mock fetch: blocklist check API returns 503 (forcing fallback to local cache),
   // all other requests (e.g. fetching SKILL.md from GitHub) succeed normally.
@@ -230,7 +263,8 @@ beforeEach(() => {
     return {
       ok: true,
       text: async () => "# Safe Skill\nNormal content",
-      json: async () => ({ entries: [], count: 0, lastUpdated: null }),
+      arrayBuffer: async () => new TextEncoder().encode("# Safe Skill\nNormal content").buffer,
+      json: async () => ({ entries: [], count: 0, lastUpdated: null, tree: [] }),
       headers: { get: () => null },
     };
   }) as unknown as typeof fetch;

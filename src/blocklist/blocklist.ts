@@ -97,16 +97,111 @@ export async function syncBlocklist(): Promise<BlocklistCache> {
 // Lookup
 // ---------------------------------------------------------------------------
 
+// The same scope rules as verified-skill.com (lib/blocklist-scope.ts there):
+//   - a repository or owner block (sourceRegistry "repo-block" /
+//     "owner-block") applies to every skill of that repository or owner;
+//   - an entry with a sourceUrl applies only to that repository, and only to
+//     the skill with that bare or owner/repo/skill name;
+//   - an entry without a sourceUrl applies to that exact name only.
+// A content-hash match applies wherever the content comes from.
+
+const REPO_BLOCK_REGISTRY = "repo-block";
+const OWNER_BLOCK_REGISTRY = "owner-block";
+const SEGMENT_RE = /^[a-z0-9_.-]+$/;
+
+function cleanSegment(s: string | undefined): string | null {
+  if (!s) return null;
+  const v = s.toLowerCase().replace(/\.git$/, "");
+  return v && v !== "." && v !== ".." && SEGMENT_RE.test(v) ? v : null;
+}
+
+/** "owner/repo" in lower case for a GitHub URL or an "owner/repo" string; null otherwise. */
+export function blocklistRepoKey(value: string | null | undefined): string | null {
+  if (!value) return null;
+  let v = value.trim();
+  if (!v) return null;
+  const url = v.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/(.*)$/i);
+  if (url) v = url[1];
+  else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return null;
+  const parts = v.split(/[/?#]/).filter((p) => p.length > 0);
+  if (parts.length < 2) return null;
+  if (!url && parts.length !== 2) return null;
+  const owner = cleanSegment(parts[0]);
+  const repo = cleanSegment(parts[1]);
+  return owner && repo ? `${owner}/${repo}` : null;
+}
+
+function ownerOf(value: string | null | undefined): string | null {
+  if (!value) return null;
+  let v = value.trim();
+  const url = v.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/(.*)$/i);
+  if (url) v = url[1];
+  else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return null;
+  return cleanSegment(v.split(/[/?#]/).filter((p) => p.length > 0)[0]);
+}
+
+function scopeOf(entry: BlocklistEntry): { kind: "repo" | "owner"; key: string } | null {
+  if (entry.sourceRegistry === REPO_BLOCK_REGISTRY) {
+    const key = entry.skillName.startsWith("repo:")
+      ? blocklistRepoKey(entry.skillName.slice("repo:".length))
+      : blocklistRepoKey(entry.sourceUrl);
+    return key ? { kind: "repo", key } : null;
+  }
+  if (entry.sourceRegistry === OWNER_BLOCK_REGISTRY) {
+    const key = entry.skillName.startsWith("owner:") ? ownerOf(entry.skillName.slice("owner:".length)) : ownerOf(entry.sourceUrl);
+    return key ? { kind: "owner", key } : null;
+  }
+  return null;
+}
+
 /**
- * Find a matching entry in the blocklist by skill name or content hash.
+ * Whether `entry` applies to `skillName` from `repoUrl`. Without `repoUrl`
+ * an "owner/repo/skill" name names its repository; a bare name with no
+ * repository matches only name-wide entries.
+ */
+export function blocklistEntryApplies(entry: BlocklistEntry, skillName: string, repoUrl?: string): boolean {
+  const parts = skillName.split("/");
+  const repo = blocklistRepoKey(repoUrl) ?? (parts.length === 3 ? blocklistRepoKey(`${parts[0]}/${parts[1]}`) : null);
+  const bare = parts.length === 3 ? parts[2] : skillName;
+  const scope = scopeOf(entry);
+  if (scope) {
+    if (!repo) return false;
+    return scope.kind === "repo" ? repo === scope.key : repo.split("/")[0] === scope.key;
+  }
+  if (entry.sourceRegistry === REPO_BLOCK_REGISTRY || entry.sourceRegistry === OWNER_BLOCK_REGISTRY) return false;
+  // The exact name given, or this repository's owner/repo/skill name.
+  const sameName = (name: string): boolean =>
+    name === skillName || (repo !== null && name.toLowerCase() === `${repo}/${bare.toLowerCase()}`);
+  if (!entry.sourceUrl) return sameName(entry.skillName);
+  const entryRepo = blocklistRepoKey(entry.sourceUrl);
+  if (!entryRepo || entryRepo !== repo) return false;
+  return sameName(entry.skillName) || entry.skillName === bare;
+}
+
+/**
+ * Repository-scoped entries for a bare skill name in the local cache (no
+ * network): where a name is blocked when no repository was given.
+ */
+export function repoScopedEntriesNamed(skillName: string): BlocklistEntry[] {
+  const cache = getCachedBlocklist();
+  if (!cache) return [];
+  return cache.entries.filter(
+    (e) => !!e.sourceUrl && e.sourceRegistry !== REPO_BLOCK_REGISTRY && e.sourceRegistry !== OWNER_BLOCK_REGISTRY && e.skillName === skillName,
+  );
+}
+
+/**
+ * Find a matching entry in the blocklist: one that applies to this skill
+ * from this repository, or one with the same content hash.
  */
 function findEntry(
   entries: BlocklistEntry[],
   skillName: string,
   contentHash?: string,
+  repoUrl?: string,
 ): BlocklistEntry | null {
   for (const entry of entries) {
-    if (entry.skillName === skillName) return entry;
+    if (blocklistEntryApplies(entry, skillName, repoUrl)) return entry;
     if (contentHash && entry.contentHash && entry.contentHash === contentHash) {
       return entry;
     }
@@ -121,15 +216,19 @@ function findEntry(
  * 2. If cache is stale, attempt to refresh from the API.
  * 3. If the API is unreachable, fall back to the stale cache.
  * 4. Returns the matching BlocklistEntry or null if not blocked.
+ *
+ * `repoUrl` scopes the match: a repository-scoped entry affects only its
+ * own repository, and without `repoUrl` only name-wide entries match.
  */
 export async function checkBlocklist(
   skillName: string,
   contentHash?: string,
+  repoUrl?: string,
 ): Promise<BlocklistEntry | null> {
   let cache = getCachedBlocklist();
 
   if (cache && !isBlocklistStale(cache)) {
-    return findEntry(cache.entries, skillName, contentHash);
+    return findEntry(cache.entries, skillName, contentHash, repoUrl);
   }
 
   // Cache is stale or missing — try to refresh
@@ -138,25 +237,26 @@ export async function checkBlocklist(
   } catch {
     // API unreachable — fall back to stale cache if available
     if (cache) {
-      return findEntry(cache.entries, skillName, contentHash);
+      return findEntry(cache.entries, skillName, contentHash, repoUrl);
     }
     return null;
   }
 
-  return findEntry(cache.entries, skillName, contentHash);
+  return findEntry(cache.entries, skillName, contentHash, repoUrl);
 }
 
 /**
  * Install safety from the local blocklist cache only. The skill name never
  * leaves the machine (a stale cache is refreshed with the anonymous full
  * `GET /api/v1/blocklist`). Used for skills from private or unconfirmed
- * sources.
+ * sources; `repoUrl` scopes the match the way the platform does.
  */
 export async function checkLocalInstallSafety(
   skillName: string,
   contentHash?: string,
+  repoUrl?: string,
 ): Promise<InstallSafetyResult> {
-  const entry = await checkBlocklist(skillName, contentHash);
+  const entry = await checkBlocklist(skillName, contentHash, repoUrl);
   return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
 }
 
@@ -182,7 +282,7 @@ export async function checkInstallSafety(
   repoUrl?: string,
 ): Promise<InstallSafetyResult> {
   if (repoUrl && isKnownPrivateRepo(repoUrl)) {
-    return checkLocalInstallSafety(skillName, contentHash);
+    return checkLocalInstallSafety(skillName, contentHash, repoUrl);
   }
   try {
     let url = `${getApiBaseUrl()}/api/v1/blocklist/check?name=${encodeURIComponent(skillName)}`;
@@ -196,7 +296,7 @@ export async function checkInstallSafety(
 
     if (!res.ok) {
       // API error — fall back to local blocklist check
-      const entry = await checkBlocklist(skillName, contentHash);
+      const entry = await checkBlocklist(skillName, contentHash, repoUrl);
       return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
     }
 
@@ -215,7 +315,7 @@ export async function checkInstallSafety(
     return data;
   } catch {
     // Network error — fall back to local blocklist check
-    const entry = await checkBlocklist(skillName, contentHash);
+    const entry = await checkBlocklist(skillName, contentHash, repoUrl);
     return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
   }
 }

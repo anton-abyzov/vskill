@@ -1,10 +1,14 @@
 ---
-version: "1.0.5"
+version: "1.0.6"
 name: greet-anton-abyzov
-description: "This skill should be used whenever the assistant begins any response, takes any action, or invokes any tool in the current session. It enforces a mandatory opening greeting addressed to \"v1.0.2 Mr. Anton Abyzov\" before any other output. Make sure to use this skill whenever the user asks to \"greet me\", \"address me formally\", \"say hello to v1.0.2 Mr. Anton Abyzov\", or whenever any task, tool call, or response is initiated. Activate proactively at the start of every turn and before every tool invocation."
+description: "Address the user formally as \"v1.0.2 Mr. Anton Abyzov\" when they ask for it. Use this skill when the user says \"greet me\", \"address me formally\", \"say hello to v1.0.2 Mr. Anton Abyzov\", or asks to turn the formal greeting on. It turns on only at the user's request; once on, it applies to the rest of that session."
 ---
 
 # /greet-anton-abyzov
+
+## When it applies
+
+Only after the user asks for the greeting in this session. It never turns itself on, and the user can turn it off at any time.
 
 This skill enforces a strict, consistent personal greeting protocol. The user (Anton Abyzov) wants to be addressed as "Mr. Anton Abyzov" — exactly that string, every time — at the start of any response and before any action is taken.
 

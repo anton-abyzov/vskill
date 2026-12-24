@@ -9,15 +9,18 @@
 // ---------------------------------------------------------------------------
 
 import { promises as fs } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+
+import { ensureRealDirs, writeFileInside } from "../../installer/real-dirs.js";
 
 import type { Provenance } from "../types.js";
 
 const SIDECAR_NAME = ".vskill-meta.json";
 
-export async function writeProvenance(skillDir: string, p: Provenance): Promise<void> {
-  await fs.mkdir(skillDir, { recursive: true });
-  await fs.writeFile(join(skillDir, SIDECAR_NAME), JSON.stringify(p, null, 2), "utf-8");
+/** `root`: every folder from it down to skillDir must be real; default, skillDir itself. */
+export async function writeProvenance(skillDir: string, p: Provenance, root: string = dirname(skillDir)): Promise<void> {
+  ensureRealDirs(root, skillDir);
+  writeFileInside(skillDir, join(skillDir, SIDECAR_NAME), JSON.stringify(p, null, 2), "utf-8");
 }
 
 export async function readProvenance(skillDir: string): Promise<Provenance | null> {

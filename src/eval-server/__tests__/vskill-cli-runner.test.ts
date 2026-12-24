@@ -89,6 +89,19 @@ describe("classifyUpdateRun", () => {
     }
   });
 
+  it("an unverified refusal (exit 3) is an error that names --allow-unverified", () => {
+    const r = run(
+      "fmt: 11111111 -> 22222222\n  Scan: PASS (100/100, 2 files)\n  Unverified: commit 333333333333 is not a version verified-skill.com scanned.\n" +
+        "  Refusing to update fmt: unverified by verified-skill.com and it ships executable content; rerun with --allow-unverified to update on the local scan alone.\n" +
+        "  Not updating fmt; the installed copy was left as it is.",
+      3,
+      { stderr: "  BLOCKED: acme/tools/fmt is unverified and ships executable content, and this run cannot ask (no TTY, CI, or -y). Use --allow-unverified to install on the local scan alone." },
+    );
+    const outcome = classifyUpdateRun(r);
+    expect(outcome.status).toBe("error");
+    expect(outcome.message).toMatch(/^Refusing to update fmt: .*--allow-unverified/);
+  });
+
   it("not-installed with exit 1 is an error with the CLI's message", () => {
     const r = run("", 1, { stderr: '\u001b[31mSkill "foo" is not installed.\u001b[39m' });
     expect(classifyUpdateRun(r)).toEqual({ status: "error", message: 'Skill "foo" is not installed.' });

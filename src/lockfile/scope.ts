@@ -20,6 +20,7 @@ import os from "node:os";
 import { join, resolve } from "node:path";
 import type { VskillLock } from "./types.js";
 import { getProjectRoot } from "./project-root.js";
+import { nameMap } from "./migration.js";
 import { resolveLocalSkillRoot } from "./local-root.js";
 
 export type LockScope = "project" | "global";
@@ -133,7 +134,7 @@ export function resolveLockTargets(opts: ResolveLockOptions): LockResolution {
 
 /** Every entry across the targets, first target winning on a name clash. */
 export function mergedSkills(targets: LockTarget[]): VskillLock["skills"] {
-  const out: VskillLock["skills"] = {};
+  const out: VskillLock["skills"] = nameMap();
   for (const t of targets) {
     for (const name of t.names) {
       if (!(name in out)) out[name] = t.lock.skills[name];

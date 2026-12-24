@@ -4,7 +4,7 @@ description: "iOS/macOS app deployment and App Store Connect automation using th
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, AskUserQuestion
 model: opus
 context: fork
-version: 1.0.5
+version: 1.0.6
 
 ---
 
@@ -64,7 +64,7 @@ Then invoke with `/mobile-appstore` in Claude Code.
 (no flags)     -> DEFAULT: Interactive guided menu
 ```
 
-## STEP 0: CLI CHECK & AUTHENTICATION — ALWAYS RUN FIRST!
+## STEP 0: CLI CHECK & AUTHENTICATION (check before any mode)
 
 This step runs BEFORE any workflow mode. It ensures `asc` is available and authenticated.
 
@@ -74,7 +74,7 @@ This step runs BEFORE any workflow mode. It ensures `asc` is available and authe
 which asc && asc --version
 ```
 
-**If `asc` is NOT found**, guide the user:
+**If `asc` is NOT found**, show the user these options and let them choose. Do not install anything without their yes:
 
 **`asc` CLI is not installed.** Choose an installation method:
 

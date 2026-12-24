@@ -59,6 +59,19 @@ const specweave: FakeRepo = {
   },
 };
 
+const scripted: FakeRepo = {
+  owner: "acme",
+  repo: "kit",
+  defaultBranch: "main",
+  headSha: "e".repeat(40),
+  commits: {
+    ["e".repeat(40)]: {
+      "skills/tidy/SKILL.md": md("tidy"),
+      "skills/tidy/scripts/tidy.sh": "#!/bin/sh\necho tidy\n",
+    },
+  },
+};
+
 let net: ReturnType<typeof createFakeNetwork>;
 let out: string[];
 
@@ -102,21 +115,41 @@ describe("AC-06: GitHub REST budget for one owner/repo/skill install", () => {
   });
 });
 
-describe("AC-06: rate-limit fallback", () => {
-  it("reads raw HEAD, not main, and says the API limit was hit", async () => {
+describe("AC-06: rate limits", () => {
+  it("reads raw HEAD, not main, installs nothing and says the API limit was hit", async () => {
     useNetwork({ repos: [specweave], rateLimited: true });
-    await install("anton-abyzov/specweave/sw-do");
-    expect(state.installed.map((i) => i.skillName)).toEqual(["sw-do"]);
+    await expect(install("anton-abyzov/specweave/sw-do")).rejects.toThrow(/rate limit reached.*GITHUB_TOKEN/);
+    expect(state.installed).toEqual([]);
     const raw = net.rawCalls();
-    expect(raw.some((u) => u.includes("/anton-abyzov/specweave/HEAD/skills/sw-do/SKILL.md")), raw.join("\n")).toBe(true);
+    expect(raw.some((u) => u.includes("/anton-abyzov/specweave/HEAD/")), raw.join("\n")).toBe(true);
     expect(raw.some((u) => u.includes("/main/")), raw.join("\n")).toBe(false);
     const text = out.join("\n");
     expect(text).toMatch(/rate limit/i);
     expect(text).not.toMatch(/may be private|private repo/i);
   });
 
+  it("refuses a script-carrying skill on the same fallback without --allow-unverified", async () => {
+    // Only the repository and commit lookups are limited, so visibility stays
+    // unconfirmed while the folder listing still shows the script.
+    useNetwork({ repos: [scripted], metadataRateLimited: true });
+    await expect(install("acme/kit/tidy")).rejects.toThrow("exit:3");
+    expect(state.installed).toEqual([]);
+    const raw = net.rawCalls();
+    expect(raw.some((u) => u.includes("/acme/kit/HEAD/skills/tidy/SKILL.md")), raw.join("\n")).toBe(true);
+    const text = out.join("\n");
+    expect(text).toMatch(/rate limit/i);
+    expect(text).toContain("scripts/tidy.sh (script)");
+    expect(text).toContain("--allow-unverified");
+  });
+
+  it("installs the script-carrying skill on that fallback with --allow-unverified", async () => {
+    useNetwork({ repos: [scripted], metadataRateLimited: true });
+    await install("acme/kit/tidy", { allowUnverified: true });
+    expect(state.installed.map((i) => i.skillName)).toEqual(["tidy"]);
+  });
+
   it("names the rate limit, not a private repo, when the guessed path is missing", async () => {
-    useNetwork({ repos: [specweave], rateLimited: true });
+    useNetwork({ repos: [specweave], metadataRateLimited: true });
     await expect(install("anton-abyzov/specweave/sw-nope")).rejects.toThrow("exit:1");
     const text = out.join("\n");
     expect(text).toContain("The GitHub API rate limit was hit");

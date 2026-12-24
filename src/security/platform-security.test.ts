@@ -284,3 +284,34 @@ describe("checkPlatformSecurity", () => {
     expect(result!.overallVerdict).toBe("PENDING");
   });
 });
+
+describe("checkPlatformSecurity verdict strings (fail closed)", () => {
+  const respond = (body: unknown) => {
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => body }) as unknown as typeof fetch;
+  };
+  beforeEach(() => vi.spyOn(console, "warn").mockImplementation(() => {}));
+
+  it("keeps CONCERNS as its own verdict, never PASS", async () => {
+    respond(makePlatformResponse({ overallVerdict: "CONCERNS" }));
+    expect((await checkPlatformSecurity("concerns"))!.overallVerdict).toBe("CONCERNS");
+  });
+
+  it.each([
+    ["an unknown string", { overallVerdict: "APPROVED" }],
+    ["a missing verdict", { overallVerdict: undefined }],
+    ["no providers", { providers: [] }],
+  ])("maps %s to PENDING", async (_label, overrides) => {
+    respond(makePlatformResponse(overrides));
+    expect((await checkPlatformSecurity("odd"))!.overallVerdict).toBe("PENDING");
+  });
+
+  it("FAIL with no critical count is FAIL without hasCritical", async () => {
+    respond(makePlatformResponse({
+      overallVerdict: "FAIL",
+      providers: [{ provider: "semgrep", status: "FAIL", verdict: "FAIL", criticalCount: 0 }],
+    }));
+    const r = await checkPlatformSecurity("fail-no-critical");
+    expect(r!.overallVerdict).toBe("FAIL");
+    expect(r!.hasCritical).toBe(false);
+  });
+});

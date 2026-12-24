@@ -14,6 +14,9 @@ vi.mock("node:fs", () => ({
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
+  lstatSync: () => {
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  },
 }));
 
 // Import after mock is set up

@@ -29,6 +29,8 @@ export interface BuildGitHubInstallLockEntryArgs {
   sourceSkillPath: string | null;
   /** Branch/ref used when installing from GitHub. */
   branch?: string | null;
+  /** True when the user gave the ref; recorded so update keeps reading it. */
+  refExplicit?: boolean;
   /** Commit SHA at install time. */
   commitSha?: string | null;
   /** Plugin namespace that owns this skill, if discovered from plugins/<name>/skills/. */
@@ -43,6 +45,8 @@ export interface BuildGitHubInstallLockEntryArgs {
   tier?: "VERIFIED" | "UNSCANNED";
   /** 1792: `false` when `version` is the placeholder because the source declared none. */
   versionDeclared?: boolean;
+  /** Whole-bundle hash of the fetched and scanned skill folder (lockfile/bundle-hash.ts). */
+  bundleSha?: string;
 }
 
 export function buildGitHubInstallLockEntry(
@@ -64,6 +68,7 @@ export function buildGitHubInstallLockEntry(
   }
   if (args.branch) {
     entry.sourceBranch = args.branch;
+    if (args.refExplicit) entry.sourceRefExplicit = true;
   }
   if (args.commitSha) {
     entry.sourceCommitSha = args.commitSha;
@@ -73,6 +78,9 @@ export function buildGitHubInstallLockEntry(
   }
   if (args.versionDeclared === false) {
     entry.versionDeclared = false;
+  }
+  if (args.bundleSha) {
+    entry.bundleSha = args.bundleSha;
   }
   return entry;
 }

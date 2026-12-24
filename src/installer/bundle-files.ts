@@ -1,5 +1,8 @@
 import { promises as fs } from "node:fs";
 import { isAbsolute, join, relative, sep as pathSep } from "node:path";
+import { foldPathCase, pathCollision, unsafeFileSegment } from "./safe-segment.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
+import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 const STANDARD_BUNDLE_PREFIXES = [
   "agents/",
@@ -46,7 +49,8 @@ export function assertSafeBundlePath(relPath: string, opts: BundlePathOptions = 
   const normalized = normalizeBundlePath(relPath.trim());
   // 0894: case-insensitive — a bundled skill.md would overwrite the verified
   // SKILL.md on macOS/Windows filesystems.
-  if (normalized.toLowerCase() === "skill.md") {
+  // 1996: nor may a folder of that name take its place.
+  if (foldPathCase(normalized.split("/")[0]) === "skill.md") {
     throw new Error(`Bundled skill files must not include SKILL.md (got ${relPath})`);
   }
   if (isAbsolute(normalized) || normalized.startsWith("/")) {
@@ -57,12 +61,33 @@ export function assertSafeBundlePath(relPath: string, opts: BundlePathOptions = 
   if (parts.some((part) => part === "" || part === "." || part === "..")) {
     throw new Error(`Bundled skill file path escapes the skill directory: ${relPath}`);
   }
+  // 1996: each segment is one safe file name (a leading dot is allowed).
+  for (const part of parts) {
+    const why = unsafeFileSegment(part);
+    if (why) throw new Error(`Unsafe bundled skill file path ${JSON.stringify(relPath).slice(0, 120)}: a segment ${why}`);
+  }
   if (!opts.anyPath && !isStandardBundlePath(normalized)) {
     throw new Error(
       `Unsupported bundled skill file path: ${relPath}. Expected agents/, scripts/, references/, assets/, tests/, or .env.example`,
     );
   }
   return normalized;
+}
+
+/**
+ * 1996: check every path of a bundle before the first write, so a refused
+ * install or update leaves the files on disk as they were. Two paths that
+ * collide on a case-insensitive filesystem are refused as well. Agent rules
+ * files are never written and are skipped here too.
+ */
+export function assertBundlePaths(files: Readonly<Record<string, unknown>> | undefined, opts: BundlePathOptions = {}): void {
+  const written = Object.keys(files ?? {}).filter((relPath) => !isAgentRulesFile(relPath));
+  assertNoCollision(written.map((relPath) => assertSafeBundlePath(relPath, opts)));
+}
+
+function assertNoCollision(paths: string[]): void {
+  const hit = pathCollision(paths);
+  if (hit) throw new Error(`Bundled skill files ${hit[0]} and ${hit[1]} collide on a case-insensitive filesystem`);
 }
 
 export function resolveBundleTarget(
@@ -93,6 +118,7 @@ export function sanitizeSkillBundleFiles(files: unknown): Record<string, string>
     }
     out[relPath] = content;
   }
+  assertNoCollision(Object.keys(files).map((p) => assertSafeBundlePath(p)));
   return out;
 }
 
@@ -105,16 +131,10 @@ export function sanitizeInstallBundleFiles(
   files: Record<string, BundleContent>,
 ): Record<string, BundleContent> {
   const out: Record<string, BundleContent> = {};
-  const seen = new Map<string, string>();
+  // Two paths differing only in case overwrite each other on macOS/Windows.
+  assertNoCollision(Object.keys(files).map((p) => assertSafeBundlePath(p, { anyPath: true })));
   for (const [rawPath, content] of Object.entries(files)) {
     const relPath = assertSafeBundlePath(rawPath, { anyPath: true });
-    // Two paths differing only in case overwrite each other on macOS/Windows.
-    const key = relPath.toLowerCase();
-    const prior = seen.get(key);
-    if (prior !== undefined) {
-      throw new Error(`Bundled skill files ${prior} and ${relPath} collide on a case-insensitive filesystem`);
-    }
-    seen.set(key, relPath);
     if (typeof content !== "string" && !(content instanceof Uint8Array)) {
       throw new Error(`Bundled skill file ${rawPath} must be text or bytes`);
     }
@@ -153,14 +173,7 @@ export interface LocalSkillBundle {
   executables: string[];
 }
 
-function decodeUtf8(bytes: Uint8Array): string | null {
-  if (bytes.includes(0)) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
+const decodeUtf8 = decodeStrictUtf8;
 
 export async function collectSkillBundle(skillDir: string): Promise<LocalSkillBundle> {
   const out: LocalSkillBundle = { files: {}, binaryFiles: {}, executables: [] };

@@ -9,3 +9,5 @@ export {
 } from "./lockfile.js";
 export { findProjectRoot, getProjectRoot } from "./project-root.js";
 export { migrateLockEntry, migrateLock } from "./migration.js";
+export { computeBundleSha, BUNDLE_HASH_PREFIX } from "./bundle-hash.js";
+export type { BundleHashInput } from "./bundle-hash.js";

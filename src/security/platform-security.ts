@@ -13,7 +13,7 @@ export interface ProviderResult {
 
 export interface PlatformSecurityResult {
   hasCritical: boolean;
-  overallVerdict: "PASS" | "FAIL" | "PENDING" | "TIMED_OUT" | "CERTIFIED";
+  overallVerdict: "PASS" | "FAIL" | "PENDING" | "TIMED_OUT" | "CERTIFIED" | "CONCERNS";
   providers: ProviderResult[];
   reportUrl: string;
 }
@@ -24,7 +24,7 @@ export interface PlatformSecurityResult {
 
 const VALID_STATUSES: ReadonlySet<ProviderResult["status"]> = new Set(["PASS", "FAIL", "PENDING", "TIMED_OUT"]);
 const VALID_VERDICTS: ReadonlySet<NonNullable<ProviderResult["verdict"]>> = new Set(["PASS", "FAIL", "CONCERNS", "PENDING"]);
-const VALID_OVERALL: ReadonlySet<PlatformSecurityResult["overallVerdict"]> = new Set(["PASS", "FAIL", "PENDING", "TIMED_OUT", "CERTIFIED"]);
+const VALID_OVERALL: ReadonlySet<PlatformSecurityResult["overallVerdict"]> = new Set(["PASS", "FAIL", "PENDING", "TIMED_OUT", "CERTIFIED", "CONCERNS"]);
 
 function sanitizeLogValue(v: unknown): string {
   return String(v).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 50);
@@ -52,7 +52,12 @@ function safeNumber(value: unknown, fallback: number): number {
 
 /**
  * Check external SAST scan results from the platform API.
- * Returns null on any network/API error (best-effort, non-fatal).
+ * Returns null when there is no answer: a skill the platform does not know
+ * (404), any other non-2xx, a network error or a timeout. Null means
+ * "unverified", never "clean": the install gate (lib/platform-security.ts)
+ * fails closed on it, as it does on a PENDING verdict. A missing or unknown
+ * verdict string becomes PENDING, never PASS; the gate counts only an
+ * explicit PASS or CERTIFIED as clean (platformSecurityVerdict).
  */
 export async function checkPlatformSecurity(
   skillName: string,

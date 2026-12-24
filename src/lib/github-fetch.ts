@@ -166,6 +166,11 @@ export function rawToContentsApiUrl(url: string): string | null {
   );
 }
 
+/** `https://api.github.com/repos/<owner>/<repo>` for a URL below it, else null. */
+function repoApiUrlAbove(url: string): string | null {
+  return url.match(/^https:\/\/api\.github\.com\/repos\/[^/?#]+\/[^/?#]+(?=\/)/)?.[0] ?? null;
+}
+
 function isAllowedHost(url: string, allowed: Set<string>): boolean {
   try {
     const u = new URL(url);
@@ -242,6 +247,7 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
     // API first. Anything but a 200 falls back to the raw host below, so
     // public reads behave exactly as before.
     const apiUrl = token ? rawToContentsApiUrl(url) : null;
+    let refused: Response | null = null;
     if (apiUrl) {
       const apiHeaders: Record<string, string> = { ...headers };
       delete apiHeaders.accept;
@@ -249,6 +255,7 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
       try {
         const res = await send(apiUrl, { ...init, headers: apiHeaders }, Boolean(token));
         if (res.ok) return res;
+        if (res.status !== 404) refused = res;
       } catch (err) {
         if (!(err instanceof GitHubFetchError && err.status === 401)) throw err;
         // Stale or revoked token: public content still reads anonymously.
@@ -263,7 +270,11 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
     }
 
     try {
-      return await send(url, { ...init, headers }, Boolean(token));
+      const res = await send(url, { ...init, headers }, Boolean(token));
+      // 1996: the raw host answers 404 for any private file, so its 404 means
+      // "absent" only when the API said 404 too. Any other API answer (no
+      // access, a rate limit, an outage) is the one that counts.
+      return refused && res.status === 404 ? refused : res;
     } catch (err) {
       if (!(token && err instanceof GitHubFetchError && err.status === 401)) throw err;
       // Expired or revoked token: public repos still answer anonymously, so
@@ -272,7 +283,12 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
       const anonHeaders = { ...headers };
       delete anonHeaders.Authorization;
       delete anonHeaders.authorization;
-      return send(url, { ...init, headers: anonHeaders }, false);
+      const anon = await send(url, { ...init, headers: anonHeaders }, false);
+      // 1996: without a valid token a private repo answers 404 for every
+      // path. That is the refused token, not a missing file or folder.
+      const repoUrl = anon.status === 404 ? repoApiUrlAbove(url) : null;
+      if (repoUrl && !(await send(repoUrl, { headers: anonHeaders }, false)).ok) throw err;
+      return anon;
     }
   };
 

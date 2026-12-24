@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), update: vi.fn()
 vi.mock("../../lockfile/index.js", () => ({ readLockfile: mocks.read, writeLockfile: mocks.write, getProjectRoot: () => "/synthetic/project" }));
 vi.mock("../install-private.js", () => ({ updateHostedPrivateSkill: mocks.update }));
 vi.mock("../../api/client.js", () => ({ getSkill: mocks.publicLookup }));
-vi.mock("../../updater/source-fetcher.js", () => ({ fetchFromSource: mocks.fetch, computeSha: vi.fn() }));
+vi.mock("../../updater/source-fetcher.js", () => ({ fetchFromSource: mocks.fetch, computeSha: vi.fn(), fetchGitHubSourceBundle: async () => null }));
 vi.mock("../../agents/agents-registry.js", () => ({ detectInstalledAgents: async () => [{ id: "codex", localSkillsDir: ".agents/skills" }] }));
 vi.mock("../../lib/private-source.js", () => ({ isPrivateSource: async () => true, unconfirmedSkipNote: () => null }));
 import { updateCommand } from "../update.js";

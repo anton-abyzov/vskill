@@ -71,6 +71,7 @@ function mockFetchOk(text: string) {
     ok: true,
     status: 200,
     text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     json: async () => JSON.parse(text),
   };
 }
@@ -128,16 +129,48 @@ describe("fetchFromSource", () => {
     expect(result!.content).toBe("# GitHub flat skill");
   });
 
-  it("falls back to root SKILL.md when skills/{name}/SKILL.md returns 404", async () => {
+  it("without a recorded path, reads the root SKILL.md only for a skill named after the repo", async () => {
     const parsed: ParsedSource = { type: "github", owner: "foo", repo: "bar" };
     mockFetch
       .mockResolvedValueOnce(mockFetchNotFound())   // skills/myskill/SKILL.md
       .mockResolvedValueOnce(mockFetchOk("# Root skill")); // SKILL.md
 
-    const result = await fetchFromSource(parsed, "myskill", MOCK_LOCK_ENTRY);
+    const result = await fetchFromSource(parsed, "bar", MOCK_LOCK_ENTRY);
 
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(result!.content).toBe("# Root skill");
+
+    mockFetch.mockReset().mockImplementation(async (url: string) =>
+      url.endsWith("/main/SKILL.md") ? mockFetchOk("# Root skill") : mockFetchNotFound());
+    expect(await fetchFromSource(parsed, "myskill", MOCK_LOCK_ENTRY)).toBeNull();
+  });
+
+  it("reads only the recorded path, at one ref", async () => {
+    const parsed: ParsedSource = { type: "github", owner: "foo", repo: "bar" };
+    const asked: string[] = [];
+    mockFetch.mockImplementation(async (url: string) => {
+      asked.push(url);
+      return url.includes("/packs/") ? mockFetchNotFound() : mockFetchOk("# Another skill");
+    });
+    const entry = { ...MOCK_LOCK_ENTRY, sourceSkillPath: "packs/one/SKILL.md", sourceBranch: "main" };
+    expect(await fetchFromSource(parsed, "one", entry)).toBeNull();
+    await expect(fetchFromSource(parsed, "one", entry, { pinCommit: "c".repeat(40) })).rejects.toThrow(/approved commit/);
+    expect(asked).toEqual([
+      "https://raw.githubusercontent.com/foo/bar/main/packs/one/SKILL.md",
+      `https://raw.githubusercontent.com/foo/bar/${"c".repeat(40)}/packs/one/SKILL.md`,
+    ]);
+  });
+
+  it.each([
+    { sourceSkillPath: "../other/SKILL.md" },
+    { sourceSkillPath: "skills/one/README.md" },
+    { sourceBranch: "../../other/repo/main" },
+    { sourceBranch: "main?x=1" },
+  ])("refuses a lock entry with %j before any request", async (extra) => {
+    const parsed: ParsedSource = { type: "github", owner: "foo", repo: "bar" };
+    await expect(fetchFromSource(parsed, "one", { ...MOCK_LOCK_ENTRY, ...extra })).rejects.toThrow(/unusable/);
+    await expect(fetchFromSource({ ...parsed, repo: "bar/dev" }, "one", MOCK_LOCK_ENTRY)).rejects.toThrow(/unusable/);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("returns null when both github fetch attempts fail", async () => {
@@ -206,6 +239,21 @@ describe("fetchFromSource", () => {
 
     const result = await fetchFromSource(parsed, "frontend", MOCK_LOCK_ENTRY);
     expect(result).toBeNull();
+  });
+
+  it("throws when one plugin skill, or the listing, cannot be read", async () => {
+    const parsed: ParsedSource = { type: "github-plugin", owner: "org", repo: "repo", pluginName: "frontend" };
+    const tree = mockFetchOk(JSON.stringify({ tree: ["a", "b"].map((n) => ({ path: `plugins/frontend/skills/${n}/SKILL.md`, type: "blob" })) }));
+    const refused = { ...mockFetchNotFound(), status: 403 };
+    mockGetPluginSource.mockReturnValue("./plugins/frontend");
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(mockFetchOk("{}")).mockResolvedValueOnce(tree).mockResolvedValueOnce(mockFetchOk("# a")).mockResolvedValueOnce(refused);
+    await expect(fetchFromSource(parsed, "frontend", MOCK_LOCK_ENTRY)).rejects.toThrow(/skills\/b\/SKILL\.md.*HTTP 403/);
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(mockFetchOk("{}")).mockResolvedValueOnce(refused);
+    await expect(fetchFromSource(parsed, "frontend", MOCK_LOCK_ENTRY)).rejects.toThrow(/file listing.*HTTP 403/);
   });
 
   // ---- marketplace ----------------------------------------------------

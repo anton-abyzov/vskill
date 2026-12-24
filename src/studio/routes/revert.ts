@@ -19,10 +19,12 @@ import * as http from "node:http";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { existsSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 
 import type { Router } from "../../eval-server/router.js";
 import { sendJson } from "../../eval-server/router.js";
 import { initSSE, sendSSE, sendSSEDone } from "../../eval-server/sse-helpers.js";
+import { assertRealDirs } from "../../installer/real-dirs.js";
 import { countFiles, resolveScopePath } from "../lib/scope-transfer.js";
 import { readProvenance } from "../lib/provenance.js";
 import { appendOp } from "../lib/ops-log.js";
@@ -46,6 +48,9 @@ export function registerRevertRoute(
         sendJson(res, { ok: false, code: "missing-source", path: ownDir }, 404, req);
         return;
       }
+
+      // 1996: a linked folder above the skill would move the delete outside.
+      assertRealDirs(root, dirname(ownDir));
 
       // Provenance gate (AC-US3-04) — refuse to delete a skill that was NOT
       // promoted, since that would destroy user-authored work.

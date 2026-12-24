@@ -1,0 +1,2 @@
+# Scanner fixtures are compared byte for byte (identical SKILL.md hashes, a zip).
+src/scanner/__fixtures__/loader-campaign/** -text

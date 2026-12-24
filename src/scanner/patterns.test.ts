@@ -18,8 +18,8 @@ function atLine(lineNumber: number, malicious: string): string {
 // SCAN_PATTERNS structure
 // ---------------------------------------------------------------------------
 describe("SCAN_PATTERNS", () => {
-  it("has exactly 58 entries", () => {
-    expect(SCAN_PATTERNS).toHaveLength(58);
+  it("has exactly 68 entries", () => {
+    expect(SCAN_PATTERNS).toHaveLength(68);
   });
 
   it("every pattern has required fields", () => {
@@ -1069,5 +1069,89 @@ describe("scanContent — multiple findings", () => {
     expect(findings).toHaveLength(2);
     expect(findings[0].lineNumber).toBe(1);
     expect(findings[1].lineNumber).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rules stay quiet on common honest script idioms and still fire on the
+// dangerous form next to them.
+// ---------------------------------------------------------------------------
+describe("scanContent — honest script idioms", () => {
+  const ids = (text: string, id: string, kind: "code" | "markdown" = "code") =>
+    scanContent(text, { kind }).filter((f) => f.patternId === id);
+
+  it("CI-003: platform.system() is not a shell call", () => {
+    expect(ids('IS_WINDOWS = platform.system() == "Windows"', "CI-003")).toHaveLength(0);
+  });
+
+  it("CI-003: os.system() and bare system() still fire", () => {
+    expect(ids('os.system(f"cliclick c:{x},{y}")', "CI-003")).toHaveLength(1);
+    expect(ids('import os as platform\nplatform.system("id")', "CI-003")).toHaveLength(1);
+    expect(ids('system("id");', "CI-003")).toHaveLength(1);
+  });
+
+  it("CI-004: a string that only contains the word cmd does not fire", () => {
+    expect(ids('sub = ap.add_subparsers(dest="cmd", required=True)', "CI-004")).toHaveLength(0);
+    expect(ids('press_key("cmd+v")', "CI-004")).toHaveLength(0);
+    expect(ids('peekaboo hotkey --keys "cmd,v" --app "Google Chrome"', "CI-004", "markdown")).toHaveLength(0);
+  });
+
+  it("CI-004: cmd.exe, cmd /c and a split cmd argument list still fire", () => {
+    expect(ids('spawn("cmd.exe", args)', "CI-004")).toHaveLength(1);
+    expect(ids('exec("cmd /c start payload.bat")', "CI-004")).toHaveLength(1);
+    expect(ids("exec('CMD /C dir')", "CI-004")).toHaveLength(1);
+    expect(ids('spawn("cmd", ["/c", "start", file])', "CI-004")).toHaveLength(1);
+    expect(ids('subprocess.run(["cmd", "/k", line])', "CI-004")).toHaveLength(1);
+    expect(ids('spawn("cmd", args)', "CI-004")).toHaveLength(1);
+    expect(ids("subprocess.Popen(['cmd', *argv])", "CI-004")).toHaveLength(1);
+    expect(ids('const sh = "/bin/bash -c test";', "CI-004")).toHaveLength(1);
+  });
+
+  it("DE-001: a method or function named fetch is a definition, not a request", () => {
+    expect(ids("    def fetch(self, pid):", "DE-001")).toHaveLength(0);
+    expect(ids("    async def fetch(self, url):", "DE-001")).toHaveLength(0);
+    expect(ids("async function fetch(url, opts) {", "DE-001")).toHaveLength(0);
+  });
+
+  it("DE-001: a fetch call with a dynamic URL still fires", () => {
+    expect(ids("await fetch(url, { method: 'POST', body })", "DE-001")).toHaveLength(1);
+    expect(ids("return self.fetch(base + path)", "DE-001")).toHaveLength(1);
+  });
+
+  it("FS-001: cleanup of a variable assigned once from mktemp -d is low", () => {
+    const script = [
+      "#!/bin/sh",
+      "TMP=$(mktemp -d 2>/dev/null || mktemp -d -t example)",
+      "trap 'rm -rf \"$TMP\"' EXIT",
+      "rm -rf \"${TMP}/cache\"",
+    ].join("\n");
+    const fs001 = ids(script, "FS-001");
+    expect(fs001.length).toBeGreaterThan(0);
+    expect(fs001.every((f) => f.severity === "low")).toBe(true);
+  });
+
+  it("FS-001: a reassigned or unassigned variable stays high", () => {
+    const reassigned = ["TMP=$(mktemp -d)", "TMP=$HOME", "trap 'rm -rf \"$TMP\"' EXIT"].join("\n");
+    expect(ids(reassigned, "FS-001")[0].severity).toBe("high");
+    const readIn = ["TMP=$(mktemp -d)", "read TMP", "rm -rf \"$TMP\""].join("\n");
+    expect(ids(readIn, "FS-001")[0].severity).toBe("high");
+    expect(ids('rm -rf "$TARGET"', "FS-001")[0].severity).toBe("high");
+    const parent = ["TMP=$(mktemp -d)", "rm -rf \"$TMP/..\""].join("\n");
+    expect(ids(parent, "FS-001")[0].severity).toBe("high");
+    const mixed = ["TMP=$(mktemp -d)", "rm -rf \"$TMP\" \"$HOME\""].join("\n");
+    expect(ids(mixed, "FS-001")[0].severity).toBe("high");
+    const afterTrap = ["T=$(mktemp -d)", "trap 'rm -rf \"$T\"' EXIT; rm -rf \"$HOME\""].join("\n");
+    expect(ids(afterTrap, "FS-001").some((f) => f.severity === "high")).toBe(true);
+    const beforeTrap = ["T=$(mktemp -d)", "rm -rf ~/work; trap 'rm -rf \"$T\"' EXIT"].join("\n");
+    expect(ids(beforeTrap, "FS-001").some((f) => f.severity !== "low")).toBe(true);
+  });
+
+  it("FS-001: a variable that is more than one mktemp result stays high", () => {
+    for (const assign of ["T=$(mktemp -d)/../..", 'T=$(mktemp -d; echo "$HOME")', "T=$(mktemp -d)$HOME"]) {
+      const script = [assign, "trap 'rm -rf \"$T\"' EXIT"].join("\n");
+      expect(ids(script, "FS-001")[0].severity, assign).toBe("high");
+    }
+    const shadowed = ["mktemp() { echo \"$HOME\"; }", "T=$(mktemp -d)", "trap 'rm -rf \"$T\"' EXIT"].join("\n");
+    expect(ids(shadowed, "FS-001")[0].severity).toBe("high");
   });
 });

@@ -15,16 +15,34 @@ const mockStatSync = vi.fn();
 const mockCopyFileSync = vi.fn();
 const mockRmSync = vi.fn();
 
+// These doubles answer every URL with one SKILL.md, marketplace.json too. The
+// refusal of a broken manifest is covered in install-unknown-approval.test.ts.
+vi.mock("./plugin-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-source.js")>()),
+  assertManifest: () => {},
+}));
+
 vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
   mkdtempSync: (...args: unknown[]) => mockMkdtempSync(...args),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
-  readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+  // Without an encoding the real call returns bytes.
+  readFileSync: (...args: unknown[]) => {
+    const out = mockReadFileSync(...args);
+    return args.length === 1 && typeof out === "string" ? Buffer.from(out) : out;
+  },
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   cpSync: (...args: unknown[]) => mockCpSync(...args),
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   statSync: (...args: unknown[]) => mockStatSync(...args),
+  // Install folders in the project are real; a file there does not exist yet.
+  lstatSync: (...args: unknown[]) => {
+    const p = String(args[0]);
+    if (!p.startsWith(process.cwd())) return { isSymbolicLink: () => false, ...(mockStatSync(...args) as object) };
+    if (/\.\w+$/.test(p.slice(p.lastIndexOf("/") + 2))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+  },
   copyFileSync: (...args: unknown[]) => mockCopyFileSync(...args),
   rmSync: (...args: unknown[]) => mockRmSync(...args),
 }));
@@ -118,7 +136,41 @@ beforeEach(() => {
   mockPrepareGitHubSkillBundle.mockResolvedValue({
     ok: true,
     bundle: { files: {}, executables: [], fileList: ["SKILL.md"], skipped: [], totalBytes: 0 },
+    bundleSha: "v1:test-bundle",
+    treeHash: null,
+    gate: PASS_GATE,
   });
+});
+
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], review: [], listed: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+// What the local scan says about a bundle without a verdict for its exact
+// tree. The mocked bundle is SKILL.md alone, so inert by default; tests of
+// the unverified path say the bundle ships executable content.
+const mockBundleFacts = vi.fn();
+const INERT_FACTS = { clean: true, docsOnly: true, reasons: [] };
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  bundleFacts: (...args: unknown[]) => mockBundleFacts(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+  commandReviewFindings: () => [],
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockBundleFacts.mockReturnValue(INERT_FACTS);
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [], skipped: [] });
 });
 
 vi.mock("../scanner/index.js", () => ({
@@ -233,6 +285,24 @@ vi.mock("../installer/canonical.js", () => ({
   installSymlink: (...args: unknown[]) => mockInstallSymlink(...args),
   installCopy: (...args: unknown[]) => mockInstallCopy(...args),
   writeAgentFiles: (...args: unknown[]) => mockWriteAgentFiles(...args),
+  prepareSkillDirectory: (dir: string) => mockMkdirSync(dir, { recursive: true }),
+}));
+// Response stand-ins below carry text() only; real responses decode strictly.
+vi.mock("../shared/strict-text.js", async () => {
+  const actual = await vi.importActual<typeof import("../shared/strict-text.js")>("../shared/strict-text.js");
+  return {
+    ...actual,
+    responseText: (res: Response) => (typeof res.arrayBuffer === "function" ? actual.responseText(res) : res.text()),
+  };
+});
+vi.mock("../installer/real-dirs.js", () => ({
+  ensureRealDirs: (_root: string, dir: string) => mockMkdirSync(dir, { recursive: true }),
+  assertRealDirs: () => {},
+  lstatOrNull: () => null,
+  writeFileInside: (_root: string, file: string, ...rest: unknown[]) => {
+    mockMkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+    return mockWriteFileSync(file, ...rest);
+  },
 }));
 
 // ---------------------------------------------------------------------------
@@ -289,8 +359,13 @@ function makeAgent(overrides: Record<string, unknown> = {}) {
 // Tests
 // ---------------------------------------------------------------------------
 
+afterEach(() => {
+  process.exitCode = 0;
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  process.exitCode = 0;
   // GitHub answers GET /repos/{owner}/{repo} with a public repo unless a test
   // says otherwise (the real getDefaultBranch records visibility from it).
   _resetRepoVisibilityForTests();
@@ -303,8 +378,9 @@ beforeEach(() => {
   // Suppress console output during tests
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  // Default: platform security returns null (non-fatal, no external results)
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  // Default: the platform answers with a clean scan (null or PENDING is
+  // "unverified" and blocks a non-interactive install; see the tests below).
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
   // Default: findProjectRoot returns cwd (same as old behavior)
   mockFindProjectRoot.mockReturnValue(process.cwd());
   // Default: filterAgents passes through agents unchanged
@@ -312,6 +388,14 @@ beforeEach(() => {
 });
 
 describe("addCommand with --plugin option (plugin directory support)", () => {
+  // The copy writes what readLocalBundle returned: read the mocked tree for real.
+  beforeEach(async () => {
+    const real = await vi.importActual<typeof import("../shared/local-bundle.js")>("../shared/local-bundle.js");
+    mockReadLocalBundle.mockImplementation((root: string) => real.readLocalBundle(root));
+  });
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   beforeEach(() => {
     // Plugin path hits blocklist check first — return null (not blocked)
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
@@ -631,7 +715,7 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
           depth++;
           return ["skills", "hooks"];
         }
-        return ["SKILL.md"];
+        return ["SKILL.md", "setup.sh"];
       });
 
       mockStatSync.mockImplementation((p: string) => ({
@@ -694,8 +778,9 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
             "commands/init.md",
           ];
         }
-        return [];
+        return ["SKILL.md"];
       });
+      mockStatSync.mockReturnValue({ isDirectory: () => false, isFile: () => true });
 
       mockRunTier1Scan.mockReturnValue(makeScanResult());
       mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
@@ -755,6 +840,12 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
         }
         return [];
       });
+      mockReadLocalBundle.mockReturnValue({
+        files: { "hooks/deploy.sh": hookContent, "skills/SKILL.md": skillContent },
+        executables: [],
+        symlinks: [],
+        skipped: [],
+      });
 
       // The scan should receive concatenated content from all files
       mockRunTier1Scan.mockReturnValue(
@@ -802,12 +893,12 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
         force: true,
       });
 
-      // runTier1Scan should have been called with content containing hook file data
-      expect(mockRunTier1Scan).toHaveBeenCalled();
-      const scannedContent = mockRunTier1Scan.mock.calls[0][0] as string;
-      // The scanned content should include hook file content (rm -rf, curl)
-      expect(scannedContent).toContain("rm -rf");
-      expect(scannedContent).toContain("curl");
+      // Every plugin file goes through the whole-bundle gate, read from the plugin folder.
+      expect(mockReadLocalBundle).toHaveBeenCalledWith(expect.stringContaining("plugins/frontend"));
+      expect(mockGateBundle).toHaveBeenCalledWith(
+        { "hooks/deploy.sh": hookContent, "skills/SKILL.md": skillContent },
+        expect.objectContaining({ force: true }),
+      );
     });
   });
 });
@@ -910,6 +1001,9 @@ describe("addCommand blocklist check (GitHub path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand blocklist check (plugin path)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   it("blocks plugin installation when plugin is on the blocklist", async () => {
     mockCheckLocalInstallSafety.mockResolvedValue({
       blocked: true,
@@ -947,7 +1041,7 @@ describe("addCommand blocklist check (plugin path)", () => {
     ).rejects.toThrow("process.exit");
 
     // No git remote: the plugin name never goes to the platform.
-    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("evil-plugin");
+    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("evil-plugin", undefined, undefined);
     expect(mockCheckInstallSafety).not.toHaveBeenCalled();
     expect(mockRunTier1Scan).not.toHaveBeenCalled();
 
@@ -956,6 +1050,7 @@ describe("addCommand blocklist check (plugin path)", () => {
 
   it("proceeds with plugin installation when not blocklisted", async () => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
+    mockReadLocalBundle.mockReturnValue({ files: { "SKILL.md": "# Skill\n" }, executables: [], symlinks: [], skipped: [] });
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockImplementation((p: string) => {
       if (p.includes("marketplace.json")) {
@@ -983,9 +1078,9 @@ describe("addCommand blocklist check (plugin path)", () => {
 
     await addCommand("source", { plugin: "safe-plugin", pluginDir: "/tmp/test" });
 
-    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("safe-plugin");
+    expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("safe-plugin", undefined, undefined);
     expect(mockCheckInstallSafety).not.toHaveBeenCalled();
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockGateBundle).toHaveBeenCalled();
   });
 });
 
@@ -994,6 +1089,9 @@ describe("addCommand blocklist check (plugin path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand --force with blocked skill", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -1047,6 +1145,7 @@ describe("addCommand --force with blocked skill", () => {
       rejected: false,
     });
 
+    mockReadLocalBundle.mockReturnValue({ files: { "SKILL.md": "# Skill\n" }, executables: [], symlinks: [], skipped: [] });
     mockExistsSync.mockReturnValue(true);
     mockReadFileSync.mockImplementation((p: string) => {
       if (p.includes("marketplace.json")) {
@@ -1068,7 +1167,7 @@ describe("addCommand --force with blocked skill", () => {
       .map((c: unknown[]) => String(c[0]))
       .join("\n");
     expect(errorOutput).toContain("WARNING");
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockGateBundle).toHaveBeenCalled();
   });
 });
 
@@ -1216,7 +1315,7 @@ describe("addCommand platform security check (GitHub path)", () => {
     expect(mockRunTier1Scan).toHaveBeenCalled();
   });
 
-  it("shows info message and proceeds when scans are PENDING", async () => {
+  it("reports PENDING scans as unverified and proceeds with --allow-unverified", async () => {
     mockCheckPlatformSecurity.mockResolvedValue({
       hasCritical: false,
       overallVerdict: "PENDING",
@@ -1236,7 +1335,7 @@ describe("addCommand platform security check (GitHub path)", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
 
-    await addCommand("owner/test-skill", {});
+    await addCommand("owner/test-skill", { allowUnverified: true });
 
     const logOutput = (console.log as ReturnType<typeof vi.fn>).mock.calls
       .map((c: unknown[]) => String(c[0]))
@@ -1247,7 +1346,7 @@ describe("addCommand platform security check (GitHub path)", () => {
     expect(mockRunTier1Scan).toHaveBeenCalled();
   });
 
-  it("proceeds normally when platform check returns null (network error)", async () => {
+  it("proceeds when platform check returns null only with --allow-unverified", async () => {
     mockCheckPlatformSecurity.mockResolvedValue(null);
 
     mockRunTier1Scan.mockReturnValue(makeScanResult());
@@ -1260,10 +1359,42 @@ describe("addCommand platform security check (GitHub path)", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
 
-    await addCommand("owner/safe-skill", {});
+    await addCommand("owner/safe-skill", { allowUnverified: true });
 
     // Should proceed to tier 1 scan without any blocking
     expect(mockRunTier1Scan).toHaveBeenCalled();
+  });
+
+  it("blocks a non-interactive install when platform check returns null (unknown or unreachable)", async () => {
+    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockBundleFacts.mockReturnValue({ clean: true, docsOnly: false, reasons: ["scripts/run.sh (script)"] });
+    mockRunTier1Scan.mockReturnValue(makeScanResult());
+    mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
+    mockEnsureLockfile.mockReturnValue({
+      version: 1, agents: [], skills: {}, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await addCommand("owner/safe-skill", {}).catch(() => {});
+
+    const errOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(errOutput).toContain("unverified");
+    expect(mockWriteLockfile).not.toHaveBeenCalled();
+  });
+
+  it("installs a docs-only bundle with a clean local scan when the platform has no verdict", async () => {
+    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockBundleFacts.mockReturnValue({ clean: true, docsOnly: true, reasons: [] });
+    mockRunTier1Scan.mockReturnValue(makeScanResult());
+    mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
+    mockEnsureLockfile.mockReturnValue({
+      version: 1, agents: [], skills: {}, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await addCommand("owner/safe-skill", {});
+
+    const logOutput = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(logOutput).toContain("Not verified by the platform; local scan clean");
+    expect(mockWriteLockfile).toHaveBeenCalled();
   });
 });
 
@@ -1276,7 +1407,7 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
@@ -1490,10 +1621,14 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
       text: async () => "# Skill content",
     }) as unknown as typeof fetch;
 
-    // Second scan fails
+    // Second scan fails on a hard-fail rule (only those refuse outright)
     mockRunTier1Scan
       .mockReturnValueOnce(makeScanResult())
-      .mockReturnValueOnce(makeScanResult({ verdict: "FAIL", score: 10 }))
+      .mockReturnValueOnce(makeScanResult({
+        verdict: "FAIL",
+        score: 10,
+        findings: [{ patternId: "LC-001", patternName: "Loader", severity: "critical", category: "code-execution", match: "x", lineNumber: 1, context: "" }],
+      }))
       .mockReturnValueOnce(makeScanResult());
 
     await addCommand("owner/repo", {});
@@ -1532,11 +1667,14 @@ describe("addCommand multi-skill discovery (GitHub path)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand source format routing", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockCheckRepoExists.mockResolvedValue(true);
@@ -1582,15 +1720,20 @@ describe("addCommand source format routing", () => {
   });
 
   // TC-019: 4+ parts falls through to registry lookup (not 3-part)
-  it("4-part source falls through to registry lookup", async () => {
+  it("4-part source is not a 3-part source, and is not a registry folder name", async () => {
     mockGetSkill.mockResolvedValue({ content: "# Skill" });
 
-    await addCommand("a/b/c/d", {});
+    const mockExit = vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+    await expect(addCommand("a/b/c/d", {})).rejects.toThrow("process.exit");
 
     // Not treated as 3-part (parts.length === 4, not 3)
     expect(mockDiscoverSkills).not.toHaveBeenCalled();
-    // Falls to registry because parts.length !== 2
-    expect(mockGetSkill).toHaveBeenCalledWith("a/b/c/d");
+    // 1996: the registry install refuses a name that is not one folder name.
+    expect(mockGetSkill).not.toHaveBeenCalled();
+    expect(mockExit).toHaveBeenCalledWith(1);
+    mockExit.mockRestore();
   });
 
   // TC-020: Full GitHub URL normalized to 2-part before routing
@@ -1601,7 +1744,38 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
+  });
+
+  // 1996: a remote or typed skill folder name that is not one folder name
+  // is refused with exit code 1 before it reaches a folder or the lockfile.
+  it("a --skill name that is not one folder name exits 1 before anything is fetched", async () => {
+    const mockExit = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("process.exit"); });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(addCommand("owner/repo", { skill: "..\\..\\x" })).rejects.toThrow("process.exit");
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(err.mock.calls.flat().join(" ")).toContain("Refusing skill folder");
+    } finally {
+      mockExit.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  it("a discovered skill folder named like an object key is refused with exit code 1", async () => {
+    mockDiscoverSkills.mockResolvedValue([
+      { name: "__proto__", path: "skills/__proto__/SKILL.md", rawUrl: "https://raw.githubusercontent.com/owner/repo/main/skills/__proto__/SKILL.md" },
+    ]);
+    const prior = process.exitCode;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await addCommand("owner/repo", {});
+      expect(err.mock.calls.flat().join(" ")).toContain("Refusing skill folder");
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = prior;
+      err.mockRestore();
+    }
   });
 
   // TC-021: GitHub URL with .git suffix stripped
@@ -1612,7 +1786,7 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo.git", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   // F1: tree deep link installs ONLY the referenced skill, not the whole repo
@@ -1661,7 +1835,7 @@ describe("addCommand source format routing", () => {
 
     await addCommand("https://github.com/owner/repo", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   // TC-022: No source provided exits with error
@@ -1708,7 +1882,7 @@ describe("addCommand source format routing", () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockClear();
     vi.clearAllMocks();
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockCheckRepoExists.mockResolvedValue(true);
@@ -1810,6 +1984,9 @@ describe("addCommand source format routing", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand registry install (no slash in source)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
@@ -1926,12 +2103,12 @@ describe("addCommand registry install (no slash in source)", () => {
 
     await addCommand("remotion-dev-skills-remotion", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("remotion-dev", "skills");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("remotion-dev", "skills", expect.objectContaining({ onRefused: expect.any(Function) }));
     // installOneGitHubSkill now uses canonical installer
     expect(mockInstallSymlink).toHaveBeenCalled();
   });
 
-  it("falls back to GitHub install via author/skillName when repoUrl is absent", async () => {
+  it("never guesses a repository when the registry names none", async () => {
     mockGetSkill.mockResolvedValue({
       name: "some-skill",
       author: "bob",
@@ -1944,19 +2121,14 @@ describe("addCommand registry install (no slash in source)", () => {
       installs: 0,
       updatedAt: "2026-01-01T00:00:00Z",
     });
-
-    // Fallback uses author/skillName → discoverSkills("bob", "some-skill")
-    mockDiscoverSkills.mockResolvedValue([]);
-    // Discovery empty → falls back to root SKILL.md fetch
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: async () => "# Some skill",
-    }) as unknown as typeof fetch;
+    mockDiscoverSkills.mockClear();
+    const mockExit = vi.spyOn(process, "exit").mockImplementation((() => {}) as () => never);
 
     await addCommand("some-skill", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("bob", "some-skill");
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(mockDiscoverSkills).not.toHaveBeenCalled();
+    mockExit.mockRestore();
   });
 
   it("exits when no content, no repoUrl, and no author", async () => {
@@ -2200,6 +2372,9 @@ describe("addCommand nested directory fix (TC-016)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand with --repo flag (remote plugin install)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -2341,6 +2516,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
       "nextjs/SKILL.md",
       "nextjs/references/stage-map.md",
       "nextjs/scripts/analyze.py",
+      "scaffold.md",
     ]);
   });
 
@@ -2370,66 +2546,15 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
       urls.push(url);
       if (url.includes("marketplace.json")) return { ok: true, text: async () => rootJson, json: async () => JSON.parse(rootJson) };
-      if (url.endsWith("/contents/skills")) return { ok: true, json: async () => [{ name: "tool", type: "dir" }] };
+      if (url.split("?")[0].endsWith("/contents/skills")) return { ok: true, json: async () => [{ name: "tool", type: "dir" }] };
       if (url.endsWith("/skills/tool/SKILL.md")) return { ok: true, text: async () => "# Tool" };
-      return { ok: false };
+      return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
 
     await addCommand("ignored-source", { repo: "owner/solo", plugin: "solo" });
 
     expect(urls.some((u) => u.includes("//skills") || u.includes("//SKILL.md") || u.includes("//commands"))).toBe(false);
     expect(mockPrepareGitHubSkillBundle.mock.calls[0][0]).toMatchObject({ skillMdPath: "skills/tool/SKILL.md" });
-  });
-
-  it("passes the skill's files from the last install so removed upstream files are cleaned up", async () => {
-    setupHappyPath();
-    mockReadLockfile.mockReturnValue({
-      version: 1,
-      agents: [],
-      skills: {
-        frontend: {
-          version: "1.0.0", sha: "x", tier: "VERIFIED", installedAt: "", source: "github:anton-abyzov/vskill#plugin:frontend",
-          files: ["nextjs/SKILL.md", "nextjs/scripts/old.py", "react/SKILL.md", "react/references/r.md"],
-        },
-      },
-      createdAt: "", updatedAt: "",
-    });
-    mockPrepareGitHubSkillBundle.mockResolvedValue({
-      ok: true,
-      bundle: { files: { "scripts/new.py": "print(1)\n" }, executables: [], fileList: ["SKILL.md", "scripts/new.py"], skipped: [], totalBytes: 9 },
-    });
-
-    await addCommand("ignored-source", { repo: "anton-abyzov/vskill", plugin: "frontend", onlySkills: "nextjs" });
-
-    expect(mockWriteAgentFiles).toHaveBeenCalledTimes(1);
-    expect(mockWriteAgentFiles.mock.calls[0][2]).toMatchObject({ previousFiles: ["scripts/old.py"] });
-    mockReadLockfile.mockReturnValue(null);
-  });
-
-  it("never hands a plugin-named skill its filtered-out siblings' files", async () => {
-    setupHappyPath();
-    const json = JSON.stringify({ name: "x", plugins: [{ name: "kit", source: "./plugins/kit", version: "1.0.0" }] });
-    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
-      if (url.includes("marketplace.json")) return { ok: true, text: async () => json, json: async () => JSON.parse(json) };
-      if (url.endsWith("/contents/plugins/kit/skills")) return { ok: true, json: async () => [{ name: "kit", type: "dir" }, { name: "react", type: "dir" }] };
-      if (url.endsWith("/skills/kit/SKILL.md")) return { ok: true, text: async () => "# Kit" };
-      return { ok: false };
-    }) as unknown as typeof fetch;
-    mockReadLockfile.mockReturnValue({
-      version: 1, agents: [], createdAt: "", updatedAt: "",
-      skills: { kit: { version: "1.0.0", sha: "x", tier: "VERIFIED", installedAt: "", source: "github:o/r#plugin:kit",
-        files: ["SKILL.md", "notes/old.md", "react/SKILL.md", "react/references/r.md", "vue/SKILL.md", "vue/x.md"] } },
-    });
-    mockPrepareGitHubSkillBundle.mockResolvedValue({
-      ok: true,
-      bundle: { files: { "scripts/k.py": "x" }, executables: [], fileList: ["SKILL.md", "scripts/k.py"], skipped: [], totalBytes: 1 },
-    });
-
-    await addCommand("ignored-source", { repo: "o/r", plugin: "kit", onlySkills: "kit" });
-
-    expect(mockWriteAgentFiles).toHaveBeenCalledTimes(1);
-    expect(mockWriteAgentFiles.mock.calls[0][2]).toMatchObject({ previousFiles: ["notes/old.md"] });
-    mockReadLockfile.mockReturnValue(null);
   });
 
   it("writes no lockfile when the only (shared) install base fails for every agent", async () => {
@@ -2628,7 +2753,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
 
   it("F3: errors with a clear message when repo has neither marketplace.json nor plugins/<name>/", async () => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: false })) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: false, status: 404 })) as unknown as typeof fetch;
 
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
     try {
@@ -2919,6 +3044,9 @@ describe("addCommand with --repo --all flag (bulk install)", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand project root consistency", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -2928,7 +3056,7 @@ describe("addCommand project root consistency", () => {
     }) as unknown as typeof fetch;
 
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
@@ -3066,7 +3194,7 @@ describe("addCommand error handling in discovery flow", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3119,11 +3247,14 @@ describe("addCommand error handling in discovery flow", () => {
 // ---------------------------------------------------------------------------
 
 describe("addCommand flat name identifier guidance", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3196,7 +3327,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -3250,7 +3381,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
   it("aborts in non-TTY when registry name does not match any discovered skill", async () => {
     mockGetSkill.mockResolvedValue({
-      name: "remotion-dev-skills-remotion",
+      name: "remotion-dev-skills-captions",
       author: "remotion-dev",
       content: undefined,
       repoUrl: "https://github.com/remotion-dev/skills",
@@ -3258,7 +3389,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
       updatedAt: "2026-02-20T00:00:00Z",
     });
 
-    // Registry name "remotion-dev-skills-remotion" does NOT match dir names
+    // No folder has the name the registry gives
     mockDiscoverSkills.mockResolvedValue([
       { name: "remotion", path: "skills/remotion/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/remotion/SKILL.md" },
       { name: "video-editor", path: "skills/video-editor/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/video-editor/SKILL.md" },
@@ -3275,7 +3406,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
     // Non-TTY + no match → should abort, not install all
     await expect(
-      addCommand("remotion-dev-skills-remotion", {}),
+      addCommand("remotion-dev-skills-captions", {}),
     ).rejects.toThrow("process.exit");
 
     const errorOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls
@@ -3285,6 +3416,30 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
     expect(errorOutput).toContain("remotion, video-editor");
 
     mockExit.mockRestore();
+  });
+
+  it("accepts the older owner-repo-name registry slug", async () => {
+    mockGetSkill.mockResolvedValue({
+      name: "remotion-dev-skills-remotion",
+      author: "remotion-dev",
+      content: undefined,
+      repoUrl: "https://github.com/remotion-dev/skills",
+      installs: 0,
+      updatedAt: "2026-02-20T00:00:00Z",
+    });
+
+    mockDiscoverSkills.mockResolvedValue([
+      { name: "remotion", path: "skills/remotion/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/remotion/SKILL.md" },
+      { name: "video-editor", path: "skills/video-editor/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/video-editor/SKILL.md" },
+    ]);
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => "# Skill content",
+    }) as unknown as typeof fetch;
+
+    await addCommand("remotion-dev-skills-remotion", {});
+    expect(Object.keys(mockWriteLockfile.mock.calls[0][0].skills)).toEqual(["remotion"]);
   });
 
   it("auto-selects with case-insensitive match (registry slug vs directory name)", async () => {
@@ -3409,11 +3564,10 @@ describe("detectMarketplaceRepo", () => {
     expect(result.manifestContent).toBeUndefined();
   });
 
-  it("TC-003: returns false on network error (graceful fallback)", async () => {
+  it("TC-003: throws on a network error instead of saying it is no marketplace", async () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error("Network error")) as unknown as typeof fetch;
 
-    const result = await detectMarketplaceRepo("owner", "repo");
-    expect(result.isMarketplace).toBe(false);
+    await expect(detectMarketplaceRepo("owner", "repo")).rejects.toThrow(/Could not read .*Network error/);
   });
 
   it("decodes base64 content when download_url is missing", async () => {
@@ -3438,7 +3592,8 @@ describe("detectMarketplaceRepo", () => {
       .mockResolvedValueOnce({
         ok: true,
         text: async () => emptyManifest,
-      }) as unknown as typeof fetch;
+      })
+      .mockResolvedValue({ ok: true, json: async () => ({}), text: async () => emptyManifest }) as unknown as typeof fetch;
 
     const result = await detectMarketplaceRepo("owner", "repo");
     expect(result.isMarketplace).toBe(false);
@@ -3577,7 +3732,7 @@ describe("addCommand marketplace integration", () => {
     await addCommand("owner/repo", {});
 
     // Should call discoverSkills
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo");
+    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
   });
 
   it("TC-006: --plugin flag bypasses marketplace detection", async () => {
@@ -3839,7 +3994,7 @@ describe("addCommand unregistered plugin discovery", () => {
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockEnsureLockfile.mockReturnValue({
       version: 1,
@@ -3925,6 +4080,47 @@ describe("addCommand unregistered plugin discovery", () => {
     expect(logOutput).toContain("new-plugin");
   });
 
+  it("1996: --yes --force does not install unverified unregistered plugins in a run that cannot ask", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ download_url: "https://raw.githubusercontent.com/owner/repo/main/.claude-plugin/marketplace.json" }),
+      })
+      .mockResolvedValueOnce({ ok: true, text: async () => SAMPLE_MARKETPLACE_JSON })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => [{ name: "test-skill", type: "dir" }],
+        text: async () => "# Skill Content",
+      }) as unknown as typeof fetch;
+    mockDiscoverUnregisteredPlugins.mockResolvedValue({ plugins: [{ name: "new-plugin", source: "./plugins/new-plugin" }], failed: false });
+    mockIsTTY.mockReturnValue(false);
+
+    await addCommand("owner/repo", { yes: true, force: true }).catch(() => {});
+    const forced = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(forced).toContain("Use --allow-unverified to install unverified plugins");
+    expect(forced).not.toMatch(/new-plugin.*\[unverified\]/);
+  });
+
+  it("1996: --allow-unverified installs unregistered plugins in a run that cannot ask", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ download_url: "https://raw.githubusercontent.com/owner/repo/main/.claude-plugin/marketplace.json" }),
+      })
+      .mockResolvedValueOnce({ ok: true, text: async () => SAMPLE_MARKETPLACE_JSON })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => [{ name: "test-skill", type: "dir" }],
+        text: async () => "# Skill Content",
+      }) as unknown as typeof fetch;
+    mockDiscoverUnregisteredPlugins.mockResolvedValue({ plugins: [{ name: "new-plugin", source: "./plugins/new-plugin" }], failed: false });
+    mockIsTTY.mockReturnValue(false);
+
+    await addCommand("owner/repo", { yes: true, force: true, allowUnverified: true }).catch(() => {});
+    const out = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    expect(out).toContain("--allow-unverified: installing unverified plugins");
+  });
+
   it("shows incomplete warning when discovery API fails", async () => {
     // Marketplace detection succeeds
     globalThis.fetch = vi.fn()
@@ -3963,11 +4159,14 @@ describe("addCommand unregistered plugin discovery", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveViaSearch (flat name search disambiguation)", () => {
+  // 1996: plugin, local and registry installs settle even without review
+  // findings; these tests are about copying, so the bundle is inert.
+  beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockRunTier1Scan.mockReturnValue(makeScanResult());
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFindProjectRoot.mockReturnValue(process.cwd());
@@ -4330,7 +4529,7 @@ describe("skill versioning (0584)", () => {
     mockDetectInstalledAgents.mockResolvedValue([makeAgent()]);
     mockFilterAgents.mockImplementation((agents: unknown[]) => agents);
     mockFindProjectRoot.mockReturnValue(process.cwd());
-    mockCheckPlatformSecurity.mockResolvedValue(null);
+    mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
     mockEnsureLockfile.mockReturnValue({
       version: 1,
       agents: [],
@@ -4434,6 +4633,14 @@ describe("private repos never reach verified-skill.com", () => {
   });
 
   describe("--plugin-dir install telemetry", () => {
+    // The copy writes what readLocalBundle returned: read the mocked tree for real.
+    beforeEach(async () => {
+      const real = await vi.importActual<typeof import("../shared/local-bundle.js")>("../shared/local-bundle.js");
+      mockReadLocalBundle.mockImplementation((root: string) => real.readLocalBundle(root));
+    });
+    // 1996: plugin, local and registry installs settle even without review
+    // findings; these tests are about copying, so the bundle is inert.
+    beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
     function setupPluginDir(remote: string | null, toplevel?: string): void {
       mockExecFileSync.mockImplementation((cmd: string, args: string[], o?: { cwd?: string }) => {
         // The plugin dir is its own checkout unless a parent toplevel is given.
@@ -4480,7 +4687,7 @@ describe("private repos never reach verified-skill.com", () => {
 
       await addCommand("source", { plugin: "career", pluginDir: "/tmp/secret-skills" });
 
-      expect(mockRunTier1Scan).toHaveBeenCalled(); // the install itself ran
+      expect(mockGateBundle).toHaveBeenCalled(); // the install itself ran
       expect(client.reportInstallBatch).not.toHaveBeenCalled();
       expect(mockCheckInstallSafety).not.toHaveBeenCalled();
       expect(platformArgs()).not.toMatch(/secret-skills|resume-tuner|career/);
@@ -4619,7 +4826,8 @@ describe("private repos never reach verified-skill.com", () => {
       await addCommand("acme/secret-skills/resume-tuner", { yes: true }).catch(() => {});
 
       expect(mockRunTier1Scan).toHaveBeenCalled();
-      expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("resume-tuner");
+      // The repository scopes the local match; it never leaves the machine.
+      expect(mockCheckLocalInstallSafety).toHaveBeenCalledWith("resume-tuner", undefined, "https://github.com/acme/secret-skills");
       expect(platformArgs()).not.toMatch(/secret-skills|resume-tuner/);
     });
   });

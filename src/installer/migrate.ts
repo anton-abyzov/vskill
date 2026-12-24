@@ -5,15 +5,29 @@
 import {
   readdirSync,
   readFileSync,
-  writeFileSync,
-  mkdirSync,
   unlinkSync,
   rmSync,
   existsSync,
   lstatSync,
 } from "node:fs";
-import { join, basename } from "node:path";
+import { join, basename, dirname } from "node:path";
 import { ensureFrontmatter } from "./frontmatter.js";
+import { assertRealDirs, lstatOrNull, writeFileInside } from "./real-dirs.js";
+import { strictText } from "../shared/strict-text.js";
+
+/**
+ * 1996: why `skillsDir` must not be rewritten, or null. With `root` (the
+ * project), every folder from it down must be real; without it, skillsDir
+ * itself must be.
+ */
+function linkedSkillsDir(skillsDir: string, root: string | undefined): string | null {
+  try {
+    assertRealDirs(root ?? dirname(skillsDir), skillsDir);
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
 
 export interface MigrationResult {
   migratedCount: number;
@@ -41,6 +55,7 @@ export interface NamingResult {
  */
 export function migrateStaleSkillFiles(
   skillsDir: string,
+  opts: { root?: string } = {},
 ): MigrationResult {
   const result: MigrationResult = {
     migratedCount: 0,
@@ -49,6 +64,11 @@ export function migrateStaleSkillFiles(
   };
 
   if (!existsSync(skillsDir)) return result;
+  const linked = linkedSkillsDir(skillsDir, opts.root);
+  if (linked) {
+    result.errors.push(linked);
+    return result;
+  }
 
   // Process top-level stale files
   migrateDirLevel(skillsDir, result);
@@ -78,6 +98,9 @@ export function migrateStaleSkillFiles(
   return result;
 }
 
+/** Agent rules files: never turned into SKILL.md. */
+const AGENT_RULES_MD = new Set(["claude.md", "agents.md", "gemini.md", "copilot-instructions.md"]);
+
 /** Files to skip when looking for skill content candidates. */
 const SKIP_FILES = new Set([
   "README.md",
@@ -101,13 +124,29 @@ const SKIP_FILES = new Set([
  * its subfolders (references/, scripts/, assets/) are the skill's own files
  * and are never searched, so references/guide.md is not renamed to SKILL.md.
  */
-export function ensureSkillMdNaming(skillsDir: string): NamingResult {
+export interface SkillMdNamingOptions {
+  /**
+   * Only fix the case of a file already named SKILL.md (`skill.md`,
+   * `Skill.md`). Install and update paths use this: they never promote any
+   * other markdown file to SKILL.md.
+   */
+  caseOnly?: boolean;
+  /** The project root: every folder from it down to the skills folder must be real. */
+  root?: string;
+}
+
+export function ensureSkillMdNaming(skillsDir: string, opts: SkillMdNamingOptions = {}): NamingResult {
   const result: NamingResult = { renamedCount: 0, errors: [] };
 
   if (!existsSync(skillsDir)) return result;
-  if (existsSync(join(skillsDir, "SKILL.md"))) return result;
+  const linked = linkedSkillsDir(skillsDir, opts.root);
+  if (linked) {
+    result.errors.push(linked);
+    return result;
+  }
+  if (lstatOrNull(join(skillsDir, "SKILL.md"))) return result;
 
-  enforceSkillMdInDir(skillsDir, result);
+  enforceSkillMdInDir(skillsDir, result, opts);
 
   // Recurse one level for namespace dirs (e.g., sw/)
   let entries: string[];
@@ -123,8 +162,8 @@ export function ensureSkillMdNaming(skillsDir: string): NamingResult {
     try {
       const stat = lstatSync(entryPath);
       if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory() && !existsSync(join(entryPath, "SKILL.md"))) {
-        enforceSkillMdInDir(entryPath, result);
+      if (stat.isDirectory() && !lstatOrNull(join(entryPath, "SKILL.md"))) {
+        enforceSkillMdInDir(entryPath, result, opts);
       }
     } catch {
       // Skip unreadable entries
@@ -137,7 +176,7 @@ export function ensureSkillMdNaming(skillsDir: string): NamingResult {
 /**
  * Enforce SKILL.md naming in subdirectories of a single directory level.
  */
-function enforceSkillMdInDir(dir: string, result: NamingResult): void {
+function enforceSkillMdInDir(dir: string, result: NamingResult, opts: SkillMdNamingOptions = {}): void {
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -158,7 +197,7 @@ function enforceSkillMdInDir(dir: string, result: NamingResult): void {
 
     // This is a skill subdirectory — check if it has SKILL.md
     const skillMdPath = join(entryPath, "SKILL.md");
-    if (existsSync(skillMdPath)) continue; // Already correct
+    if (lstatOrNull(skillMdPath)) continue; // Already correct, or a link that is not ours
 
     // Look for .md candidate files to rename
     let subEntries: string[];
@@ -169,7 +208,8 @@ function enforceSkillMdInDir(dir: string, result: NamingResult): void {
     }
 
     const candidates = subEntries
-      .filter((f) => f.endsWith(".md") && !SKIP_FILES.has(f))
+      .filter((f) => (opts.caseOnly ? f.toLowerCase() === "skill.md" : f.endsWith(".md") && !SKIP_FILES.has(f)))
+      .filter((f) => !AGENT_RULES_MD.has(f.toLowerCase()))
       .sort();
 
     if (candidates.length === 0) continue;
@@ -181,9 +221,9 @@ function enforceSkillMdInDir(dir: string, result: NamingResult): void {
       const stat = lstatSync(winnerPath);
       if (!stat.isFile() || stat.isSymbolicLink()) continue;
 
-      const content = readFileSync(winnerPath, "utf-8");
+      const content = strictText(readFileSync(winnerPath), winnerPath);
       const skillName = basename(entryPath);
-      writeFileSync(skillMdPath, ensureFrontmatter(content, skillName));
+      writeFileInside(entryPath, skillMdPath, ensureFrontmatter(content, skillName));
       unlinkSync(winnerPath);
 
       // Remove remaining non-skip .md candidates (they're duplicates)
@@ -220,6 +260,7 @@ function enforceSkillMdInDir(dir: string, result: NamingResult): void {
  *                  e.g. `~/.claude/skills/nanobanana/`
  */
 export function cleanStaleNesting(skillDir: string): void {
+  if (linkedSkillsDir(skillDir, undefined)) return;
   const name = basename(skillDir);
   const nested = join(skillDir, name);
   try {
@@ -270,16 +311,16 @@ function migrateDirLevel(dir: string, result: MigrationResult): void {
     const targetSkillMd = join(targetDir, "SKILL.md");
 
     try {
+      assertRealDirs(dir, targetDir);
       if (existsSync(targetSkillMd)) {
         // Both exist — remove stale flat file, preserve existing SKILL.md
         unlinkSync(filePath);
         result.removedCount++;
       } else {
         // Migrate: read content, create subdir, write SKILL.md with frontmatter
-        const content = readFileSync(filePath, "utf-8");
+        const content = strictText(readFileSync(filePath), filePath);
         const withFrontmatter = ensureFrontmatter(content, skillName);
-        mkdirSync(targetDir, { recursive: true });
-        writeFileSync(targetSkillMd, withFrontmatter);
+        writeFileInside(dir, targetSkillMd, withFrontmatter);
         unlinkSync(filePath);
         result.migratedCount++;
       }

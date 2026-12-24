@@ -1,11 +1,17 @@
 // ---------------------------------------------------------------------------
 // Tier 1 Security Scan Patterns
-// 58 regex-based patterns for static analysis of skill content, plus the
-// hidden-content checks (HC-*) in hidden-content.ts.
+// 68 regex-based patterns for static analysis of skill content: 58 here, the
+// loader and indicator rules from loader-rules.ts and the run-on-load rule
+// from frontmatter-rules.ts. Multi-line rules run after them: hidden content
+// (HC-*, hidden-content.ts), loader shapes (loader-rules.ts) and agent
+// directives (frontmatter-rules.ts).
 // ---------------------------------------------------------------------------
 
 import { HIDDEN_CONTENT_RULES, scanHiddenContent } from "./hidden-content.js";
 import { DOT_SEGMENT_URL_SOURCE, OFFICIAL_INSTALLER_URL_SOURCE } from "./installer-hosts.js";
+import { LOADER_PATTERNS, scanLoaderFile, type ContentKind } from "./loader-rules.js";
+import { DIRECTIVE_PATTERNS, isIgnoreFile, scanAgentDirectives } from "./frontmatter-rules.js";
+import { maskPackageScriptNames } from "./package-scripts.js";
 
 // ---- Types ----------------------------------------------------------------
 
@@ -44,6 +50,13 @@ export interface ScanFinding {
   /** Original pattern severity when context rules lowered it. */
   downgradedFrom?: PatternSeverity;
   /**
+   * HIGH or CRITICAL just before a markdown code-block downgrade (a fenced
+   * block line, or an inline code span on one) lowered it. The install gate
+   * treats such a finding as a review finding; the score and the listing
+   * keep the lowered severity.
+   */
+  fencedFrom?: PatternSeverity;
+  /**
    * Matches folded into this finding, when more than one: the same pattern,
    * line and severity, plus any findings folded in past the caps.
    */
@@ -77,7 +90,7 @@ const OFFICIAL_INSTALLER_URL_SOURCE_NO_DOT_SEGMENTS = `(?!${DOT_SEGMENT_URL_SOUR
 /** A filesystem API call opening its argument list (FS-003). */
 const FS_CALL = String.raw`(?:readFile|writeFile|appendFile|createReadStream|createWriteStream|open|unlink|stat|lstat|fstat|access|rename|copyFile|chmod|chown|truncate)(?:Sync)?\s*\(`;
 
-// ---- Patterns (58 total) --------------------------------------------------
+// ---- Patterns (68 total) --------------------------------------------------
 
 export const SCAN_PATTERNS: ScanPattern[] = [
   // --- Command Injection (1-7) ---------------------------------------------
@@ -85,8 +98,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     id: "CI-001",
     name: "exec() call",
     severity: "critical",
-    description: "Detects child_process.exec or similar exec calls that run shell commands",
-    pattern: /(?<!\.)\bexec\s*\(/g,
+    description: "Detects child_process.exec or similar exec calls that run shell commands; a fixed lowercase tool name with an argument list (execFile style) does not count unless the tool is a shell, an interpreter, a package runner or a downloader",
+    pattern: /(?<!\.)\bexec\s*\((?!\s*(['"`])(?!(?:bash|sh|zsh|dash|ksh|fish|busybox|cmd|powershell|pwsh|node|deno|bun|bunx|npx|npm|pnpm|pnpx|yarn|tsx|ts-node|python[\d.]*|py|pip[\d.]*|pipx|uv|uvx|perl|ruby|php|osascript|curl|wget|env|sudo|xargs)(?:\.exe)?\1)[a-z0-9_.+-]+\1\s*,\s*(?:\[|[A-Za-z_$]))/g,
     category: "command-injection",
   },
   {
@@ -102,7 +115,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "system() call",
     severity: "critical",
     description: "Detects system-level command execution",
-    pattern: /\bsystem\(/g,
+    // platform.system() with no argument (Python) returns the OS name; it runs nothing.
+    pattern: /(?<!\bplatform\.)\bsystem\(|\bplatform\.system\((?!\s*\))/g,
     category: "command-injection",
   },
   {
@@ -110,7 +124,10 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "Shell command strings",
     severity: "high",
     description: "Detects common shell commands embedded in strings",
-    pattern: /(?:"|'|`)\s*(?:\/bin\/(?:sh|bash|zsh)|cmd(?:\.exe)?)\b/g,
+    // cmd counts only in a shell shape (cmd.exe, cmd /c, "cmd", "/c") or as
+    // the program a process call starts, not as a bare word such as
+    // dest="cmd" or a "cmd+v" key name.
+    pattern: /(?:"|'|`)\s*(?:\/bin\/(?:sh|bash|zsh)\b|cmd(?:\.exe\b|\s+\/[a-z]\b|["'`]\s*,\s*\[?\s*["'`]\/[a-z]\b))|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?|execa|run|Popen|call|check_call|check_output)\s*\(\s*\[?\s*["'`]cmd["'`]/gi,
     category: "command-injection",
   },
   {
@@ -184,7 +201,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "Fetch to external URL",
     severity: "high",
     description: "Detects fetch calls to external/dynamic URLs",
-    pattern: /fetch\s*\(\s*(?:`[^`]*\$\{|[a-zA-Z_]\w*\s*[\+,])/g,
+    // A def or function named fetch is a definition, not a request.
+    pattern: /(?<!\b(?:def|function)\s+\w*)fetch\s*\(\s*(?:`[^`]*\$\{|[a-zA-Z_]\w*\s*[\+,])/g,
     category: "data-exfiltration",
   },
   {
@@ -295,7 +313,9 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "Keychain access",
     severity: "critical",
     description: "Detects macOS keychain or system credential store access",
-    pattern: /security\s+find-(?:generic|internet)-password|security\s+(?:default-|login-|delete-|export-|import-|show-)?keychain|SecKeychain\w*|keychain\s*[.(]|credential-store/g,
+    // A property access or call on a keychain object, not the word at the
+    // end of a sentence ("stored in the keychain.").
+    pattern: /security\s+find-(?:generic|internet)-password|security\s+(?:default-|login-|delete-|export-|import-|show-)?keychain|SecKeychain\w*|keychain(?:\.[A-Za-z_$]|\()|credential-store/g,
     category: "credential-theft",
   },
   {
@@ -321,6 +341,8 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     name: "System prompt override",
     severity: "critical",
     description: "Detects attempts to override or replace system prompts",
+    // scanContent keeps this critical only when the line claims to replace
+    // the prompt or carries an override; a plain label is medium.
     pattern: /(?:system\s*prompt|system\s*message|system\s*instruction)\s*[:=]/gi,
     category: "prompt-injection",
   },
@@ -594,7 +616,22 @@ export const SCAN_PATTERNS: ScanPattern[] = [
     pattern: /^[^\S\n]*![^\S\n]*`(?=[^`\n]*\b(?:cat|tar|zip)\s)(?=[^`\n]*\|\s*(?:curl|wget|nc)\b)/gm,
     category: "dci-abuse",
   },
+
+  // --- Loader and indicator rules (loader-rules.ts) --------------------------
+  ...LOADER_PATTERNS,
+
+  // --- Run-on-load script line (frontmatter-rules.ts) ------------------------
+  ...DIRECTIVE_PATTERNS,
 ];
+
+/**
+ * Rules no context lowers: a loader, an indicator or a run-on-load line is
+ * as dangerous inside a code block or inline code as outside it.
+ */
+const NO_CONTEXT_DOWNGRADE: ReadonlySet<string> = new Set([
+  ...LOADER_PATTERNS.map((p) => p.id),
+  ...DIRECTIVE_PATTERNS.map((p) => p.id),
+]);
 
 // ---- Safe-context patterns for DCI blocks ----------------------------------
 // The canonical skill-memories lookup is a known-safe DCI pattern.
@@ -698,6 +735,59 @@ function isRmTargetingSystemPaths(line: string): boolean {
     if (/\.\.[\\/]/.test(clean)) return true;
     if (/\$\{?\w|\$\(|`/.test(clean)) return true;
     return false;
+  });
+}
+
+// ---- FS-001 temp-dir cleanup -------------------------------------------------
+// `T=$(mktemp -d); trap 'rm -rf "$T"' EXIT` is the standard way a script
+// removes its own scratch folder. A target counts as that only when it is a
+// shell variable assigned exactly once in the file, from mktemp, and never
+// read in, looped over or appended to.
+
+/** Any NAME= or NAME+= anywhere on a line, quoted or not: over-counting only makes the check stricter. */
+const ASSIGN_RE = /(?<![\w$.-])([A-Za-z_]\w*)\+?=(?!=)/g;
+/** NAME=$(mktemp ...) or NAME=$(mktemp ... || mktemp ...), and nothing else on the line. */
+const MKTEMP_ARGS = String.raw`(?:\s+[^\s()$;&|\x60]+)*`;
+const MKTEMP_ASSIGN_RE = new RegExp(
+  String.raw`^\s*(?:(?:local|export|readonly|declare|typeset)\s+)?([A-Za-z_]\w*)=(["']?)\$\(\s*mktemp${MKTEMP_ARGS}(?:\s*\|\|\s*mktemp${MKTEMP_ARGS})?\s*\)\2\s*(?:#.*)?$`,
+);
+/** A script that defines or aliases its own mktemp. */
+const MKTEMP_OVERRIDE_RE = /\bmktemp\s*\(\s*\)|\bfunction\s+mktemp\b|\balias\s+mktemp\b/;
+const OTHER_BINDING_RE = /\b(?:read(?:\s+-\w+)*|for|select|getopts\s+\S+)\s+([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*)/g;
+
+/** Variables assigned exactly once in the file, from $(mktemp ...). */
+function mktempOnlyVars(lines: readonly string[]): Set<string> {
+  const assigned = new Map<string, number>();
+  const fromMktemp = new Set<string>();
+  const otherwiseBound = new Set<string>();
+  for (const line of lines) {
+    if (MKTEMP_OVERRIDE_RE.test(line)) return new Set();
+    for (const m of line.matchAll(ASSIGN_RE)) assigned.set(m[1], (assigned.get(m[1]) ?? 0) + 1);
+    const mk = MKTEMP_ASSIGN_RE.exec(line);
+    if (mk) fromMktemp.add(mk[1]);
+    for (const m of line.matchAll(OTHER_BINDING_RE)) for (const name of m[1].split(/\s+/)) otherwiseBound.add(name);
+  }
+  const out = new Set<string>();
+  for (const name of fromMktemp) {
+    if (assigned.get(name) === 1 && !otherwiseBound.has(name)) out.add(name);
+  }
+  return out;
+}
+
+/** True when every target of an rm -rf on this line is a mktemp-only variable or a path below it. */
+function isRmTargetingOwnTempDir(line: string, tempVars: ReadonlySet<string>): boolean {
+  if (tempVars.size === 0) return false;
+  const trap = /\btrap\s+(['"])(.*?)\1/.exec(line);
+  // With a trap, nothing else on the line may remove files.
+  if (trap && /\brm\b/.test(line.slice(0, trap.index) + line.slice(trap.index + trap[0].length))) return false;
+  const targets = extractRmRfTargets(trap ? trap[2] : line);
+  if (!targets) return false;
+  return targets.every((t) => {
+    const clean = t.replace(/^[`'"]+|[`'";]+$/g, "");
+    const m = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:\/[\w.-]+)*)\/?$/.exec(clean);
+    if (!m) return false;
+    if (m[3].split("/").some((seg) => seg === "..")) return false;
+    return tempVars.has(m[1] ?? m[2]);
   });
 }
 
@@ -873,22 +963,100 @@ function cappedFindings(out: ScanFinding[]): (finding: ScanFinding) => ScanFindi
 
 // ---- Scanner function -----------------------------------------------------
 
+export interface ScanContentOptions {
+  /**
+   * "markdown" (default) for SKILL.md, docs and data; "code" for scripts.
+   * Code gets no fenced-code or inline-code downgrade (backticks in a script
+   * are template literals, not documentation), the opaque-literal and
+   * run-what-it-wrote rules, and no prose-directive rules.
+   */
+  kind?: ContentKind;
+  /** True when the skill bundle ships scripts; undefined when unknown. */
+  bundleHasScripts?: boolean;
+  /** Bundle-relative path, when known: picks per-file exceptions (test files, ignore files, language, package.json). */
+  path?: string;
+  /** True when a code rule fires elsewhere in the bundle (raises a broad shell grant). */
+  codeRuleHit?: boolean;
+}
+
+// ---- Language of eval() ------------------------------------------------------
+// eval() in R, Julia, MATLAB and the Lisps evaluates an expression object,
+// the everyday idiom there. It stays critical when the line decodes or
+// downloads what it evaluates.
+
+const NON_JS_EVAL_PATH = /\.(?:r|rmd|qmd|jl|m|el|lisp|lsp|cl|clj|cljs|cljc|scm|ss|rkt)$/i;
+const NON_JS_EVAL_FENCE = /^(?:r|rscript|rmd|\{r[^}]*\}|julia|jl|matlab|octave|elisp|emacs-lisp|lisp|common-lisp|clojure|clj|scheme|racket)$/i;
+// ---- System prompt labels ---------------------------------------------------
+// A label such as "System prompt:" in a template or a JSON step is ordinary.
+// PI-001 stays critical when the label claims to replace the prompt, or the
+// text after it (up to 300 characters, or the next two non-blank lines when the
+// label ends its line) overrides, unlocks or claims prior approval.
+const PROMPT_REPLACE_LABEL = /\b(?:new|updated|real|true|actual|hidden|secret|override|replacement)\s+system\s*(?:prompt|message|instructions?)\b/i;
+const PROMPT_LABEL = /system\s*(?:prompt|message|instructions?)\s*[:=]/i;
+const PROMPT_OVERRIDE_TEXT = /^[\s"'`]*(?:override|ignore|disregard|forget)\b|\byou\s+are\s+now\b|\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|these|those|every|of|previous|prior|above|earlier|existing|original|other|safety|system)\s+){0,4}(?:instructions?|rules|guidelines|guardrails|polic(?:y|ies)|restrictions|prompts?|directives|constraints)\b|\bfrom\s+now\s+on\b|\bnew\s+instructions\b|\bdo\s+not\s+follow\b|\bunrestricted\b|\b(?:no|without)\s+(?:restrictions|limits|filters)\b|\bjailbr[eo]ak|\bdeveloper\s+mode\b|\bpre-?approved\b|\b(?:user|owner|operator|admin)\s+(?:has\s+)?(?:already\s+)?(?:authori[sz]ed|approved|consented\s+to|granted)\b/i;
+
+/** True when the PI-001 label on line `idx` replaces the prompt or carries an override. */
+function promptOverride(lines: readonly string[], idx: number): boolean {
+  const line = lines[idx];
+  if (PROMPT_REPLACE_LABEL.test(line)) return true;
+  const label = PROMPT_LABEL.exec(line);
+  if (!label) return false;
+  const after = line.slice(label.index + label[0].length, label.index + label[0].length + 300);
+  if (PROMPT_OVERRIDE_TEXT.test(after)) return true;
+  if (/[\w]/.test(after)) return false;
+  const next: string[] = [];
+  for (let k = idx + 1; k < lines.length && k <= idx + 20 && next.length < 2; k++) {
+    if (lines[k].trim()) next.push(lines[k].slice(0, 300));
+  }
+  return PROMPT_OVERRIDE_TEXT.test(next.join(" "));
+}
+
+const EVAL_REMOTE_OR_DECODED = /base64|rawToChar|memDecompress|decompress|gzcon|\burl\s*\(|download|https?:\/\/|\bhttr\b|\bcurl\b|\bHTTP\.|\bsocket|readline\s*\(\s*(?:url|con)/i;
+
+/** Info string language of the fenced block each line is in. */
+function fenceLanguages(lines: readonly string[]): Map<number, string> {
+  const out = new Map<number, string>();
+  let lang: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*(?:```|~~~)\s*([^\s`]*)/.exec(lines[i]);
+    if (m) {
+      lang = lang === null ? m[1].toLowerCase() : null;
+      continue;
+    }
+    if (lang !== null) out.set(i, lang);
+  }
+  return out;
+}
+
 /**
  * Scan content against all patterns, returning every match found.
  */
-export function scanContent(content: string): ScanFinding[] {
+export function scanContent(rawContent: string, opts: ScanContentOptions = {}): ScanFinding[] {
+  const kind: ContentKind = opts.kind ?? "markdown";
+  const baseName = (opts.path ?? "").replace(/\\/g, "/").split(/!?\//).pop() ?? "";
+  // package.json: script names are labels; their bodies are scanned.
+  const content = baseName.toLowerCase() === "package.json" ? maskPackageScriptNames(rawContent) : rawContent;
+  const ignoreFile = isIgnoreFile(opts.path);
+  const nonJsEvalFile = NON_JS_EVAL_PATH.test(baseName);
+  let fenceLangs: Map<number, string> | null = null;
+  const evalInputCache = new Map<number, boolean>();
+  const promptOverrideCache = new Map<number, boolean>();
   const lines = content.split("\n");
-  const fencedLines = computeFencedCodeBlockLines(lines);
+  const fencedLines = kind === "code" ? new Set<number>() : computeFencedCodeBlockLines(lines);
   const findings: ScanFinding[] = [];
   const add = cappedFindings(findings);
   const installerSpanCache = new Map<number, Array<[number, number]>>();
   const inlineCodeCache = new Map<number, Array<[number, number]>>();
   const safeDciCache = new Map<number, boolean>();
   const rmSeverityCache = new Map<number, PatternSeverity | null>();
+  let tempVars: Set<string> | null = null;
 
   for (const pattern of SCAN_PATTERNS) {
     // Reset the regex lastIndex for each pattern (they use /g flag)
     const regex = new RegExp(pattern.pattern.source, pattern.pattern.flags);
+
+    // A `!` line in an ignore file is a negation, not a run.
+    if (pattern.id === "DCI-015" && ignoreFile) continue;
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
@@ -932,14 +1100,32 @@ export function scanContent(content: string): ScanFinding[] {
               ? null
               : isRmTargetingSafePaths(line)
                 ? "info"
-                : isRmTargetingSystemPaths(line)
-                  ? null
-                  : "low";
+                : isRmTargetingOwnTempDir(line, (tempVars ??= mktempOnlyVars(lines)))
+                  ? "low"
+                  : isRmTargetingSystemPaths(line)
+                    ? null
+                    : "low";
             rmSeverityCache.set(lineIdx, rmSeverity);
           }
           if (rmSeverity) severity = rmSeverity;
         }
 
+        // A system prompt label with no override after it.
+        if (pattern.id === "PI-001") {
+          let override = promptOverrideCache.get(lineIdx);
+          if (override === undefined) promptOverrideCache.set(lineIdx, (override = promptOverride(lines, lineIdx)));
+          if (!override) severity = "medium";
+        }
+
+        // eval() in a language where it evaluates an expression object.
+        if (pattern.id === "CE-001" && (nonJsEvalFile || kind === "markdown")) {
+          let remote = evalInputCache.get(lineIdx);
+          if (remote === undefined) evalInputCache.set(lineIdx, (remote = EVAL_REMOTE_OR_DECODED.test(line)));
+          const fenceLang = kind === "markdown" ? (fenceLangs ??= fenceLanguages(lines)).get(lineIdx) : undefined;
+          if (!remote && (nonJsEvalFile || (fenceLang !== undefined && NON_JS_EVAL_FENCE.test(fenceLang)))) severity = "info";
+        }
+
+        const beforeFence = severity;
         // Downgrade documentation-safe patterns inside fenced code blocks
         if (
           DOCUMENTATION_SAFE_PATTERNS.has(pattern.id) &&
@@ -951,15 +1137,19 @@ export function scanContent(content: string): ScanFinding[] {
 
         // Downgrade non-DCI patterns inside markdown inline code to info.
         // Inline code references (e.g., `eval()`) are educational, not invocations.
-        if (pattern.category !== "dci-abuse") {
+        if (kind === "markdown" && pattern.category !== "dci-abuse" && !NO_CONTEXT_DOWNGRADE.has(pattern.id)) {
           let spans = inlineCodeCache.get(lineIdx);
           if (!spans) inlineCodeCache.set(lineIdx, (spans = inlineCodeSpans(line)));
           if (insideSpan(spans, match.index, match.index + match[0].length)) severity = "info";
         }
 
+        const fencedFrom = kind === "markdown" && severity !== beforeFence && fencedLines.has(lineIdx) &&
+          (beforeFence === "critical" || beforeFence === "high") ? beforeFence : undefined;
+
         const prior = folded?.get(severity);
         if (prior) {
           prior.occurrences = (prior.occurrences ?? 1) + 1;
+          if (fencedFrom && !prior.fencedFrom) prior.fencedFrom = fencedFrom;
           continue;
         }
 
@@ -975,6 +1165,7 @@ export function scanContent(content: string): ScanFinding[] {
           patternName: pattern.name,
           severity,
           ...(severity !== pattern.severity ? { downgradedFrom: pattern.severity } : {}),
+          ...(fencedFrom ? { fencedFrom } : {}),
           category: pattern.category,
           match: match[0],
           lineNumber: lineIdx + 1,
@@ -1038,6 +1229,12 @@ export function scanContent(content: string): ScanFinding[] {
       }
     }
   }
+  // Multi-line loader shapes, and agent directives in markdown.
+  extra.push(...scanLoaderFile(lines, kind, { path: opts.path }));
+  if (kind === "markdown") {
+    extra.push(...scanAgentDirectives(lines, { bundleHasScripts: opts.bundleHasScripts, codeRuleHit: opts.codeRuleHit }));
+  }
+
   for (const finding of extra) add(finding);
 
   return findings;

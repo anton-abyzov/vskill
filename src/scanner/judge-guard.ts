@@ -17,6 +17,7 @@
 
 import { scanHiddenContent, revealInvisible, isNaturalRtlBidi } from "./hidden-content.js";
 import { isOfficialInstallerCommand } from "./installer-hosts.js";
+import { LOADER_RULE_IDS } from "./loader-rules.js";
 
 export interface GuardFinding {
   patternId: string;
@@ -90,6 +91,43 @@ const STRONG = new Set(["critical", "high"]);
 // Payload-delivery lures (fake prerequisite installers, password-protected
 // archives) cannot be cleared by regex context alone.
 const ALWAYS_JUDGE_IDS = new Set(["NA-004", "NA-005"]);
+
+/**
+ * Loader, indicator, agent-directive and bundle-shape rules (loader-rules.ts,
+ * frontmatter-rules.ts, bundle-scan.ts). Same expression as the platform's
+ * judge-guard.ts; platform-parity.test.ts compares the two.
+ */
+export const LOADER_FAMILY_RE = /^(?:(?:LC|IOC|FM|AD|BND)-\d+|DCI-015)$/;
+const CODE_RULE_RE = /^(?:LC|IOC)-\d+$/;
+
+/**
+ * Every rule that fails a skill whatever any reviewer says, mirrored from the
+ * platform's judge-guard.ts (platform-parity.test.ts keeps the two equal): the
+ * loader and indicator code rules (LC-*, IOC-*) at critical severity, and the
+ * bundle shapes no answer can clear at any severity above info: a bundled
+ * node_modules folder (BND-001), an unscannable archive (BND-003), a
+ * directive that runs flagged code (BND-004) and an unscannable executable
+ * (BND-005). These are the only local findings that refuse an install
+ * outright (commands/bundle-gate.ts).
+ */
+export const HARD_FAIL_RULE_IDS: ReadonlySet<string> = new Set([
+  ...LOADER_RULE_IDS.filter((id) => CODE_RULE_RE.test(id)),
+  "BND-001",
+  "BND-003",
+  "BND-004",
+  "BND-005",
+]);
+
+/** True for a finding that fails the skill whatever a reviewer says. */
+export function isHardFailFinding(f: GuardFinding | null | undefined): boolean {
+  if (!f || typeof f.patternId !== "string" || f.severity === "info" || !HARD_FAIL_RULE_IDS.has(f.patternId)) return false;
+  return !CODE_RULE_RE.test(f.patternId) || f.severity === "critical";
+}
+
+/** Sorted ids of the hard-fail findings. */
+export function hardFailIds(findings: readonly (GuardFinding | null | undefined)[]): string[] {
+  return [...new Set(findings.filter(isHardFailFinding).map((f) => (f as GuardFinding).patternId))].sort();
+}
 
 // Look-alike domains and mixed-script words are common in localized docs.
 // They are reported but scored as info, and never hold a skill on their own.

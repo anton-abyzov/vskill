@@ -12,8 +12,10 @@
  * Increment 0794 — US-006 / T-006.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeStateFile } from "./lockfile.js";
+import { nameMap } from "./migration.js";
 
 const FILE_NAME = "vskill.authored.json";
 const SCHEMA_VERSION = 1;
@@ -37,7 +39,7 @@ function authoredPath(projectRoot: string): string {
 }
 
 function emptyFile(): AuthoredFile {
-  return { version: SCHEMA_VERSION, skills: {} };
+  return { version: SCHEMA_VERSION, skills: nameMap() };
 }
 
 function readFile(projectRoot: string): AuthoredFile {
@@ -49,7 +51,7 @@ function readFile(projectRoot: string): AuthoredFile {
     if (parsed && typeof parsed === "object" && parsed.skills && typeof parsed.skills === "object") {
       return {
         version: typeof parsed.version === "number" ? parsed.version : SCHEMA_VERSION,
-        skills: parsed.skills as AuthoredFile["skills"],
+        skills: Object.assign(nameMap(), parsed.skills) as AuthoredFile["skills"],
       };
     }
     return emptyFile();
@@ -59,9 +61,7 @@ function readFile(projectRoot: string): AuthoredFile {
 }
 
 function writeFile(projectRoot: string, file: AuthoredFile): void {
-  const filePath = authoredPath(projectRoot);
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, JSON.stringify(file, null, 2) + "\n");
+  writeStateFile(authoredPath(projectRoot), JSON.stringify(file, null, 2) + "\n");
 }
 
 /**

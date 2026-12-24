@@ -39,7 +39,8 @@ program
   .option("--repo <owner/repo>", "GitHub repo to install from (use with --plugin or --all)")
   .option("--all", "Install all plugins from --repo marketplace")
   .option("--global", "Install to global agent directories")
-  .option("--force", "Install even if scan finds issues")
+  .option("--force", "Install despite hard-fail scan findings (loader and indicator rules, bundled node_modules); never skips the verdict check, so it still needs an approved verdict or --allow-unverified")
+  .option("--allow-unverified", "Install without a verdict for this exact folder. A skill installs with no prompt only when verified-skill.com approved this exact folder or every file is a markdown text with no findings; anything else (images, SVG, PDF, fonts, LICENSE, .txt, data files and scripts included) prompts, or exits 3 without a terminal. Content inside markdown that the text tells the agent to run is left to the platform review")
   .option("--agent <id>", "Install to specific agent only (repeatable)", collect, [])
   .option("--cwd", "Install relative to current directory instead of project root")
   .option("--copy", "Install as independent copies instead of symlinks (default: symlink)")
@@ -78,7 +79,12 @@ program
       failUsage("--version needs owner/repo/skill, or a hosted private skill with --tenant.");
     }
     const { addCommand } = await import("./commands/add.js");
-    await addCommand(source, opts);
+    const { isRefusal, exitCodeOf } = await import("./commands/exit-code.js");
+    await addCommand(source, opts).catch((err: unknown) => {
+      if (!isRefusal(err)) throw err;
+      console.error(red(err.message));
+      process.exit(exitCodeOf(err));
+    });
   });
 
 // 0724 T-002: enable a previously-installed skill (flip enabledPlugins back on).
@@ -149,7 +155,7 @@ program
 
 program
   .command("scan <path>")
-  .description("Run tier-1 security scan on a SKILL.md file")
+  .description("Run the tier-1 security scan on a skill folder (every file) or a single file")
   .action(async (path: string) => {
     const { scanCommand } = await import("./commands/scan.js");
     await scanCommand(path);
@@ -169,16 +175,16 @@ program
   });
 
 program
-  .command("remove <skill-name>")
-  .description("Remove an installed skill from all agents")
+  .command("remove <skill-names...>")
+  .description("Remove an installed skill from all agents (several names are removed together)")
   .option("--global", "Only remove from global agent directories")
   .option("--local", "Only remove from local agent directories")
   .option("--force", "Skip confirmation and proceed even if not in lockfile")
   // 0724 T-007: structured per-agent JSON output (matches enable/disable shape).
   .option("--json", "Emit machine-readable JSON of the per-agent action report")
-  .action(async (skillName: string, opts) => {
+  .action(async (skillNames: string[], opts) => {
     const { removeCommand } = await import("./commands/remove.js");
-    await removeCommand(skillName, opts);
+    await removeCommand(skillNames, opts);
   });
 
 // 0894: check skill folders across every agent's dirs; --fix repairs links.
@@ -212,6 +218,8 @@ program
   .option("--force", "Override version pin for this update")
   .option("--agent <id>", "Update only for specific agent (repeatable)", collect, [])
   .option("--global", "Update user-level skills (~/.agents/vskill.lock); the default outside a project")
+  .option("--allow-unverified", "Update when verified-skill.com cannot vouch for the new version (local scan only); required in non-interactive runs")
+  .option("-y, --yes", "Never prompt (an unverified update that is not inert then needs --allow-unverified)")
   .action(async (skill: string | undefined, opts) => {
     const { updateCommand } = await import("./commands/update.js");
     await updateCommand(skill, opts);

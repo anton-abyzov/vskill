@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync, symlinkSync, lstatSync, rmSync, existsSync, unlinkSync, chmodSync, readdirSync, rmdirSync } from "node:fs";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
+import { mkdirSync, writeFileSync, symlinkSync, lstatSync, rmSync, existsSync, unlinkSync, chmodSync } from "node:fs";
 // 0706 T-004: `relative` + `sep` (as pathSep) power the cross-platform
 // path-traversal guard. `path.relative` handles Windows backslash correctly.
 import { join, relative, dirname, resolve, sep as pathSep } from "node:path";
@@ -6,7 +7,10 @@ import os from "node:os";
 import type { AgentDefinition } from "../agents/agents-registry.js";
 import { resolveTilde } from "../utils/paths.js";
 import { ensureFrontmatter, stripClaudeFields } from "./frontmatter.js";
-import { resolveBundleTarget, type BundleContent } from "./bundle-files.js";
+import { assertBundlePaths, resolveBundleTarget, type BundleContent } from "./bundle-files.js";
+import { assertInside, safeSkillName, skillDirIn, UnsafePathError } from "./safe-segment.js";
+import { removeStaleFiles } from "./installed-files.js";
+import { assertRealDirs, ensureRealDirs, lstatOrNull } from "./real-dirs.js";
 
 export interface InstallOptions {
   global: boolean;
@@ -122,7 +126,17 @@ export function __resetSymlinkWarning(): void {
   warnedAboutSymlinkFallback = false;
 }
 
-export function createRelativeSymlink(target: string, linkPath: string): boolean {
+/**
+ * Link `linkPath` to `target`, replacing what is at `linkPath`. With `root`
+ * (the skills folder), `linkPath` must sit strictly inside it and every
+ * folder between them must be real (a namespace folder is created); nothing
+ * is removed otherwise. Refusals throw rather than fall back to a copy.
+ */
+export function createRelativeSymlink(target: string, linkPath: string, root?: string): boolean {
+  if (root !== undefined) {
+    assertStrictlyInside(root, linkPath);
+    ensureRealDirs(root, dirname(linkPath));
+  }
   try {
     const relTarget = relative(dirname(linkPath), target);
     // Remove existing symlink/dir at linkPath
@@ -190,15 +204,11 @@ export interface BundleWriteOptions {
   previousFiles?: readonly string[];
   /** Each independent agent copy can still contain an older version's files. */
   previousFilesByAgent?: Readonly<Record<string, readonly string[]>>;
-}
-
-function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
-  try {
-    return lstatSync(p);
-  } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
-    throw error;
-  }
+  /**
+   * The skills folder the skill folder sits in. Every folder between the
+   * two must be real; writing through a linked one is refused.
+   */
+  root?: string;
 }
 
 /** Parent configuration folders are shared with other skills: reject links
@@ -220,10 +230,45 @@ function assertSafeInstallParent(dir: string, opts: InstallOptions): void {
   }
 }
 
-function prepareSkillDirectory(dir: string): void {
+/** Throws UnsafePathError unless `target` is inside `root` and is not `root`. */
+function assertStrictlyInside(root: string, target: string): void {
+  assertInside(root, target, "skill folder");
+  if (resolve(root) === resolve(target)) throw new UnsafePathError(`Refusing to replace the skills folder ${root}.`);
+}
+
+/**
+ * Make `dir` a real folder strictly inside the skills folder `root`. A
+ * linked folder between the two is refused; a link or file at `dir` itself
+ * is removed (unlinking never touches what it points at).
+ */
+export function prepareSkillDirectory(dir: string, root: string): void {
+  assertStrictlyInside(root, dir);
+  ensureRealDirs(root, dirname(dir));
   const st = lstatOrNull(dir);
   if (st && !st.isDirectory()) unlinkSync(dir);
-  mkdirSync(dir, { recursive: true });
+  if (!st?.isDirectory()) mkdirSync(dir);
+}
+
+/**
+ * Refuse before anything is written when a folder between a skills folder
+ * and the skill folder is a link: for `ns/name`, that is the `ns` folder,
+ * which an installed skill named `ns` may own as a link.
+ */
+function assertSkillParentsReal(root: string, skillDir: string, skillName: string): void {
+  try {
+    assertRealDirs(root, dirname(skillDir));
+  } catch (error) {
+    if (!(error instanceof UnsafePathError) || !skillName.includes("/")) throw error;
+    const ns = skillName.split("/")[0];
+    throw new UnsafePathError(
+      `${error.message} Skill "${skillName}" needs a real "${ns}" folder in ${root}; ` +
+        `an installed skill named "${ns}" may own that path. Remove it to install "${skillName}".`,
+    );
+  }
+}
+
+function bundleOptionsIn(opts: BundleWriteOptions | undefined, root: string): BundleWriteOptions {
+  return { ...opts, root };
 }
 
 function writeSkillMd(dir: string, content: string): void {
@@ -235,21 +280,6 @@ function writeSkillMd(dir: string, content: string): void {
 function bundleOptionsForAgents(opts: BundleWriteOptions | undefined, agentIds: string[]): BundleWriteOptions | undefined {
   if (!opts?.previousFilesByAgent) return opts;
   return { ...opts, previousFiles: [...new Set(agentIds.flatMap((id) => opts.previousFilesByAgent?.[id] ?? opts.previousFiles ?? []))] };
-}
-
-/** Remove now-empty folders from `dir` up to (not including) `root`. */
-function pruneEmptyDirs(dir: string, root: string): void {
-  let cur = dir;
-  while (cur !== root && relative(root, cur) && !relative(root, cur).startsWith("..")) {
-    try {
-      const st = lstatOrNull(cur);
-      if (!st?.isDirectory() || st.isSymbolicLink() || readdirSync(cur).length > 0) return;
-      rmdirSync(cur);
-    } catch {
-      return;
-    }
-    cur = dirname(cur);
-  }
 }
 
 /**
@@ -275,50 +305,30 @@ function clearPathForFile(root: string, fullPath: string): void {
 /**
  * Write bundled files alongside SKILL.md in a target directory.
  * Keys are relative paths (e.g., "agents/frontend.md", "assets/font.woff2");
- * values are text or raw bytes, written as-is. Paths were policy-checked when
- * the bundle entered the installer, so only traversal is re-checked here.
+ * values are text or raw bytes, written as-is. Every path is checked before
+ * the first change.
  */
 export function writeAgentFiles(
   targetDir: string,
   agentFiles: Record<string, BundleContent> | undefined,
   bundleOpts?: BundleWriteOptions,
 ): void {
+  if (bundleOpts?.root !== undefined) assertRealDirs(bundleOpts.root, targetDir);
   if (!lstatOrNull(targetDir)?.isDirectory()) throw new Error("Skill directory must be a real directory before writing files");
   const files = agentFiles ?? {};
+  assertBundlePaths(files, bundleOpts);
   if (bundleOpts?.previousFiles) {
-    const keep = new Set(Object.keys(files));
-    for (const rel of bundleOpts.previousFiles) {
-      if (rel === "SKILL.md" || keep.has(rel)) continue;
-      let target: string;
-      try {
-        target = resolveBundleTarget(targetDir, rel, { anyPath: true });
-      } catch {
-        continue; // never act on an unsafe recorded path
-      }
-      // Never lstat/unlink a stale leaf through a symlinked ancestor. Drop
-      // only the in-skill link; its destination belongs to someone else.
-      let parent = targetDir;
-      let safe = true;
-      for (const part of relative(targetDir, dirname(target)).split(pathSep).filter(Boolean)) {
-        parent = join(parent, part);
-        const parentStat = lstatOrNull(parent);
-        if (parentStat?.isSymbolicLink()) { unlinkSync(parent); safe = false; break; }
-        if (!parentStat?.isDirectory()) { safe = false; break; }
-      }
-      if (!safe) continue;
-      const st = lstatOrNull(target);
-      if (st && !st.isDirectory()) {
-        unlinkSync(target);
-        pruneEmptyDirs(dirname(target), targetDir);
-      }
-    }
+    removeStaleFiles(targetDir, bundleOpts.previousFiles, new Set(Object.keys(files)));
   }
   const anyPath = bundleOpts?.anyPath === true;
   const executables = bundleOpts?.executables;
   for (const [relPath, fileContent] of Object.entries(files)) {
+    // Agent rules files instruct any agent that opens the folder; a skill
+    // bundle never installs them (the install gate reports them).
+    if (isAgentRulesFile(relPath)) continue;
     const fullPath = resolveBundleTarget(targetDir, relPath, { anyPath });
     clearPathForFile(targetDir, fullPath);
-    mkdirSync(dirname(fullPath), { recursive: true });
+    ensureRealDirs(targetDir, dirname(fullPath));
     writeFileSync(fullPath, fileContent);
     // Explicit when the caller knows the modes: writeFileSync keeps the old
     // mode of an existing file, so a dropped exec bit would otherwise stick.
@@ -354,18 +364,37 @@ export function installSymlink(
   agentFiles?: Record<string, BundleContent>,
   bundleOpts?: BundleWriteOptions,
 ): string[] {
+  // 1996: the name becomes a folder; check it before anything is created.
+  skillName = safeSkillName(skillName);
   content = ensureFrontmatter(content, folderName(skillName), true);
   const strippedContent = stripClaudeFields(content, skillName);
 
   // Skip canonical .agents/ dir when all agents use copy-fallback (e.g., claude-code only)
   const needsCanonical = agents.some(a => !COPY_FALLBACK_AGENTS.has(a.id));
 
+  // Check every destination before writing any, so a refusal leaves nothing half-installed.
+  assertBundlePaths(agentFiles, bundleOpts);
+  const plannedCanonical = needsCanonical ? skillDirIn(resolveCanonicalSkillsDir(opts), skillName) : undefined;
+  if (plannedCanonical) {
+    assertSafeInstallParent(resolveCanonicalSkillsDir(opts), opts);
+    assertSkillParentsReal(resolveCanonicalSkillsDir(opts), plannedCanonical, skillName);
+  }
+  for (const agent of agents) {
+    if (isSatisfiedByCanonical(agent, opts) && plannedCanonical) continue;
+    const agentSkillsDir = resolveAgentSkillsDir(agent, opts);
+    const linkPath = skillDirIn(agentSkillsDir, skillName);
+    if (linkPath === plannedCanonical) continue;
+    assertSafeInstallParent(agentSkillsDir, opts);
+    assertSkillParentsReal(agentSkillsDir, linkPath, skillName);
+  }
+
   let canonicalSkillDir: string | undefined;
   if (needsCanonical) {
-    canonicalSkillDir = join(ensureCanonicalDir(opts.projectRoot, opts.global), skillName);
-    prepareSkillDirectory(canonicalSkillDir);
+    const canonicalRoot = ensureCanonicalDir(opts.projectRoot, opts.global);
+    canonicalSkillDir = skillDirIn(canonicalRoot, skillName);
+    prepareSkillDirectory(canonicalSkillDir, canonicalRoot);
     writeSkillMd(canonicalSkillDir, strippedContent);
-    writeAgentFiles(canonicalSkillDir, agentFiles, bundleOptionsForAgents(bundleOpts, agents.filter((agent) => !COPY_FALLBACK_AGENTS.has(agent.id)).map((agent) => agent.id)));
+    writeAgentFiles(canonicalSkillDir, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, agents.filter((agent) => !COPY_FALLBACK_AGENTS.has(agent.id)).map((agent) => agent.id)), canonicalRoot));
   }
 
   const installed: string[] = [];
@@ -378,7 +407,7 @@ export function installSymlink(
     }
 
     const agentSkillsDir = resolveAgentSkillsDir(agent, opts);
-    const linkPath = join(agentSkillsDir, skillName);
+    const linkPath = skillDirIn(agentSkillsDir, skillName);
 
     // Never link the canonical folder onto itself (an agent whose skills dir
     // IS the shared folder); removing the "existing" path would delete it.
@@ -396,7 +425,7 @@ export function installSymlink(
       COPY_FALLBACK_AGENTS.has(agent.id) &&
       canonicalSkillDir &&
       strippedContent === content &&
-      createRelativeSymlink(canonicalSkillDir, linkPath)
+      createRelativeSymlink(canonicalSkillDir, linkPath, agentSkillsDir)
     ) {
       installed.push(linkPath);
       continue;
@@ -404,22 +433,22 @@ export function installSymlink(
     if (COPY_FALLBACK_AGENTS.has(agent.id)) {
       // Claude Code gets full content with all fields
       const agentContent = agent.id === "claude-code" ? content : strippedContent;
-      prepareSkillDirectory(linkPath);
+      prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, agentContent);
-      writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
+      writeAgentFiles(linkPath, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, [agent.id]), agentSkillsDir));
       installed.push(linkPath);
       continue;
     }
 
-    const ok = createRelativeSymlink(canonicalSkillDir!, linkPath);
+    const ok = createRelativeSymlink(canonicalSkillDir!, linkPath, agentSkillsDir);
 
     if (ok) {
       installed.push(linkPath);
     } else {
       // Fallback to copy on symlink failure — use stripped content for non-Claude
-      prepareSkillDirectory(linkPath);
+      prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, strippedContent);
-      writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
+      writeAgentFiles(linkPath, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, [agent.id]), agentSkillsDir));
       installed.push(linkPath);
     }
   }
@@ -440,9 +469,18 @@ export function installCopy(
   agentFiles?: Record<string, BundleContent>,
   bundleOpts?: BundleWriteOptions,
 ): string[] {
+  skillName = safeSkillName(skillName);
   content = ensureFrontmatter(content, folderName(skillName), true);
   const strippedContent = stripClaudeFields(content, skillName);
   const installed: string[] = [];
+
+  // Check every destination before writing any (see installSymlink).
+  assertBundlePaths(agentFiles, bundleOpts);
+  for (const agent of agents) {
+    const skillsDir = isSatisfiedByCanonical(agent, opts) ? resolveCanonicalSkillsDir(opts) : resolveAgentSkillsDir(agent, opts);
+    assertSafeInstallParent(skillsDir, opts);
+    assertSkillParentsReal(skillsDir, skillDirIn(skillsDir, skillName), skillName);
+  }
 
   for (const agent of agents) {
     // Claude Code gets full content; all others get stripped
@@ -452,15 +490,15 @@ export function installCopy(
     const agentSkillsDir = isSatisfiedByCanonical(agent, opts)
       ? ensureCanonicalDir(opts.projectRoot, opts.global)
       : resolveAgentSkillsDir(agent, opts);
-    const skillDir = join(agentSkillsDir, skillName);
+    const skillDir = skillDirIn(agentSkillsDir, skillName);
     if (installed.includes(skillDir)) continue;
     // No skill-level link may redirect a copy, including a shared reader's
     // canonical skill folder. Shared parent directories are checked first.
     assertSafeInstallParent(agentSkillsDir, opts);
-    prepareSkillDirectory(skillDir);
+    prepareSkillDirectory(skillDir, agentSkillsDir);
     writeSkillMd(skillDir, agentContent);
     const sharing = agents.filter((other) => resolveEffectiveSkillsDir(other, opts) === agentSkillsDir).map((other) => other.id);
-    writeAgentFiles(skillDir, agentFiles, bundleOptionsForAgents(bundleOpts, sharing));
+    writeAgentFiles(skillDir, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, sharing), agentSkillsDir));
     installed.push(skillDir);
   }
 

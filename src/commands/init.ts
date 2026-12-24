@@ -14,6 +14,7 @@ import { uninstallStalePlugins, claudePluginInstall } from "../utils/claude-plug
 import { migrateStaleSkillFiles, ensureSkillMdNaming } from "../installer/migrate.js";
 import { resolveAgentSkillsDir } from "../installer/canonical.js";
 import { bold, green, dim, cyan, red, table } from "../utils/output.js";
+import { raiseExitCode } from "./exit-code.js";
 
 export interface InitOptions {
   agent?: string[];
@@ -100,11 +101,11 @@ export async function initCommand(opts: InitOptions = {}): Promise<void> {
           global: false,
           projectRoot: process.cwd(),
         });
-        const result = migrateStaleSkillFiles(agentSkillsDir);
+        const result = migrateStaleSkillFiles(agentSkillsDir, { root: process.cwd() });
         totalMigrated += result.migratedCount;
         totalRemoved += result.removedCount;
         // Post-migration enforcement: ensure every skill subdir has SKILL.md
-        const naming = ensureSkillMdNaming(agentSkillsDir);
+        const naming = ensureSkillMdNaming(agentSkillsDir, { root: process.cwd() });
         totalMigrated += naming.renamedCount;
       } catch {
         // Non-fatal — skip migration for this agent
@@ -137,7 +138,10 @@ export async function initCommand(opts: InitOptions = {}): Promise<void> {
     }
 
     if (coreDir) {
-      const synced = syncCoreSkills(agents, process.cwd(), coreDir);
+      const synced = syncCoreSkills(agents, process.cwd(), coreDir, (skillName, reason) => {
+        console.error(red(`Core skill ${skillName} was not synced: ${reason}`));
+        raiseExitCode(1);
+      });
       if (synced > 0) {
         console.log(
           `\n${green(`${synced}`)} core skill${synced === 1 ? "" : "s"} synced to ${green(`${agents.length}`)} agent${agents.length === 1 ? "" : "s"}`,

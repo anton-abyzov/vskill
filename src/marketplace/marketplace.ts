@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { githubFetch } from "../lib/github-fetch.js";
+import { CONTENTS_LISTING_CAP } from "../lib/github-read.js";
 
 // ---- Types ----------------------------------------------------------------
 
@@ -245,6 +246,8 @@ export async function discoverUnregisteredPlugins(
     }
 
     const entries = (await res.json()) as Array<{ name: string; type: string }>;
+    // 1996: a listing at the cap may be cut short; it is not the whole folder.
+    if (!Array.isArray(entries) || entries.length >= CONTENTS_LISTING_CAP) return { plugins: [], failed: true };
     return {
       plugins: entries
         .filter((e) => e.type === "dir" && !registered.has(e.name) && !registeredDirs.has(e.name))

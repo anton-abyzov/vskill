@@ -32,6 +32,7 @@ metadata:
 `;
 
 const rawResponses = new Map<string, string>();
+const REPO_RECORD = "https://api.github.com/repos/anton-abyzov/vskill";
 vi.mock("../../lib/github-fetch.js", async (orig) => ({
   ...(await orig<typeof import("../../lib/github-fetch.js")>()),
   githubFetch: vi.fn(async (url: string) => {
@@ -99,6 +100,7 @@ beforeEach(() => {
   prevCwd = process.cwd();
   process.chdir(root);
   rawResponses.clear();
+  rawResponses.set(REPO_RECORD, JSON.stringify({ default_branch: "main", private: false, visibility: "public" }));
   logs = [];
   errs = [];
   vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));
@@ -148,7 +150,7 @@ describe("vskill outdated (AC-02, AC-03)", () => {
   });
 
   it("keeps --json stdout parseable and sends the notice to stderr", async () => {
-    writeProject(OLD_COPY);
+    writeProject(OLD_COPY, { tier: "UNSCANNED" }); // not published: it follows its branch
     rawResponses.set(RAW, SOURCE_SKILL);
     const { outdatedCommand } = await import("../outdated.js");
     // The source changed since install, so --json also reports an update (exit 1).

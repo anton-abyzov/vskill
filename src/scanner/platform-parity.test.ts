@@ -9,6 +9,11 @@
 // The checkout is found at $VSKILL_PLATFORM_DIR, or next to this repo as
 // vskill-platform-scanners or vskill-platform.
 //
+// The hard-fail rule set (judge-guard.ts HARD_FAIL_RULE_IDS, its regexes and
+// isHardFailFinding) must also read the same: it is the only set of local
+// findings that refuses an install outright, and the platform's vendor block
+// set. hard-fail-rules.test.ts pins the ids without a platform checkout.
+//
 // Deliberate CLI differences, not checked here:
 //  - CI-011 (PowerShell download-and-execute) exists only in the CLI.
 //  - CT-004, CI-004 and CE-001 keep the CLI's regex; the CLI's CT-004 is the
@@ -50,6 +55,20 @@ const SHARED_FRAGMENTS: Record<string, string[]> = {
     "DOT_SEGMENT_URL_SOURCE",
     "DOT_SEGMENT_RE",
   ],
+  // The hard-fail set: the only local findings that refuse an install
+  // outright (commands/bundle-gate.ts), and the platform's vendor block set.
+  "judge-guard.ts": ["LOADER_FAMILY_RE", "CODE_RULE_RE", "HARD_FAIL_RULE_IDS"],
+};
+
+/**
+ * Modules copied byte for byte (no imports). Checked once the platform has
+ * the file; until the port lands it is skipped.
+ */
+const SHARED_MODULES = ["script-kind.ts", "loader-indicators.ts", "package-scripts.ts"];
+
+/** Functions that must read the same in both repositories, by file. */
+const SHARED_FUNCTIONS: Record<string, string[]> = {
+  "judge-guard.ts": ["isHardFailFinding", "hardFailIds"],
 };
 
 function platformScannerDir(): string | null {
@@ -97,6 +116,15 @@ function constText(source: string, name: string): string | null {
   return withoutComments(rest.slice(0, end ? end.index + 1 : rest.length)).replace(/^export /, "");
 }
 
+/** A top-level function, from `function` to the first line that is exactly `}`. */
+function functionText(source: string, name: string): string | null {
+  const m = new RegExp(String.raw`^(?:export )?function ${name}\b`, "m").exec(source);
+  if (!m) return null;
+  const rest = source.slice(m.index);
+  const end = /\n}\n/.exec(rest);
+  return withoutComments(rest.slice(0, end ? end.index + 2 : rest.length)).replace(/^export /, "");
+}
+
 const platformDir = platformScannerDir();
 
 describe.skipIf(!platformDir)("shared scanner rules match the platform", () => {
@@ -131,6 +159,30 @@ describe.skipIf(!platformDir)("shared scanner rules match the platform", () => {
         if (!p || !c) drift.push(`${file} ${name} missing from ${p ? "CLI" : "platform"}`);
         else if (c !== p) drift.push(`${file} ${name}`);
       }
+    }
+    expect(drift).toEqual([]);
+  });
+
+  it("the hard-fail rule set and its predicate are identical", () => {
+    const drift: string[] = [];
+    for (const [file, names] of Object.entries(SHARED_FUNCTIONS)) {
+      const platform = read(platformDir!, file);
+      const cli = read(HERE, file);
+      for (const name of names) {
+        const p = functionText(platform, name);
+        const c = functionText(cli, name);
+        if (!p || !c) drift.push(`${file} ${name} missing from ${p ? "CLI" : "platform"}`);
+        else if (c !== p) drift.push(`${file} ${name}`);
+      }
+    }
+    expect(drift).toEqual([]);
+  });
+
+  it("modules shared byte for byte are identical where the platform has them", () => {
+    const drift: string[] = [];
+    for (const file of SHARED_MODULES) {
+      if (!existsSync(join(platformDir!, file))) continue;
+      if (read(platformDir!, file) !== read(HERE, file)) drift.push(file);
     }
     expect(drift).toEqual([]);
   });

@@ -5,15 +5,24 @@
 // (gitSha) and the SKILL.md content hash. `vskill install owner/repo/skill@1.2.3`
 // (or `--version 1.2.3`) installs the content of that commit instead of the
 // repo's current HEAD, and `vskill pin` validates against the same list.
+//
+// Per version the registry also serves `bundleHash`, the Git tree SHA of the
+// skill folder at that commit (`git-tree:<sha>`), or null for older rows.
+// Without an explicit version, an install of a public skill reads the newest
+// approved version's commit (latestApprovedVersion) rather than HEAD.
 // ---------------------------------------------------------------------------
 
 import { getVersions, type SkillVersionEntry } from "../api/client.js";
+import { getBranchHeadSha } from "../discovery/github-tree.js";
+import { GitHubReadError } from "./github-read.js";
 import { dim, red } from "../utils/output.js";
 
 export interface RegistryVersion {
   version: string;
   gitSha: string | null;
   contentHash: string | null;
+  /** `git-tree:<sha>` of the skill folder at `gitSha`; null for rows from before it. */
+  bundleHash?: string | null;
   certTier: string;
   createdAt: string;
 }
@@ -29,6 +38,7 @@ export class RegistryVersionError extends Error {
   }
 }
 
+const FULL_COMMIT = /^[0-9a-f]{40}$/i;
 const SEMVERISH = /^v?\d+(\.\d+){0,2}([-+][0-9A-Za-z.-]+)?$/;
 
 /**
@@ -51,6 +61,7 @@ function toRegistryVersion(v: SkillVersionEntry): RegistryVersion {
     version: v.version,
     gitSha: v.gitSha && /^[0-9a-f]{7,40}$/i.test(v.gitSha) ? v.gitSha : null,
     contentHash: v.contentHash ?? null,
+    bundleHash: v.bundleHash ?? null,
     certTier: v.certTier,
     createdAt: v.createdAt,
   };
@@ -60,6 +71,33 @@ function toRegistryVersion(v: SkillVersionEntry): RegistryVersion {
 export async function listRegistryVersions(fullName: string): Promise<RegistryVersion[]> {
   const versions = await getVersions(fullName, { limit: 100 });
   return versions.filter((v) => v.version).map(toRegistryVersion);
+}
+
+/** The registry's answer for one skill, fetched once and shared by the pin and the tier. */
+export type RegistryLookup =
+  | { ok: true; versions: RegistryVersion[] }
+  /** 404: not published; other statuses or none: unreachable. */
+  | { ok: false; status?: number };
+
+/** listRegistryVersions that never throws. */
+export async function lookupRegistryVersions(fullName: string): Promise<RegistryLookup> {
+  try {
+    return { ok: true, versions: await listRegistryVersions(fullName) };
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    return typeof status === "number" ? { ok: false, status } : { ok: false };
+  }
+}
+
+/**
+ * The version a default install reads: the newest published version, when it
+ * is approved and records the full commit it was scanned at. Null otherwise.
+ * 1996: null with versions listed is not "nothing approved"; an older version
+ * is not read in its place (install-trust.ts approvedVersionUnknown).
+ */
+export function latestApprovedVersion(versions: readonly RegistryVersion[]): RegistryVersion | null {
+  const newest = versions[0];
+  return newest?.gitSha && FULL_COMMIT.test(newest.gitSha) && ["VERIFIED", "CERTIFIED"].includes(newest.certTier) ? newest : null;
 }
 
 /**
@@ -123,6 +161,19 @@ export async function resolveRegistryVersionOrExit(
     }
     return process.exit(1);
   }
+}
+
+/**
+ * 1996: the full commit of a resolved version. A row may record a short sha,
+ * which a branch or tag can also be named: GitHub resolves it, and an answer
+ * that is another commit, or none, throws.
+ */
+export async function versionCommit(owner: string, repo: string, picked: RegistryVersion): Promise<string> {
+  const recorded = picked.gitSha!.toLowerCase();
+  if (FULL_COMMIT.test(recorded)) return recorded;
+  const commit = (await getBranchHeadSha(owner, repo, recorded))?.toLowerCase();
+  if (commit && FULL_COMMIT.test(commit) && commit.startsWith(recorded)) return commit;
+  throw new GitHubReadError(`Could not resolve ${recorded}, the commit of version ${picked.version}, to one commit of ${owner}/${repo}`);
 }
 
 /** The command that installs `fullName` at `version`. */

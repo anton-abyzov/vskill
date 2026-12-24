@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getInstallableAgents } from "../../agents/agents-registry.js";
 import { installCopy, installSymlink } from "../canonical.js";
+import { installSkillToMultipleAgents } from "../multi-install.js";
+import { UnsafePathError } from "../safe-segment.js";
 let root: string;
 const name = "private-team-skill-123456789012";
 const content = "---\nname: helpful\ndescription: Helpful skill\n---\nNew skill bytes.\n";
@@ -96,4 +98,88 @@ it("a Claude-only copy cannot write through its SKILL.md symlink", () => {
   installSymlink(name, content, agents.filter((agent) => agent.id === "claude-code"), { global: false, projectRoot: root });
   expect(readFileSync(outside, "utf8")).toBe("outside sentinel");
   expect(lstatSync(join(dir, "SKILL.md")).isSymbolicLink()).toBe(false);
+});
+
+// Linked folders between a skills folder and a namespaced skill (`ns/name`).
+describe("namespaced skills never write or delete through a linked folder", () => {
+  let base: string;
+  let project: string;
+  let outside: string;
+  const opts = () => ({ global: false, projectRoot: project });
+  /** Every entry under `dir`: type, link target or bytes. */
+  function snapshot(dir: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => {
+      for (const entry of readdirSync(d)) {
+        const p = join(d, entry);
+        const st = lstatSync(p);
+        if (st.isSymbolicLink()) out[p] = `link:${readlinkSync(p)}`;
+        else if (st.isDirectory()) { out[p] = "dir"; walk(p); }
+        else out[p] = `file:${readFileSync(p, "utf8")}`;
+      }
+    };
+    walk(dir);
+    return out;
+  }
+  beforeEach(() => {
+    base = mkdtempSync(join(tmpdir(), "vskill-ns-safety-"));
+    project = join(base, "project");
+    outside = join(base, "outside");
+    mkdirSync(project);
+    mkdirSync(join(outside, "kit"), { recursive: true });
+    writeFileSync(join(outside, "kit", "SKILL.md"), "outside sentinel");
+    writeFileSync(join(outside, "sentinel"), "outside sentinel");
+  });
+  afterEach(() => { rmSync(base, { recursive: true, force: true }); });
+
+  for (const [mode, install] of [["copy", installCopy], ["symlink", installSymlink]] as const) {
+    it.each([".agents/skills/sw", ".claude/skills/sw"])(`${mode}: refuses a linked namespace folder %s and changes nothing outside`, (linked) => {
+      mkdirSync(join(project, dirname(linked)), { recursive: true });
+      symlinkSync(outside, join(project, linked), "dir");
+      const before = snapshot(outside);
+      const projectBefore = snapshot(project);
+      expect(() => install("sw/kit", content, agents, opts(), { "references/a.md": "a" }, { anyPath: true })).toThrow(UnsafePathError);
+      expect(snapshot(outside)).toEqual(before);
+      // Checked before anything was written: no half install either.
+      expect(snapshot(project)).toEqual(projectBefore);
+    });
+  }
+
+  it("symlink: a first namespaced install creates real namespace folders and links the skill", () => {
+    installSymlink("sw/kit", content, agents, opts());
+    const claudeNs = join(project, ".claude/skills/sw");
+    expect(lstatSync(claudeNs).isDirectory()).toBe(true);
+    expect(lstatSync(claudeNs).isSymbolicLink()).toBe(false);
+    expect(lstatSync(join(claudeNs, "kit")).isSymbolicLink()).toBe(true);
+    expect(realpathSync(join(claudeNs, "kit"))).toBe(realpathSync(join(project, ".agents/skills/sw/kit")));
+    expect(readFileSync(join(claudeNs, "kit", "SKILL.md"), "utf8")).toContain("New skill bytes");
+  });
+
+  it("symlink: a skill named like the namespace blocks the namespaced install without losing either", () => {
+    installSymlink("sw", content, agents, opts());
+    const claudeLink = join(project, ".claude/skills/sw");
+    expect(lstatSync(claudeLink).isSymbolicLink()).toBe(true);
+    const before = snapshot(project);
+    expect(() => installSymlink("sw/kit", content, agents, opts())).toThrow(/installed skill named "sw"/);
+    expect(snapshot(project)).toEqual(before);
+    expect(readFileSync(join(project, ".agents/skills/sw/SKILL.md"), "utf8")).toContain("New skill bytes");
+  });
+
+  it.each([".windsurf", ".windsurf/rules", ".windsurf/skills", ".windsurf/skills/sw"])("Tier 2: refuses a linked folder at %s and changes nothing outside", async (linked) => {
+    mkdirSync(join(project, dirname(linked)), { recursive: true });
+    symlinkSync(outside, join(project, linked), "dir");
+    const before = snapshot(outside);
+    const skill = { name: "sw/kit", description: "d", body: "Body.\n", originalFrontmatter: "name: kit\ndescription: d", files: { "references/a.md": "a" } };
+    const result = await installSkillToMultipleAgents({ skill, agentIds: ["windsurf"], scope: "project", projectRoot: project });
+    expect(result.agents[0].status).toBe("error");
+    expect(result.agents[0].detail).toMatch(/symbolic link/);
+    expect(snapshot(outside)).toEqual(before);
+  });
+
+  it("Tier 2: writes a namespaced skill into real folders", async () => {
+    const skill = { name: "sw/kit", description: "d", body: "Body.\n", originalFrontmatter: "name: kit\ndescription: d", files: { "references/a.md": "a" } };
+    const result = await installSkillToMultipleAgents({ skill, agentIds: ["windsurf"], scope: "project", projectRoot: project });
+    expect(result.agents[0].status).toBe("installed");
+    expect(readFileSync(join(project, ".windsurf/skills/sw/kit/references/a.md"), "utf8")).toBe("a");
+  });
 });

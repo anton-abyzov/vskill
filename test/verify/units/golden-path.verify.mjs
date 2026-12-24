@@ -5,7 +5,8 @@
 //
 //   create-skill  (vskill skill new --provider stub --model <NON-DEFAULT>)
 //        ↓
-//   install-skill (vskill install --plugin-dir <wrapped> --copy --no-enable)
+//   install-skill (vskill install --plugin-dir <wrapped> --copy --no-enable
+//                  --allow-unverified)
 //        ↓
 //   run-skill     (VSKILL_EVAL_PROVIDER=stub VSKILL_EVAL_MODEL=<NON-DEFAULT>
 //                  vskill eval init + run)
@@ -159,20 +160,26 @@ function runGoldenPath(requestedModel, workdir) {
       }),
     );
 
-    const installed = runVskill(
-      [
-        "install",
-        "--plugin-dir",
-        pluginSrc,
-        "--plugin",
-        "golden-plugin",
-        "--cwd",
-        "--copy",
-        "--no-enable",
-        "--yes",
-      ],
-      workdir,
-    );
+    const installArgs = [
+      "install",
+      "--plugin-dir",
+      pluginSrc,
+      "--plugin",
+      "golden-plugin",
+      "--cwd",
+      "--copy",
+      "--no-enable",
+      "--yes",
+    ];
+    // plugin.json is not markdown, so a run that cannot ask stops with exit 3
+    // and names the flag; the same command with the flag installs.
+    const unconsented = runVskill(installArgs, workdir);
+    const consentRequired =
+      unconsented.status === 3 &&
+      unconsented.stderr.includes("--allow-unverified") &&
+      !existsSync(join(workdir, "vskill.lock")) &&
+      !existsSync(join(workdir, ".claude", "skills", "golden-plugin"));
+    const installed = runVskill([...installArgs, "--allow-unverified"], workdir);
 
     // Lockfile + installed SKILL.md files under .claude/skills.
     const lockCandidates = [
@@ -196,6 +203,7 @@ function runGoldenPath(requestedModel, workdir) {
     }
 
     installSurface = {
+      consentRequired,
       exitCode: installed.status,
       lockfilePath,
       installedSkillMdCount,
@@ -269,6 +277,11 @@ registerUnit({
       id: "model-frontmatter-honored",
       description: "the emitted claude-code SKILL.md carries the requested model in frontmatter",
       predicate: (s) => s.createSurface.frontmatter.model === s.requestedModel,
+    },
+    {
+      id: "install-asks-for-consent",
+      description: "without --allow-unverified the install exits 3, names the flag and writes nothing",
+      predicate: (s) => s.installSurface.consentRequired === true,
     },
     {
       id: "skill-installed",
@@ -358,7 +371,7 @@ registerUnit({
         created: true,
         createSurface: { frontmatter: { name: "x", model: REQUESTED_MODEL } },
         installed: true,
-        installSurface: { lockfilePath: "/dev/null" },
+        installSurface: { consentRequired: true, lockfilePath: "/dev/null" },
         // The lie: the run used the CLI default instead of the requested model.
         ranModel: CLI_DEFAULT_MODEL,
         benchmark: { cases: 1, passed: 1 },

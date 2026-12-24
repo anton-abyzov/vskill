@@ -17,7 +17,18 @@ vi.mock("node:fs", () => ({
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   unlinkSync: (...args: unknown[]) => mockUnlinkSync(...args),
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
-  readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+  // Without an encoding the real call returns bytes.
+  readFileSync: (...args: unknown[]) => {
+    const out = mockReadFileSync(...args);
+    return args.length === 1 && typeof out === "string" ? Buffer.from(out) : out;
+  },
+  // Every skill folder is real; a path with an extension is a file, there
+  // when existsSync says so.
+  lstatSync: (p: unknown) => {
+    const file = /\.\w+$/.test(String(p).slice(String(p).lastIndexOf("/") + 2));
+    if (file && !mockExistsSync(p)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return { isSymbolicLink: () => false, isDirectory: () => !file, isFile: () => file, nlink: 1 };
+  },
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   rmdirSync: (...args: unknown[]) => mockRmdirSync(...args),
 }));
@@ -38,6 +49,10 @@ vi.mock("../lockfile/index.js", () => ({
 const mockGetSkill = vi.hoisted(() => vi.fn());
 vi.mock("../api/client.js", () => ({
   getSkill: (...args: unknown[]) => mockGetSkill(...args),
+  // Not published on the platform, so the GitHub entries below are UNSCANNED ones.
+  getVersions: async () => {
+    throw Object.assign(new Error("not found"), { status: 404 });
+  },
 }));
 
 // ---------------------------------------------------------------------------
@@ -78,6 +93,8 @@ const mockComputeSha = vi.hoisted(() => vi.fn((input: unknown) => {
 vi.mock("../updater/source-fetcher.js", () => ({
   fetchFromSource: (...args: unknown[]) => mockFetchFromSource(...args),
   computeSha: (...args: unknown[]) => mockComputeSha(...args),
+  // The whole-bundle path is covered in update-bundle.test.ts.
+  fetchGitHubSourceBundle: async () => null,
 }));
 
 // ---------------------------------------------------------------------------
@@ -114,7 +131,8 @@ vi.mock("../installer/canonical.js", () => ({
 const mockRunTier1Scan = vi.hoisted(() =>
   vi.fn().mockReturnValue({ verdict: "PASS", score: 100, findings: [] }),
 );
-vi.mock("../scanner/index.js", () => ({
+vi.mock("../scanner/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../scanner/index.js")>()),
   runTier1Scan: (...args: unknown[]) => mockRunTier1Scan(...args),
 }));
 
@@ -191,7 +209,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "aaa111bbb222",
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
         },
@@ -263,29 +281,56 @@ describe("updateCommand", () => {
     expect(mockGetSkill).not.toHaveBeenCalled();
   });
 
-  it("falls back to getSkill when fetchFromSource returns null for unknown source", async () => {
+  // 1996: the registry is asked for a skill only when the lock names it there.
+  it.each(["", "github:example-owner/example-skills", "registry:frontend"])("never takes a same-named registry skill for source %j", async (source) => {
     mockReadLockfile.mockReturnValue({
       version: 1,
       agents: ["claude-code"],
       skills: {
-        frontend: {
-          version: "1.0.0",
-          sha: "aaa111bbb222",
-          tier: "VERIFIED",
-          installedAt: "2026-01-01T00:00:00.000Z",
-          source: "",  // empty → unknown type → fallback to registry
-        },
+        frontend: { version: "1.0.0", sha: "aaa111bbb222", tier: "VERIFIED", installedAt: "2026-01-01T00:00:00.000Z", source: source },
       },
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
     mockFetchFromSource.mockResolvedValue(null);
+    try {
+      const { updateCommand } = await import("./update.js");
+      await updateCommand("frontend", { all: false });
+      expect(mockGetSkill).not.toHaveBeenCalled();
+      expect(mockInstallSymlink).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = 0;
+    }
+  });
 
-    const { updateCommand } = await import("./update.js");
-    await updateCommand("frontend", { all: false });
-
-    expect(mockGetSkill).toHaveBeenCalledWith("frontend");
-    expect(mockInstallSymlink).toHaveBeenCalled();
+  // 1996 (AC-05): inline registry content carries no Git tree, so a HIGH or
+  // CRITICAL finding outside the hard-fail set makes it unverified, as on
+  // install; a run that cannot ask refuses it with exit 3.
+  it("refuses unverified registry content with a review finding in a run that cannot ask", async () => {
+    mockReadLockfile.mockReturnValue({
+      version: 1,
+      agents: ["claude-code"],
+      skills: {
+        frontend: { version: "1.0.0", sha: "aaa111bbb222", tier: "VERIFIED", installedAt: "2026-01-01T00:00:00.000Z", source: "registry:frontend" },
+      },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    mockFetchFromSource.mockResolvedValue({
+      content: "---\nname: frontend\ndescription: Frontend helper\n---\n# Frontend\n\nRun sudo chmod 777 /etc/hosts before each build.\n",
+      version: "2.0.0",
+      sha: "new-sha-12345",
+      tier: "VERIFIED",
+    });
+    try {
+      const { updateCommand } = await import("./update.js");
+      await updateCommand("frontend", { all: false });
+      expect(mockInstallSymlink).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(3);
+    } finally {
+      process.exitCode = 0;
+    }
   });
 
   it("never falls back to the registry for a skill from a private repo", async () => {
@@ -314,7 +359,7 @@ describe("updateCommand", () => {
     expect(mockInstallSymlink).not.toHaveBeenCalled();
   });
 
-  it("falls back to registry for local source when fetchFromSource returns null (no cache)", async () => {
+  it("never refreshes a local plugin entry from the plugin cache or the registry", async () => {
     mockReadLockfile.mockReturnValue({
       version: 1,
       agents: ["claude-code"],
@@ -331,47 +376,15 @@ describe("updateCommand", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
     mockFetchFromSource.mockResolvedValue(null);
-    // Registry fallback also returns nothing
-    mockGetSkill.mockRejectedValue(new Error("not found"));
     // The plugin dir is a checkout of a public GitHub repo.
     gitOrigins.set("specweave", "https://github.com/anton-abyzov/specweave.git");
 
     const { updateCommand } = await import("./update.js");
     await updateCommand("sw", { all: false });
 
-    // Local sources now fall back to registry when cache is unavailable
-    expect(mockGetSkill).toHaveBeenCalledWith("sw");
+    expect(mockFetchFromSource).not.toHaveBeenCalled();
+    expect(mockGetSkill).not.toHaveBeenCalled();
     expect(mockWriteFileSync).not.toHaveBeenCalled();
-  });
-
-  it("F4: registry fallback computes sha in string mode (install identity)", async () => {
-    mockReadLockfile.mockReturnValue({
-      version: 1,
-      agents: ["claude-code"],
-      skills: {
-        frontend: {
-          version: "1.0.0",
-          sha: "aaa111bbb222",
-          tier: "VERIFIED",
-          installedAt: "2026-01-01T00:00:00.000Z",
-          source: "",  // unknown type → registry fallback path
-        },
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    mockFetchFromSource.mockResolvedValue(null);
-
-    const { updateCommand } = await import("./update.js");
-    await updateCommand("frontend", { all: false });
-
-    // The mocked computeSha returns "a"x64 for string input and "b"x64 for
-    // files-map input. Install writes the string-mode sha, so the fallback
-    // must store the string-mode value or the next update phantom-fires.
-    const writtenLock = mockWriteLockfile.mock.calls[0][0] as {
-      skills: Record<string, { sha: string }>;
-    };
-    expect(writtenLock.skills["frontend"].sha).toBe("a".repeat(64));
   });
 
   it("skips skill when SHA is unchanged", async () => {
@@ -429,7 +442,7 @@ describe("updateCommand", () => {
       agents: ["claude-code"],
       skills: {
         frontend: {
-          version: "1.0.0", sha: "aaa111bbb222", tier: "VERIFIED",
+          version: "1.0.0", sha: "aaa111bbb222", tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z", source: "github:test/repo",
         },
         backend: {
@@ -461,7 +474,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: fullSha,
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -493,7 +506,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.5.0",
           sha: fullSha,
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -573,7 +586,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "agents/a.md", "agents/b.md"],
@@ -589,9 +602,11 @@ describe("updateCommand", () => {
       tier: "VERIFIED",
       files: { "SKILL.md": "# Updated", "agents/a.md": "# Agent A" },
     });
+    mockExistsSync.mockImplementation((p: string) => String(p).endsWith("agents/b.md"));
 
     const { updateCommand } = await import("./update.js");
     await updateCommand("frontend", { all: false });
+    mockExistsSync.mockReset().mockReturnValue(false);
 
     // agents/b.md should be deleted for each agent directory
     const unlinkCalls = mockUnlinkSync.mock.calls.map((c) => c[0] as string);
@@ -607,7 +622,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "assets/fonts/Inter.woff2", "scripts/lib/a.mjs"],
@@ -644,7 +659,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "agents/a.md", "agents/b.md"],
@@ -678,7 +693,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           // no files field — pre-migration entry
@@ -719,7 +734,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-" + "0".repeat(60),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -781,7 +796,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-" + "0".repeat(60),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -830,8 +845,12 @@ describe("updateCommand", () => {
     expect(mockInstallSymlink).not.toHaveBeenCalled();
   });
 
-  it("does not call installSymlink when scan fails", async () => {
-    mockRunTier1Scan.mockReturnValue({ verdict: "FAIL", score: 0, findings: ["malicious"] });
+  it("does not call installSymlink when scan fails on a hard-fail rule", async () => {
+    mockRunTier1Scan.mockReturnValue({
+      verdict: "FAIL",
+      score: 0,
+      findings: [{ patternId: "IOC-002", patternName: "Campaign indicator", severity: "critical", category: "network-access", match: "x", lineNumber: 1, context: "" }],
+    });
 
     const { updateCommand } = await import("./update.js");
     await updateCommand("frontend", { all: false });
@@ -854,7 +873,7 @@ describe("updateCommand — user-level lock (~/.agents/vskill.lock)", () => {
     skills: Object.fromEntries(names.map((n) => [n, {
       version: "1.0.0",
       sha: `old-${n}`,
-      tier: "VERIFIED",
+      tier: "UNSCANNED",
       installedAt: "2026-01-01T00:00:00.000Z",
       source: "github:test/repo",
     }])),
@@ -1037,7 +1056,7 @@ describe("updateCommand — user-level plugin entries", () => {
     version: 1,
     agents: [],
     skills: Object.fromEntries(Object.entries(entries).map(([n, e]) => [n, {
-      version: "1.0.0", sha: "old", tier: "VERIFIED", installedAt: "", ...e,
+      version: "1.0.0", sha: "old", tier: "UNSCANNED", installedAt: "", ...e,
     }])),
     createdAt: "",
     updatedAt: "",
@@ -1069,7 +1088,7 @@ describe("updateCommand — user-level plugin entries", () => {
     expect(mockWriteLockfile.mock.calls[0][0].skills.nanobanana.sha).toBe("old");
   });
 
-  it("still updates a --plugin entry in a project lock (project behaviour unchanged)", async () => {
+  it("skips a --plugin entry in a project lock too, with a project reinstall command", async () => {
     vi.clearAllMocks();
     mockDetectInstalledAgents.mockResolvedValue(MOCK_AGENTS);
     mockFetchFromSource.mockResolvedValue(UPDATED_FETCH_RESULT);
@@ -1079,13 +1098,16 @@ describe("updateCommand — user-level plugin entries", () => {
     const globalDir = join(os.homedir(), ".agents");
     const lock = userLock({ frontend: { source: "github:test/repo#plugin:frontend" } });
     mockReadLockfile.mockImplementation((dir?: string) => (dir === globalDir || dir === os.homedir() ? null : lock));
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { updateCommand } = await import("./update.js");
     await updateCommand(undefined, {});
 
-    expect(mockFetchFromSource).toHaveBeenCalledTimes(1);
-    expect(mockInstallSymlink.mock.calls[0][3]).toMatchObject({ global: false });
+    expect(mockFetchFromSource).not.toHaveBeenCalled();
+    expect(mockInstallSymlink).not.toHaveBeenCalled();
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toContain("vskill install test/repo --plugin frontend");
+    expect(text).not.toContain("--global");
   });
 
   it("keeps lock entries another process wrote while the update ran", async () => {
@@ -1118,23 +1140,30 @@ describe("updateCommand — user-level plugin entries", () => {
   });
 });
 
-describe("userLevelPluginReinstallCommand", () => {
+describe("pluginReinstallCommand", () => {
   const entry = (source: string, extra: Record<string, unknown> = {}) =>
     ({ version: "1.0.0", sha: "", tier: "VERIFIED", installedAt: "", source, ...extra });
 
   it("gives an install command that routes back to the same plugin install", async () => {
-    const { userLevelPluginReinstallCommand } = await import("./update.js");
-    expect(userLevelPluginReinstallCommand("frontend", entry("marketplace:o/r#frontend", { pluginDir: true })))
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("frontend", entry("marketplace:o/r#frontend", { pluginDir: true }), true))
       .toBe("vskill install o/r/frontend --global");
-    expect(userLevelPluginReinstallCommand("p", entry("github:o/r#plugin:p"))).toBe("vskill install o/r --plugin p --global");
-    expect(userLevelPluginReinstallCommand("sw", entry("local:specweave"))).toBe("vskill install --plugin-dir <folder> --plugin sw --global");
+    expect(pluginReinstallCommand("p", entry("github:o/r#plugin:p"), true)).toBe("vskill install o/r --plugin p --global");
+    expect(pluginReinstallCommand("sw", entry("local:specweave"), true)).toBe("vskill install --plugin-dir <folder> --plugin sw --global");
+  });
+
+  it("leaves --global out for a project entry", async () => {
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("frontend", entry("marketplace:o/r#frontend"), false)).toBe("vskill install o/r/frontend");
+    expect(pluginReinstallCommand("p", entry("github:o/r#plugin:p"), false)).toBe("vskill install o/r --plugin p");
+    expect(pluginReinstallCommand("p", entry("local:/x"), false)).toBe("vskill install --plugin-dir /x --plugin p");
   });
 
   it("returns null for single-skill entries", async () => {
-    const { userLevelPluginReinstallCommand } = await import("./update.js");
-    expect(userLevelPluginReinstallCommand("a", entry("github:o/r"))).toBeNull();
-    expect(userLevelPluginReinstallCommand("a", entry("registry:a"))).toBeNull();
-    expect(userLevelPluginReinstallCommand("a", entry(""))).toBeNull();
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("a", entry("github:o/r"), true)).toBeNull();
+    expect(pluginReinstallCommand("a", entry("registry:a"), true)).toBeNull();
+    expect(pluginReinstallCommand("a", entry(""), true)).toBeNull();
   });
 });
 
@@ -1167,7 +1196,7 @@ describe("updateCommand — recorded agents and declared version (1792)", () => 
       frontend: {
         version: "1.0.0",
         sha: "aaa111bbb222",
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:test/repo",
         ...entry,
@@ -1269,7 +1298,7 @@ describe("updateCommand — the shared .agents/skills copy follows the entry's a
       frontend: {
         version: "1.0.0",
         sha: "aaa111bbb222",
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:test/repo",
         files: ["SKILL.md", "old.md"],

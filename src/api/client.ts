@@ -488,6 +488,8 @@ export interface SkillVersionEntry {
   certTier: string;
   createdAt: string;
   contentHash?: string;
+  /** Git tree SHA of the skill folder at `gitSha`, as "git-tree:<40 hex>"; absent for older versions. Not the lockfile's "v1:" hash. */
+  bundleHash?: string;
   /** Commit the registry scanned for this version (0932: name@version installs). */
   gitSha?: string;
   certScore?: number;
@@ -506,12 +508,14 @@ export async function getVersions(
   const data = await apiRequest<{ versions?: unknown[] }>(
     `${skillApiPath(name)}/versions${query}`,
   );
-  const items = Array.isArray(data.versions) ? data.versions : [];
-  return items.map((v) => v as Record<string, unknown>).map((v) => ({
+  // 1996: an answer without a list is not "no versions published".
+  if (!Array.isArray(data?.versions)) throw new Error(`verified-skill.com returned no version list for ${name}`);
+  return data.versions.map((v) => v as Record<string, unknown>).map((v) => ({
     version: String(v.version || ""),
     certTier: String(v.certTier || ""),
     createdAt: String(v.createdAt || ""),
     contentHash: v.contentHash ? String(v.contentHash) : undefined,
+    bundleHash: v.bundleHash ? String(v.bundleHash) : undefined,
     gitSha: v.gitSha ? String(v.gitSha) : undefined,
     certScore: v.certScore != null ? Number(v.certScore) : undefined,
     diffSummary: v.diffSummary != null ? String(v.diffSummary) : null,

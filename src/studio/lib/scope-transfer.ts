@@ -14,8 +14,13 @@
 // filtered inside transfer before invoking copy.
 // ---------------------------------------------------------------------------
 
-import { existsSync, rmSync, readdirSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { getAgent } from "../../agents/agents-registry.js";
+import { filesBeside } from "../../commands/plugin-source.js";
+import { resolveEffectiveSkillsDir } from "../../installer/canonical.js";
+import { folderOwners, releaseOwners } from "../../lockfile/folder-owners.js";
+import { readLockfile, writeLockfile } from "../../lockfile/lockfile.js";
+import { existsSync, rmSync, readdirSync, copyFileSync, constants } from "node:fs";
+import { dirname, join } from "node:path";
 
 // Cap recursion depth on user-content trees we don't fully control.
 // 32 is well above any realistic skill nesting (plan.md skills have 0–3
@@ -27,6 +32,8 @@ import {
   copyPluginFiltered,
   shouldSkipFromCommands,
 } from "../../shared/copy-plugin-filtered.js";
+import { assertRealDirs, ensureRealDirs, lstatOrNull, writeFileInside } from "../../installer/real-dirs.js";
+import { skillDirIn } from "../../installer/safe-segment.js";
 import { resolveSourceLink } from "../../eval-server/source-link.js";
 
 export interface TransferRequest {
@@ -67,6 +74,7 @@ export class MissingSourceError extends Error {
   }
 }
 
+/** Throws UnsafePathError when `skill` (a decoded URL segment) is not a skill name. */
 export function resolveScopePath(
   scope: SkillScope,
   root: string,
@@ -75,12 +83,20 @@ export function resolveScopePath(
 ): string {
   switch (scope) {
     case "own":
-      return join(root, "skills", skill);
+      return skillDirIn(join(root, "skills"), skill);
     case "installed":
-      return join(root, ".claude", "skills", skill);
+      return skillDirIn(join(root, ".claude", "skills"), skill);
     case "global":
-      return join(home, ".claude", "skills", skill);
+      return skillDirIn(join(home, ".claude", "skills"), skill);
   }
+}
+
+/**
+ * The folder below which every folder of a scope's path must be real: the
+ * project, or the user's own ~/.claude/skills (which may itself be a link).
+ */
+export function scopeTrustRoot(scope: SkillScope, root: string, home: string): string {
+  return scope === "global" ? join(home, ".claude", "skills") : root;
 }
 
 /**
@@ -108,10 +124,11 @@ export function countFiles(dir: string, depth = 0): number {
  * Copy a OWN skill directory filtering out `.vskill-meta.json`. Unlike
  * copyPluginFiltered this does not do the plugin-root flattening, because
  * OWN → INSTALLED|GLOBAL is a straight skill-dir copy with one exclusion.
+ * `root` is the destination's trust root; targetDir must not exist yet.
  */
-function copyOwnSkillFiltered(sourceDir: string, targetDir: string, relBase = "", depth = 0): void {
+function copyOwnSkillFiltered(root: string, sourceDir: string, targetDir: string, relBase = "", depth = 0): void {
   if (depth >= MAX_RECURSION_DEPTH) return;
-  mkdirSync(targetDir, { recursive: true });
+  ensureRealDirs(root, targetDir);
   for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
     // 0809: filter the copied-skill source-link sidecar at the OWN scope root
     // alongside the existing .vskill-meta.json filter. Sidecars are re-derived
@@ -125,9 +142,9 @@ function copyOwnSkillFiltered(sourceDir: string, targetDir: string, relBase = ""
     const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
     const sourcePath = join(sourceDir, entry.name);
     if (entry.isDirectory()) {
-      copyOwnSkillFiltered(sourcePath, join(targetDir, entry.name), relPath, depth + 1);
+      copyOwnSkillFiltered(root, sourcePath, join(targetDir, entry.name), relPath, depth + 1);
     } else if (entry.isFile() && !shouldSkipFromCommands(relPath)) {
-      copyFileSync(sourcePath, join(targetDir, entry.name));
+      copyFileSync(sourcePath, join(targetDir, entry.name), constants.COPYFILE_EXCL);
     }
   }
 }
@@ -144,7 +161,28 @@ export function validatePaths(
   overwrite: boolean,
 ): void {
   if (!existsSync(sourcePath)) throw new MissingSourceError(sourcePath);
-  if (existsSync(destPath) && !overwrite) throw new CollisionError(destPath);
+  if (lstatOrNull(destPath) && !overwrite) throw new CollisionError(destPath);
+}
+
+/** 1996: a lock entry whose folder this copy replaced is not VERIFIED for it. */
+function releaseTransferred(req: TransferRequest, destPath: string): void {
+  if (req.toScope === "own") return;
+  const global = req.toScope === "global";
+  const lockDir = global ? join(req.home, ".agents") : req.root;
+  const lock = readLockfile(lockDir);
+  if (!lock?.skills) return;
+  const skillsDir = join(global ? req.home : req.root, ".claude", "skills");
+  const at = { global, projectRoot: req.root };
+  const owners = folderOwners(lock.skills, "", [{ name: req.skill, files: filesBeside(destPath, new Set()) }], {
+    bases: () => [skillsDir],
+    baseOf: (id) => {
+      if (id === "claude-code") return skillsDir;
+      const agent = getAgent(id);
+      return agent ? resolveEffectiveSkillsDir(agent, at) : null;
+    },
+    shared: join(global ? req.home : req.root, ".agents", "skills"),
+  });
+  if (releaseOwners(lock.skills, owners).length > 0) writeLockfile(lock, lockDir);
 }
 
 export async function transfer(req: TransferRequest, emit: SSEEmit): Promise<TransferResult> {
@@ -155,19 +193,21 @@ export async function transfer(req: TransferRequest, emit: SSEEmit): Promise<Tra
   // (not via the route layer) and expect the throw contract.
   validatePaths(sourcePath, destPath, req.overwrite ?? false);
 
-  // If overwrite, clear the destination first so stale files aren't left behind.
-  if (existsSync(destPath) && req.overwrite) {
-    rmSync(destPath, { recursive: true, force: true });
-  }
+  const destRoot = scopeTrustRoot(req.toScope, req.root, req.home);
+  assertRealDirs(destRoot, dirname(destPath));
 
   // Branch on direction — OWN → * uses the sidecar-filtering copier,
   // * → OWN uses the plugin-root copier (which already ignores PLUGIN.md etc
   // and promotes SKILL.md candidates).
+  // If overwrite, the destination is cleared first so stale files aren't left behind.
   if (req.fromScope === "own") {
-    copyOwnSkillFiltered(sourcePath, destPath);
+    if (req.overwrite) rmSync(destPath, { recursive: true, force: true });
+    copyOwnSkillFiltered(destRoot, sourcePath, destPath);
   } else {
-    copyPluginFiltered(sourcePath, destPath);
+    copyPluginFiltered(sourcePath, destPath, { root: destRoot, replace: req.overwrite });
   }
+
+  releaseTransferred(req, destPath);
 
   // 0809 — Snapshot the SOURCE skill's source-link provenance into a
   // `.vskill-source.json` sidecar in the destination so that downstream
@@ -181,7 +221,8 @@ export async function transfer(req: TransferRequest, emit: SSEEmit): Promise<Tra
   try {
     const sourceLink = resolveSourceLink(sourcePath, req.root);
     if (sourceLink.repoUrl) {
-      writeFileSync(
+      writeFileInside(
+        destPath,
         join(destPath, ".vskill-source.json"),
         JSON.stringify(sourceLink, null, 2),
       );

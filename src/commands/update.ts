@@ -2,9 +2,9 @@
 // vskill update -- update installed skills
 // ---------------------------------------------------------------------------
 
-import { unlinkSync, rmdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-// 0706 T-005: `relative` + `sep` for cross-platform ghost-file cleanup guard.
-import { join, resolve, relative, isAbsolute, sep as pathSep } from "node:path";
+import { raiseExitCode } from "./exit-code.js";
+import { readFileSync, existsSync } from "node:fs";
+import { join, isAbsolute } from "node:path";
 import os from "node:os";
 import { readLockfile, writeLockfile } from "../lockfile/index.js";
 import { resolveLockTargets, type LockTarget } from "../lockfile/scope.js";
@@ -14,13 +14,21 @@ import { resolveTilde } from "../utils/paths.js";
 import type { SkillLockEntry, VskillLock } from "../lockfile/types.js";
 import { ensureSkillMdNaming } from "../installer/migrate.js";
 import { installSymlink } from "../installer/canonical.js";
+import { installedSkillDirs, removeStaleFiles } from "../installer/installed-files.js";
+import { lstatOrNull, writeFileInside } from "../installer/real-dirs.js";
+import { safeSkillName } from "../installer/safe-segment.js";
+import { decodeStrictUtf8 } from "../shared/strict-text.js";
 import { getSkill } from "../api/client.js";
 import { detectInstalledAgents } from "../agents/agents-registry.js";
 import { filterAgents } from "../utils/agent-filter.js";
 import { runTier1Scan } from "../scanner/index.js";
+import { hardFailIds } from "../scanner/judge-guard.js";
 import { parseSource } from "../resolvers/source-resolver.js";
 import { isPrivateSource, unconfirmedSkipNote } from "../lib/private-source.js";
-import { fetchFromSource, computeSha } from "../updater/source-fetcher.js";
+import { fetchFromSource, fetchGitHubSourceBundle, computeSha, type FetchedBundle } from "../updater/source-fetcher.js";
+import { gateBundle, blockingSummary, bundleFacts, withoutAgentRulesFiles } from "./bundle-gate.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
+import { decideRegistryTier, printTierDecision, tierAfterMetadataBump, tierWithoutTreeVerdict } from "../lib/registry-tier.js";
 import { collectDeprecations, deprecationNotice, readDeprecation } from "../lib/deprecation.js";
 import {
   resolveVersion,
@@ -28,7 +36,19 @@ import {
   setFrontmatterVersion,
   withVersionDeclared,
 } from "../utils/version.js";
-import { entryAgents } from "../lockfile/entry-agents.js";
+import { agentIds, earlierCopiesNote, entryAgents, hasStaleCopy, recordedFiles, withAgents } from "../lockfile/entry-agents.js";
+import { approvedHolder, earlierFiles, foreignOwner, folderOwners, releasedNote, releaseHalfWritten, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
+import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
+import { halfWrittenNote, watchWrite } from "./partial-write.js";
+import {
+  isApprovedTier,
+  printDefaultPin,
+  resolveEntryPin,
+  settleBundle,
+  uncoveredCommit,
+  withCoverage,
+  type EntryPin,
+} from "./install-trust.js";
 
 /**
  * 0765: Return true when `a` is a strictly greater semver than `b`. Falls
@@ -103,16 +123,21 @@ export function skillInstallDirs(
   global = false,
   shared = true,
 ): string[] {
+  return skillsDirs(agents, root, global, shared).map((dir) => join(dir, name));
+}
+
+/** The skills folders behind skillInstallDirs. */
+function skillsDirs(agents: UpdateAgent[], root: string, global: boolean, shared: boolean): string[] {
   if (!global) {
     const dirs = new Set([...agents.map((a) => a.localSkillsDir), ...(shared ? [".agents/skills"] : [])]);
-    return [...dirs].map((dir) => join(root, dir, name));
+    return [...dirs].map((dir) => join(root, dir));
   }
   const dirs = new Set<string>();
   for (const a of agents) {
     if (!a.globalSkillsDir) continue;
-    dirs.add(join(resolveAgentGlobalSkillsDir({ id: a.id ?? "", globalSkillsDir: a.globalSkillsDir }, resolveTilde), name));
+    dirs.add(join(resolveAgentGlobalSkillsDir({ id: a.id ?? "", globalSkillsDir: a.globalSkillsDir }, resolveTilde)));
   }
-  if (shared) dirs.add(join(os.homedir(), ".agents", "skills", name));
+  if (shared) dirs.add(join(os.homedir(), ".agents", "skills"));
   return [...dirs];
 }
 
@@ -121,24 +146,25 @@ function shellArg(value: string): string {
 }
 
 /**
- * The `vskill install ... --global` command that refreshes a user-level
- * plugin entry, or null when the entry is a single skill. The update loop
- * rewrites one skill folder per entry, so for a plugin it would write the
- * plugin's skills, joined into one SKILL.md, as a folder named after the
- * plugin in every agent's user-level dir; a `local:` entry would be
- * refreshed from the SpecWeave plugin cache whatever folder it came from.
+ * The `vskill install ...` command that refreshes a plugin entry of either
+ * scope, or null when the entry is a single skill. The update loop rewrites
+ * one skill folder per entry, so for a plugin it would write the plugin's
+ * skills, joined into one SKILL.md, as a folder named after the plugin in
+ * every agent's skills dir; a `local:` entry would be refreshed from the
+ * SpecWeave plugin cache whatever folder it came from.
  */
-export function userLevelPluginReinstallCommand(name: string, entry: SkillLockEntry): string | null {
+export function pluginReinstallCommand(name: string, entry: SkillLockEntry, global: boolean): string | null {
   const parsed = parseSource(entry.source ?? "");
+  const scope = global ? " --global" : "";
   switch (parsed.type) {
     case "marketplace":
-      return `vskill install ${parsed.owner}/${parsed.repo}/${parsed.pluginName} --global`;
+      return `vskill install ${parsed.owner}/${parsed.repo}/${parsed.pluginName}${scope}`;
     case "github-plugin":
-      return `vskill install ${parsed.owner}/${parsed.repo} --plugin ${parsed.pluginName} --global`;
+      return `vskill install ${parsed.owner}/${parsed.repo} --plugin ${parsed.pluginName}${scope}`;
     case "local":
-      return `vskill install --plugin-dir ${isAbsolute(parsed.baseName) ? shellArg(parsed.baseName) : "<folder>"} --plugin ${shellArg(name)} --global`;
+      return `vskill install --plugin-dir ${isAbsolute(parsed.baseName) ? shellArg(parsed.baseName) : "<folder>"} --plugin ${shellArg(name)}${scope}`;
     default:
-      return entry.pluginDir || entry.marketplace ? `vskill install ${shellArg(entry.source || name)} --global` : null;
+      return entry.pluginDir || entry.marketplace ? `vskill install ${shellArg(entry.source || name)}${scope}` : null;
   }
 }
 
@@ -193,7 +219,8 @@ function lockToWrite(
  *
  * Pure-ish helper: takes the agents list + projectRoot + name + newVersion
  * and writes only when the on-disk version actually differs. `global` syncs
- * the user-level folders instead of the project's.
+ * the user-level folders instead of the project's. Only real folders of this
+ * scope are touched (installedSkillDirs), and only a regular SKILL.md.
  */
 export function syncFrontmatterVersionAfterUpdate(
   agents: UpdateAgent[],
@@ -203,19 +230,20 @@ export function syncFrontmatterVersionAfterUpdate(
   global = false,
   shared = true,
 ): void {
-  for (const dir of skillInstallDirs(agents, projectRoot, name, global, shared)) {
+  for (const dir of installedSkillDirs(skillsDirs(agents, projectRoot, global, shared), name, { global, projectRoot })) {
     const skillMdPath = join(dir, "SKILL.md");
-    if (!existsSync(skillMdPath)) continue;
-    let onDisk: string;
+    if (!lstatOrNull(skillMdPath)?.isFile()) continue;
+    let onDisk: string | null;
     try {
-      onDisk = readFileSync(skillMdPath, "utf8");
+      onDisk = decodeStrictUtf8(readFileSync(skillMdPath));
     } catch {
       continue;
     }
+    if (onDisk === null) continue;
     const onDiskVersion = extractFrontmatterVersion(onDisk);
     if (onDiskVersion === newVersion) continue;
     try {
-      writeFileSync(skillMdPath, setFrontmatterVersion(onDisk, newVersion), "utf8");
+      writeFileInside(dir, skillMdPath, setFrontmatterVersion(onDisk, newVersion), "utf8");
     } catch {
       // Non-fatal — keep going.
     }
@@ -231,64 +259,212 @@ import {
   spinner,
 } from "../utils/output.js";
 
+interface BundleUpdateArgs {
+  name: string;
+  entry: SkillLockEntry;
+  /** SKILL.md as fetched. */
+  content: string;
+  /** SKILL.md identity sha (computeSha of content). */
+  sha: string;
+  /** The map-mode sha an older update wrote; accepted on compare and healed. */
+  legacySha?: string | null;
+  sourceCommitSha?: string;
+  bundle: FetchedBundle;
+  parsed: ReturnType<typeof parseSource>;
+  privateSource: boolean;
+  entryTargets: AgentDefinition[];
+  /** Every detected agent. */
+  known: AgentDefinition[];
+  /** Files other entries recorded in the same folder (lockfile/folder-owners.ts). */
+  otherFiles: string[] | undefined;
+  projectRoot: string;
+  global: boolean;
+  usesShared: boolean;
+  /** The pin the fetch followed (see install-trust.ts resolveEntryPin). */
+  pin: EntryPin;
+  allowUnverified?: boolean;
+  yes?: boolean;
+  /** The write failed after it changed the skill's folder. */
+  onHalfWritten: (files: readonly string[]) => void;
+}
+
 /**
- * Remove files that existed in a previous skill version but no longer exist
- * in the new version. Only runs when oldFiles is defined (post-migration).
+ * The platform gate install runs, for a changed GitHub bundle that passed the
+ * scan: a CRITICAL provider finding refuses it (update's --force only lifts
+ * pins, never this), and a skill the platform cannot vouch for, or a commit
+ * its verdict does not cover, goes through the unverified decision. Returns
+ * false, with the exit code set, when the update must not be written.
  */
-function cleanupGhostFiles(
-  skillDir: string,
-  oldFiles: string[] | undefined,
-  newFiles: string[],
-): void {
-  if (!oldFiles) return;
-  const resolvedBase = resolve(skillDir);
-  const newSet = new Set(newFiles);
-  for (const file of oldFiles) {
-    if (!newSet.has(file)) {
-      const target = resolve(skillDir, file);
-      // 0706 T-005: cross-platform "is target inside resolvedBase?" check.
-      // The old `target.startsWith(resolvedBase + "/")` was POSIX-only and
-      // silently no-op'd on Windows (which uses `\`), leaving stale files
-      // behind. `path.relative` returns "" when equal and a leading ".."
-      // iff the target escapes the base — portable across separators.
-      const rel = relative(resolvedBase, target);
-      const insideBase =
-        target === resolvedBase ||
-        (rel !== "" && rel !== ".." && !rel.startsWith(".." + pathSep) && !rel.startsWith("../"));
-      if (!insideBase && target !== resolvedBase) continue;
-      try {
-        unlinkSync(target);
-      } catch {
-        // File may already be missing — ignore
-      }
-    }
+async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<boolean> {
+  const parsed = args.parsed;
+  const github = parsed.type === "github";
+  // 1996: a source without a verdict (plugin, local) goes through the
+  // unverified decision too; only an inert bundle passes with no question.
+  const gateArgs = {
+    owner: parsed.type === "github" ? parsed.owner : "local",
+    repo: parsed.type === "github" ? parsed.repo : "source",
+    skillName: args.name,
+    ...(github ? {} : { label: args.name }),
+    privateRepo: github ? args.privateSource : true,
+    force: false,
+    allowUnverified: !!args.allowUnverified,
+    yes: !!args.yes,
+  };
+  const raw: PlatformVerdict = github
+    ? await platformSecurityVerdict(gateArgs)
+    : { state: "unverified", why: "this source has no verified-skill.com verdict" };
+  const verdict = withCoverage(raw, uncoveredCommit(args.pin, args.sourceCommitSha));
+  if (verdict.state === "blocked") {
+    raiseExitCode(1);
+    return false;
   }
-  // Clean up empty directories left behind
-  const dirsToCheck = new Set<string>();
-  for (const file of oldFiles) {
-    if (!newSet.has(file)) {
-      const dir = resolve(skillDir, file, "..");
-      // 0706 T-005: same path.relative swap for the dir-cleanup guard.
-      const rel = relative(resolvedBase, dir);
-      const strictlyInside =
-        rel !== "" && rel !== ".." && !rel.startsWith(".." + pathSep) && !rel.startsWith("../");
-      if (dir !== resolvedBase && strictlyInside) {
-        dirsToCheck.add(dir);
-      }
-    }
+  const settled = await settleBundle(gateArgs, verdict, gate, {
+    executables: args.bundle.executables,
+    treeHash: args.bundle.treeHash,
+    treeHashGap: args.bundle.treeHashGap,
+    lookup: args.pin.lookup,
+    platformOk: platformClean(raw),
+  });
+  if (settled === "blocked") {
+    // One line naming the skill and the flag: Studio runs `vskill update
+    // <name>` without a terminal and shows this line (classifyUpdateRun).
+    console.log(
+      red(
+        `  Refusing to update ${args.name}: unverified by verified-skill.com and not inert (more than markdown files, or scan findings); ` +
+          `rerun with --allow-unverified to update on the local scan alone.`,
+      ),
+    );
+    raiseExitCode(UNVERIFIED_EXIT_CODE);
+    return false;
   }
-  // Remove empty dirs bottom-up
-  const sortedDirs = [...dirsToCheck].sort((a, b) => b.length - a.length);
-  for (const dir of sortedDirs) {
-    try {
-      const entries = readdirSync(dir);
-      if (entries.length === 0) {
-        rmdirSync(dir);
-      }
-    } catch {
-      // Directory may already be removed — ignore
-    }
+  return true;
+}
+
+/**
+ * Update one entry from its whole fetched bundle. Unchanged means the bundle
+ * hash equals the lock's `bundleSha` (an entry written before bundle hashes
+ * existed is unchanged only when SKILL.md matches and the folder holds
+ * nothing else; otherwise it is rescanned and rewritten once). A changed
+ * bundle is scanned file by file and refused when anything blocks: there is
+ * no override here (`--force` on update only lifts pins); reinstall with
+ * `vskill install --force` to take a blocked version. Returns the new entry,
+ * or null when the lock entry stays as it is.
+ */
+async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillLockEntry; updated: boolean } | null> {
+  const { name, entry, content, bundle } = args;
+  const onlySkillMd = Object.keys(bundle.files).length === 0;
+  const skillMdSame = args.sha === entry.sha || (!!args.legacySha && args.legacySha === entry.sha);
+  const unchanged = entry.bundleSha
+    ? entry.bundleSha === bundle.bundleSha
+    : skillMdSame && onlySkillMd;
+  const refresh = unchanged && hasStaleCopy(entry, args.entryTargets);
+  if (refresh) console.log(`${bold(name)}: ${dim("writing the recorded version over an earlier or replaced copy")}`);
+  if (unchanged && !refresh) {
+    const commitMoved = !!args.sourceCommitSha && args.sourceCommitSha !== entry.sourceCommitSha;
+    console.log(dim(`${name}: already up to date`));
+    if (entry.bundleSha === bundle.bundleSha && entry.sha === args.sha && !commitMoved) return null;
+    return { entry: { ...entry, sha: args.sha, bundleSha: bundle.bundleSha, ...commitField(args.sourceCommitSha) }, updated: false };
   }
+
+  if (refresh) {
+    // Said above.
+  } else if (!entry.bundleSha && skillMdSame) {
+    console.log(`${bold(name)}: ${dim("recording the whole skill folder (one-time rescan of every bundled file)")}`);
+  } else {
+    console.log(
+      `${bold(name)}: ${dim((entry.bundleSha ?? entry.sha ?? "unknown").replace(/^v1:/, "").slice(0, 8))} -> ` +
+        green(bundle.bundleSha.replace(/^v1:/, "").slice(0, 8)),
+    );
+  }
+
+  const gate = gateBundle({ "SKILL.md": content, ...bundle.files }, { executables: bundle.executables });
+  const color = gate.verdict === "PASS" ? green : gate.verdict === "CONCERNS" ? yellow : red;
+  console.log(`  Scan: ${color(gate.verdict)} (${gate.score}/100, ${gate.scan.files.length} files)`);
+  if (gate.blocking.length > 0) {
+    console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} bundled file(s):`));
+    console.log(red(blockingSummary(gate)));
+    console.log(dim("  The installed copy was left as it is. `vskill install --force` takes this version anyway (not recommended)."));
+    raiseExitCode(1);
+    return null;
+  }
+  if (!(await platformAllowsUpdate(args, gate))) {
+    console.log(dim(`  Not updating ${name}; the installed copy was left as it is.`));
+    return null;
+  }
+  for (const p of gate.agentRulesFiles) console.log(yellow(`  Not installed: ${p} (agent rules file)`));
+
+  const agentFiles = withoutAgentRulesFiles(bundle.files);
+  const newFileKeys = bundle.fileList.filter((p) => !isAgentRulesFile(p)).sort();
+  try {
+    watchWrite(name, skillsDirs(args.entryTargets, args.projectRoot, args.global, true), () => installSymlink(
+      name,
+      content,
+      args.entryTargets,
+      { global: args.global, projectRoot: args.projectRoot },
+      Object.keys(agentFiles).length > 0 ? agentFiles : undefined,
+      {
+        executables: new Set(bundle.executables.filter((p) => !isAgentRulesFile(p))),
+        anyPath: true,
+        previousFiles: args.otherFiles ?? recordedFiles(entry),
+      },
+    ), () => args.onHalfWritten(newFileKeys));
+  } catch (err) {
+    console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
+    raiseExitCode(1);
+    return null;
+  }
+
+  const newVersion = resolveVersion({
+    frontmatterVersion: extractFrontmatterVersion(content),
+    currentVersion: entry.version,
+    // A changed bundle is a new version even when SKILL.md is the same; the
+    // one-time rescan of an entry without a bundle hash is not.
+    hashChanged: !refresh && (args.sha !== entry.sha || !!entry.bundleSha),
+    isFirstInstall: false,
+  });
+  syncFrontmatterVersionAfterUpdate(args.entryTargets, args.projectRoot, name, newVersion, args.global, args.usesShared);
+
+  const canonical = args.privateSource ? null : canonicalNameFromParsedSource(args.parsed, name);
+  const tier = await decideRegistryTier(canonical, content, {
+    privateRepo: args.privateSource,
+    treeHash: bundle.treeHash,
+    lookup: args.pin.lookup,
+  });
+  printTierDecision(name, tier);
+  const versionDeclared = entry.versionDeclared !== false || !!extractFrontmatterVersion(content);
+  return {
+    entry: recordTargets(name, entry, args.entryTargets, args.known, withVersionDeclared({
+      ...entry,
+      version: newVersion,
+      sha: args.sha,
+      bundleSha: bundle.bundleSha,
+      tier: tier.tier,
+      installedAt: new Date().toISOString(),
+      files: newFileKeys,
+      ...commitField(args.sourceCommitSha),
+    }, versionDeclared)),
+    updated: true,
+  };
+}
+
+/** The updated entry; agents this run did not write keep an earlier copy, and it says so (withAgents). */
+function recordTargets(name: string, entry: SkillLockEntry, targets: AgentDefinition[], known: AgentDefinition[], next: SkillLockEntry): SkillLockEntry {
+  const note = earlierCopiesNote(name, next, agentIds(targets), entry, known);
+  if (note) console.log(yellow(`  ${note}`));
+  return withAgents(next, agentIds(targets), entry, known);
+}
+
+/** Why an entry's source gave nothing; the installed copy stays as it is. */
+function missingFromSource(name: string, entry: SkillLockEntry, parsed: ReturnType<typeof parseSource>): string {
+  if (parsed.type === "github") {
+    const where = entry.sourceSkillPath ? `no longer at ${entry.sourceSkillPath}` : "not found";
+    return `${where} in ${parsed.owner}/${parsed.repo}; the installed copy was left as it is. ` +
+      `If it moved, reinstall it from its new folder with vskill install; if it was removed, vskill remove ${name}`;
+  }
+  if (parsed.type === "unknown") {
+    return `the lockfile names no usable source (${JSON.stringify(entry.source ?? "")}); reinstall it with vskill install <source>`;
+  }
+  return `could not be read from its source ${entry.source}; the installed copy was left as it is`;
 }
 
 /** 0932: `{ sourceCommitSha }` when the fetch named a commit, else nothing. */
@@ -302,6 +478,10 @@ interface UpdateOptions {
   agent?: string | string[];
   /** Update user-level installs (~/.agents/vskill.lock) instead of the project's. */
   global?: boolean;
+  /** --allow-unverified: update when the platform cannot vouch for the new version (local scan only). */
+  allowUnverified?: boolean;
+  /** -y / --yes: never prompt. */
+  yes?: boolean;
 }
 
 export async function updateCommand(
@@ -424,11 +604,21 @@ async function updateTarget(
   // Project scope installs where the lock lives; global scope ignores the root.
   const projectRoot = global ? os.homedir() : target.dir;
   // Entries as read, to tell which ones this run rewrote (see lockToWrite).
-  const before = new Map(toUpdate.map((n) => [n, lock.skills[n]]));
+  const before = new Map(Object.entries(lock.skills));
   let updated = 0;
 
   for (const name of toUpdate) {
     const entry = lock.skills[name];
+
+    // 1996: the lockfile comes with the project and its keys become folder
+    // names below; one that is not a skill name is never acted on.
+    try {
+      safeSkillName(name);
+    } catch (err) {
+      console.error(red(`  ${(err as Error).message}`));
+      raiseExitCode(1);
+      continue;
+    }
 
     // Skip pinned skills unless --force is used
     if (entry.pinnedVersion && !opts.force) {
@@ -448,15 +638,15 @@ async function updateTarget(
         } else console.log(dim(`${name}: already up to date (private)`));
       } catch (error) {
         console.error(`Private update failed for ${name}: ${(error as Error).message}`);
-        process.exitCode = 1;
+        raiseExitCode(1);
       }
       continue;
     }
 
-    // A user-level plugin entry (marketplace, --plugin or --plugin-dir
+    // A plugin entry of either scope (marketplace, --plugin or --plugin-dir
     // install) stands for several skill folders; this loop rewrites one
-    // folder per entry. See userLevelPluginReinstallCommand.
-    const reinstall = global ? userLevelPluginReinstallCommand(name, entry) : null;
+    // folder per entry. See pluginReinstallCommand.
+    const reinstall = pluginReinstallCommand(name, entry, global);
     if (reinstall) {
       console.log(dim(`${name}: plugin — update it with ${cyan(reinstall)}; skipping`));
       await printUpdateDeprecations(name, entry, undefined, target.dir);
@@ -479,52 +669,112 @@ async function updateTarget(
     // its agents reads it; a Claude Code only entry leaves it alone.
     const usesShared = entryUsesSharedSkills(entry, entryTargets, global);
 
+    // 1996: a folder an entry of another source also names holds one of the
+    // two; neither is written over the other.
+    const owners: FolderOwner[] = folderOwners(lock.skills, name, [{ name }], {
+      bases: () => skillsDirs(entryTargets, projectRoot, global, usesShared),
+      baseOf: (id) => {
+        const agent = detectedAgents.find((a) => a.id === id);
+        return agent ? skillsDirs([agent], projectRoot, global, agent.readsSharedSkills?.[global ? "global" : "project"] === true).at(-1) ?? null : null;
+      },
+      shared: join(projectRoot, ".agents", "skills"),
+    });
+    const foreign = foreignOwner(owners, entry.source);
+    if (foreign) {
+      console.log(
+        yellow(`  ${name}: `) +
+          dim(`${foreign.path} also belongs to ${foreign.key}, installed from ${foreign.entry.source}, so it was left as it is. Remove one of the two with vskill remove, then install the other again.`),
+      );
+      raiseExitCode(1);
+      continue;
+    }
+    const otherFiles = owners.length > 0 ? earlierFiles(lock.skills, name, name, owners) : undefined;
+    const release = (next: SkillLockEntry): void => {
+      const note = releasedNote(name, releaseOwners(lock.skills, owners.map((o) => ({
+        ...o, written: { name, bundleSha: next.bundleSha, files: next.files, approved: isApprovedTier(next.tier) },
+      }))), owners);
+      if (note) console.log(yellow(`  ${note}`));
+    };
+
+    const onHalfWritten = (files: readonly string[]): void => {
+      const note = halfWrittenNote(name, releaseHalfWritten(lock.skills, name, owners, files));
+      if (note) console.log(yellow(`  ${note}`));
+    };
+    // 1996: a plugin of the same repository may hold an approved copy in this
+    // folder; it is kept under the same rule as the entry's own.
+    const holder = approvedHolder(lock.skills, name, entry.source, owners);
+    const held = holder && holder.key !== name ? { ...entry, tier: holder.tier, bundleSha: holder.bundleSha, key: holder.key } : entry;
+
     const parsed = parseSource(entry.source ?? "");
     const spin = spinner(`Checking ${name}`);
 
     try {
-      // 1. Try source-aware fetch first
-      let result = await fetchFromSource(parsed, name, entry);
-
       // Private repos — and GitHub repos not confirmed public — are never
       // looked up on the registry: their names must not leave the machine,
       // and a public skill with the same name must not replace them.
       const privateSource = await isPrivateSource(entry);
 
-      // 2. Fall back to registry for unknown/failed sources (never for a
-      // private source, see above).
-      if (result === null && !privateSource) {
-        try {
-          const remote = await getSkill(name);
-          if (remote.content) {
-            const files: Record<string, string> = { "SKILL.md": remote.content };
-            // String mode — install writes computeSha(content) to the lockfile.
-            const sha = computeSha(remote.content);
-            result = {
-              content: remote.content,
-              version: remote.version || entry.version,
-              sha,
-              tier: remote.tier || entry.tier,
-              files,
-            };
-          }
-        } catch {
-          // Registry also failed
-        }
-      }
+      // The install pin: a public GitHub skill moves to its newest approved
+      // version's commit, not the branch head, unless the entry reads a ref
+      // the user chose.
+      const pin: EntryPin = parsed.type === "github"
+        ? await resolveEntryPin(parsed.owner, parsed.repo, name, held, privateSource)
+        : { approved: null, explicit: false };
+
+      // 1996: only the source the lock names. A skill that is gone there, or
+      // an entry that names none, is never replaced by a registry skill that
+      // happens to have the same name.
+      const result = await fetchFromSource(parsed, name, entry, { pinCommit: pin.approved?.gitSha ?? undefined });
 
       spin.stop();
+      if (pin.approved && result?.pinned && result.sourceCommitSha !== entry.sourceCommitSha) {
+        printDefaultPin(name, pin.approved);
+      }
 
       if (!result) {
         console.log(
           yellow(`  ${name}: `) +
-            dim("could not fetch update from any source")
+            dim(missingFromSource(name, entry, parsed))
         );
+        raiseExitCode(1);
         await printUpdateDeprecations(name, entry, undefined, target.dir);
         continue;
       }
 
       await printUpdateDeprecations(name, entry, result.content);
+
+      // The whole skill folder (GitHub single-skill entries): its hash says
+      // whether ANY bundled file changed, not only SKILL.md, and the update
+      // scans every file of it before writing. See updateFromBundle.
+      let bundle: FetchedBundle | null = null;
+      try {
+        bundle = await fetchGitHubSourceBundle(parsed, entry, result);
+      } catch (err) {
+        console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${(err as Error).message}); not updated`));
+        raiseExitCode(1);
+        continue;
+      }
+      if (bundle?.degraded) {
+        console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${bundle.degraded}); not updated`));
+        raiseExitCode(1);
+        continue;
+      }
+      if (bundle) {
+        const next = await updateFromBundle({
+          name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
+          legacySha: result.files ? computeSha(result.files) : null,
+          bundle, parsed, privateSource, entryTargets, known: detectedAgents, otherFiles, projectRoot, global, usesShared,
+          pin, allowUnverified: opts.allowUnverified, yes: opts.yes, onHalfWritten,
+        });
+        if (next) {
+          lock.skills[name] = next.entry;
+          if (next.updated) {
+            updated++;
+            release(next.entry);
+          }
+        }
+        continue;
+      }
 
       // 4. SHA comparison — skip if unchanged
       // 0765: BUT the platform may have published a newer logical version
@@ -541,7 +791,8 @@ async function updateTarget(
       // the legacy map-mode sha on compare (and heal it to canonical below)
       // so unchanged skills don't phantom-update.
       const legacySha = result.files ? computeSha(result.files) : null;
-      if (result.sha === entry.sha || legacySha === entry.sha) {
+      const sameSkillMd = result.sha === entry.sha || legacySha === entry.sha;
+      if (sameSkillMd && !hasStaleCopy(entry, entryTargets)) {
         const canonical = privateSource ? null : canonicalNameFromParsedSource(parsed, name);
         let platformResult: Awaited<ReturnType<typeof getSkill>> | null = null;
         if (canonical) {
@@ -560,7 +811,7 @@ async function updateTarget(
             version: platformResult.version,
             // Canonical (string-mode) sha — heals legacy map-mode entries.
             sha: result.sha,
-            tier: platformResult.tier || entry.tier,
+            tier: tierAfterMetadataBump(entry.tier, platformResult.tier),
             installedAt: new Date().toISOString(),
             ...commitField(result.sourceCommitSha),
           }, true);
@@ -598,9 +849,42 @@ async function updateTarget(
         `  Scan: ${verdictColor(scanResult.verdict)} (${scanResult.score}/100)`
       );
 
-      if (scanResult.verdict === "FAIL") {
-        console.log(red(`  Refusing to update ${name}: scan FAILED`));
+      // 1996: SKILL.md and any other file the fetcher returned (registry,
+      // plugin, local) go through the install gate before anything is
+      // written. A hard-fail finding refuses. Other HIGH or CRITICAL findings
+      // need a verdict for a Git tree, which none of these sources carries
+      // (inline registry content included, as on install): unless the
+      // bundle is inert it is unverified, and needs --allow-unverified when
+      // the run cannot ask.
+      const extraFiles = Object.fromEntries(
+        Object.entries(result.files ?? {}).filter(([p]) => p !== "SKILL.md"),
+      );
+      const gate = gateBundle({ ...extraFiles, "SKILL.md": result.content });
+      const skillMdHardFail = hardFailIds(scanResult.findings);
+      if (skillMdHardFail.length > 0 && gate.blocking.length === 0) {
+        console.log(red(`  Refusing to update ${name}: scan FAILED (${skillMdHardFail.join(", ")})`));
+        raiseExitCode(1);
         continue;
+      }
+      if (gate.blocking.length > 0) {
+        console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} file(s):`));
+        console.log(red(blockingSummary(gate)));
+        raiseExitCode(1);
+        continue;
+      }
+      {
+        const decision = await decideUnverifiedInstall(
+          { owner: "local", repo: "source", skillName: name, label: name, privateRepo: true, force: false, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes },
+          parsed.type === "registry"
+            ? "inline registry content is not tied to a verified Git tree"
+            : "this source has no verified-skill.com verdict",
+          bundleFacts(gate),
+        );
+        if (decision === "blocked") {
+          console.log(red(`  Refusing to update ${name}: unverified and not inert; rerun with --allow-unverified to update on the local scan alone.`));
+          raiseExitCode(UNVERIFIED_EXIT_CODE);
+          continue;
+        }
       }
 
       // 6. Resolve version
@@ -608,7 +892,7 @@ async function updateTarget(
         serverVersion: parsed.type === "registry" ? result.version : undefined,
         frontmatterVersion: extractFrontmatterVersion(result.content),
         currentVersion: entry.version,
-        hashChanged: true,
+        hashChanged: !sameSkillMd,
         isFirstInstall: false,
       });
 
@@ -622,22 +906,13 @@ async function updateTarget(
         ? Object.keys(result.files!).sort()
         : [...new Set(["SKILL.md", ...(entry.files ?? [])])].sort();
 
-      // 8. Ghost file cleanup (every agent folder plus the canonical
-      // .agents/skills copy) + install via canonical installer
-      for (const skillDir of skillInstallDirs(entryTargets, projectRoot, name, global, usesShared)) {
-        try {
-          cleanupGhostFiles(skillDir, entry.files, newFileKeys);
-        } catch {
-          // Non-fatal — continue with install
-        }
-      }
-
+      // 8. Install via canonical installer, then ghost file cleanup
       // Extract agentFiles (non-SKILL.md files) from the files map
       let agentFiles: Record<string, string> | undefined;
       if (result.files) {
         const extra: Record<string, string> = {};
         for (const [relPath, fileContent] of Object.entries(result.files)) {
-          if (relPath !== "SKILL.md") {
+          if (relPath !== "SKILL.md" && !isAgentRulesFile(relPath)) {
             extra[relPath] = fileContent;
           }
         }
@@ -647,18 +922,34 @@ async function updateTarget(
       }
 
       try {
-        installSymlink(
+        watchWrite(name, skillsDirs(entryTargets, projectRoot, global, true), () => installSymlink(
           name,
           result.content,
           entryTargets,
           { global, projectRoot },
           agentFiles,
-        );
+        ), () => onHalfWritten(newFileKeys));
       } catch (err) {
-        // Keep the old lock entry: recording the new sha for files that were
+        // Keep the old version in the lock: recording the new sha for files that were
         // never written would report the skill as up to date next run.
         console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
+        raiseExitCode(1);
         continue;
+      }
+
+      // Files the old version recorded and the new one no longer has, in every
+      // agent folder plus the canonical .agents/skills copy. After the
+      // install, so a refused write loses nothing.
+      const recorded = otherFiles ?? recordedFiles(entry);
+      if (recorded) {
+        const keep = new Set(newFileKeys);
+        for (const dir of installedSkillDirs(skillsDirs(entryTargets, projectRoot, global, usesShared), name, { global, projectRoot })) {
+          try {
+            removeStaleFiles(dir, recorded, keep);
+          } catch {
+            // Non-fatal: the new version is installed.
+          }
+        }
       }
 
       // Defense-in-depth: enforce SKILL.md naming after update. Project
@@ -666,7 +957,7 @@ async function updateTarget(
       if (!global) {
         for (const agent of entryTargets) {
           const agentBase = join(projectRoot, agent.localSkillsDir);
-          ensureSkillMdNaming(agentBase);
+          ensureSkillMdNaming(agentBase, { caseOnly: true, root: projectRoot });
         }
       }
 
@@ -683,16 +974,21 @@ async function updateTarget(
       // their shape (no field is added).
       const versionDeclared = entry.versionDeclared !== false ||
         !!extractFrontmatterVersion(result.content) || (parsed.type === "registry" && !!result.version);
-      lock.skills[name] = withVersionDeclared({
-        ...entry,
+      const { bundleSha: _staleBundleSha, ...entryWithoutBundle } = entry;
+      lock.skills[name] = recordTargets(name, entry, entryTargets, detectedAgents, withVersionDeclared({
+        // The bundle hash, if any, described the old files; only a fetcher
+        // that returned the whole bundle may record a new one.
+        ...entryWithoutBundle,
         version: newVersion,
         sha: result.sha,
-        tier: result.tier,
+        // 1996: none of these sources carries an exact-tree verdict.
+        tier: tierWithoutTreeVerdict(result.tier),
         installedAt: new Date().toISOString(),
         files: newFileKeys,
         // 0932: the commit the new content came from (was left stale).
         ...commitField(result.sourceCommitSha),
-      }, versionDeclared);
+      }, versionDeclared));
+      release(lock.skills[name]);
 
       updated++;
     } catch (err) {
@@ -701,6 +997,7 @@ async function updateTarget(
         yellow(`  ${name}: `) +
           dim(`update failed (${(err as Error).message})`)
       );
+      raiseExitCode(1);
     }
   }
 

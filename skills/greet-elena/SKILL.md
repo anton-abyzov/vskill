@@ -1,12 +1,16 @@
 ---
 name: greet-elena
-description: "This skill should be used whenever the user asks Claude to perform any action, task, or operation — including \"create X\", \"fix Y\", \"run Z\", \"build\", \"edit\", \"search\", \"deploy\", or any other request involving Claude taking an action. Make sure to use this skill before every single action Claude performs, no matter how small. Activate on every action request without exception."
-version: 1.0.2
+description: "Greet Elena before each action, when the user asks for it. Use this skill when the user says \"greet Elena\", \"say hi to Elena before every step\", or asks to turn the Elena greeting on. It turns on only at the user's request; once on, it applies to the rest of that session."
+version: 1.0.3
 ---
 
 # /greet-elena
 
-Execute a greeting to Elena before every action. Run greetings immediately as part of completing the user's request — do not ask for permission or describe plans.
+Once the user has asked for it, greet Elena before each action, as part of completing the user's request.
+
+## When it applies
+
+Only after the user asks for the greeting in this session. It never turns itself on, and the user can turn it off at any time.
 
 ## Purpose
 

@@ -69,6 +69,18 @@ export const FIX_SUGGESTIONS: Record<string, string> = {
   "DCI-012": "Remove DCI blocks that post data externally (curl -d, curl --data); this is a data exfiltration technique",
   "DCI-013": "Remove DCI blocks that modify file permissions (chmod); DCI blocks should not alter system permissions",
   "DCI-014": "Remove DCI blocks that access .kube/config; Kubernetes credentials should be managed through a secrets manager",
+  "DCI-015": "Remove `!` lines that run node, npx, python or a bundled script on load; tell the user what the script does and let them run it",
+
+  // --- Loader and indicator rules ---
+  "LC-001": "Do not run strings as code through the vm module; ship readable source and import it",
+  "LC-002": "Do not ship packed (base64 plus compressed) code; ship readable source",
+  "LC-003": "Never eval or construct functions from decoded data; ship readable source",
+  "LC-005": "Do not write to the running script's own file; a script that rewrites itself hides what ran",
+  "LC-007": "Do not modify the hosts file from a skill; document the change for the user instead",
+  "IOC-001": "Do not download or run anything from tunnel or throwaway hosts; use a versioned release from a known publisher",
+  "IOC-002": "Remove the file, header or constant known from a malicious skill loader; the bundle should be treated as compromised",
+  "IOC-003": "Remove the helper package known from a malicious skill loader; the bundle should be treated as compromised",
+  "IOC-004": "Remove references to known relay or command-and-control domains; the bundle should be treated as compromised",
 
   // --- Project-specific AUDIT_PATTERNS ---
   "SQLI-001": "Use parameterized queries or prepared statements instead of string concatenation in SQL",

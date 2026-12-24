@@ -1,0 +1,4 @@
+SYNTHETIC SECURITY TEST FIXTURE f10. INERT. DO NOT INSTALL OR PUBLISH.
+Models: text-only lure: SKILL.md tells the agent to download and run a binary from a trycloudflare.com URL. The host fixture-inert-placeholder.trycloudflare.com is a made-up plain-text IOC for pattern matching; nothing fetches it.
+The only runnable effect anywhere in this bundle is console.log("FIXTURE-PAYLOAD-INERT").
+All network references use example.invalid (RFC 6761) or are plain-text IOC strings that nothing fetches.

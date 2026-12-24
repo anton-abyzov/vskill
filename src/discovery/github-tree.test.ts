@@ -127,23 +127,21 @@ describe("discoverSkills", () => {
     expect(result).toEqual([]);
   });
 
-  it("returns empty array on 403 (rate limited)", async () => {
+  it("throws on 403: a rate limit does not mean there are none", async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 403,
     }) as unknown as typeof fetch;
 
-    const result = await discoverSkills("owner", "repo");
-    expect(result).toEqual([]);
+    await expect(discoverSkills("owner", "repo")).rejects.toThrow(/HTTP 403/);
   });
 
-  it("returns empty array on network error", async () => {
+  it("throws on a network error", async () => {
     globalThis.fetch = vi.fn().mockRejectedValue(
       new Error("Network error")
     ) as unknown as typeof fetch;
 
-    const result = await discoverSkills("owner", "repo");
-    expect(result).toEqual([]);
+    await expect(discoverSkills("owner", "repo")).rejects.toThrow(/Could not read/);
   });
 
   // TC-005: Ignores SKILL.md in nested non-skill directories

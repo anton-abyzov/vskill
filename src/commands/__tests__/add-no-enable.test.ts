@@ -102,6 +102,13 @@ describe("enableAfterInstall", () => {
     expect(r.pluginId).toBe("foo@m");
   });
 
+  it("1996: says the host installs plugin hooks and MCP servers unchecked", () => {
+    enableAfterInstall("foo", ENTRY_MARKETPLACE, { enable: true });
+    const out = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(out).toContain("hooks and MCP servers are installed by the agent host");
+    expect(out).toContain("were not checked by this scan");
+  });
+
   it("AC-US1-02: --no-enable (enable === false) -> no subprocess; returns invoked=false", () => {
     const r = enableAfterInstall("foo", ENTRY_MARKETPLACE, { enable: false });
     expect(mockClaudePluginInstall).not.toHaveBeenCalled();
@@ -166,7 +173,7 @@ describe("rollbackInstall", () => {
     expect(mockRmSync).toHaveBeenCalled();
     const removed = mockRmSync.mock.calls.map((c) => c[0] as string).join("\n");
     expect(removed).toMatch(/foo$/);
-    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo");
+    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo", expect.any(String));
   });
 
   it("is best-effort: a single rm failure does not suppress lockfile removal", () => {
@@ -174,6 +181,6 @@ describe("rollbackInstall", () => {
       throw new Error("permission denied");
     });
     expect(() => rollbackInstall("foo", [CLAUDE_AGENT], {})).not.toThrow();
-    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo");
+    expect(mockRemoveSkillFromLock).toHaveBeenCalledWith("foo", expect.any(String));
   });
 });

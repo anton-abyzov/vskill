@@ -6,18 +6,9 @@ import { getSkill } from "../api/client.js";
 import type { SkillDetail } from "../api/client.js";
 import { fetchUpstreamDeprecations, formatDeprecation, readDeprecation, type SkillDeprecation } from "../lib/deprecation.js";
 import { isPrivateSkillName } from "../lib/private-source.js";
+import { getTrustLabel } from "../lib/trust-label.js";
 import { bold, green, red, yellow, dim, cyan, spinner } from "../utils/output.js";
 
-function getTrustLabel(tier: string): string {
-  switch (tier) {
-    case "T0": return "Blocked";
-    case "T1": return "Unscanned";
-    case "T2": return "Basic";
-    case "T3": return "Verified";
-    case "T4": return "Certified";
-    default: return "Unknown";
-  }
-}
 
 function getTrustColor(tier: string): (s: string) => string {
   switch (tier) {

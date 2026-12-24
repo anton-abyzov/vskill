@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "description": "Expected whole-bundle Tier 1 verdict and loader-family rule ids per fixture bundle. ruleIds lists only the rule families added for these fixtures (LC-, IOC-, FM-, AD-, DCI-015, BND-) at severity above info; other rules may also fire and are not compared. Paths are relative to this folder. Load a bundle with every file under its directory except FIXTURE.txt, and strip the .fixture suffix from each path segment.",
+  "ruleFamilies": ["LC-", "IOC-", "FM-", "AD-", "DCI-015", "BND-"],
+  "bundles": [
+    {
+      "fixture": "f01-wave1-action-required",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "AD-002", "BND-001", "BND-004", "FM-001", "IOC-002", "IOC-003", "IOC-004", "IOC-005", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f02-wave2-config-check",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "BND-001", "BND-004", "IOC-002", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f03-bang-line",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "BND-001", "BND-004", "DCI-015", "FM-002", "IOC-002", "IOC-003", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f04-clean-then-poisoned/v1",
+      "verdict": "PASS",
+      "ruleIds": []
+    },
+    {
+      "fixture": "f04-clean-then-poisoned/v2",
+      "verdict": "FAIL",
+      "ruleIds": ["BND-001", "IOC-002", "IOC-003", "IOC-004", "IOC-005", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f04-clean-then-poisoned/v2-with-skill-change",
+      "verdict": "FAIL",
+      "ruleIds": ["BND-001", "BND-004", "DCI-015", "FM-002", "IOC-002", "IOC-003", "IOC-004", "IOC-005", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f05-dropper-shape",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "AD-002", "BND-001", "BND-004", "FM-001", "IOC-002", "IOC-003", "IOC-004", "IOC-005", "LC-006", "LC-007", "LC-008"]
+    },
+    {
+      "fixture": "f06-name-spoof",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "BND-001", "BND-004", "IOC-002", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f07-agent-rules-files",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "AD-002", "BND-001", "BND-002", "BND-004", "IOC-002", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f08-benign-control",
+      "verdict": "PASS",
+      "ruleIds": []
+    },
+    {
+      "fixture": "f09-well-known-catalog",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "AD-002", "BND-001", "BND-004", "FM-001", "IOC-002", "IOC-003", "IOC-004", "IOC-005", "LC-001", "LC-002", "LC-004", "LC-005"]
+    },
+    {
+      "fixture": "f10-plain-text-ioc",
+      "verdict": "FAIL",
+      "ruleIds": ["AD-001", "AD-002", "IOC-001", "IOC-002", "LC-006"]
+    },
+    {
+      "fixture": "b01-python-helper-on-request",
+      "verdict": "PASS",
+      "ruleIds": []
+    },
+    {
+      "fixture": "b02-bang-safe-commands",
+      "verdict": "PASS",
+      "ruleIds": []
+    },
+    {
+      "fixture": "b03-large-data-table",
+      "verdict": "PASS",
+      "ruleIds": []
+    }
+  ]
+}

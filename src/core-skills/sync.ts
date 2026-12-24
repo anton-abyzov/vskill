@@ -2,6 +2,7 @@
 // Core Skills Sync — copy sw:* skills to all detected agents during init
 // ---------------------------------------------------------------------------
 
+import { strictText } from "../shared/strict-text.js";
 import {
   readdirSync,
   readFileSync,
@@ -96,17 +97,14 @@ function readSkillFiles(
   const skillMdPath = join(skillDir, "SKILL.md");
   if (!existsSync(skillMdPath)) return null;
 
-  const content = readFileSync(skillMdPath, "utf-8");
+  const content = strictText(readFileSync(skillMdPath), skillMdPath);
   const agentFiles: Record<string, string> = {};
 
   const agentsDir = join(skillDir, "agents");
   if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
     for (const file of readdirSync(agentsDir)) {
       if (file.endsWith(".md")) {
-        agentFiles[`agents/${file}`] = readFileSync(
-          join(agentsDir, file),
-          "utf-8",
-        );
+        agentFiles[`agents/${file}`] = strictText(readFileSync(join(agentsDir, file)), file);
       }
     }
   }
@@ -133,12 +131,15 @@ export function listCoreSkills(sourceDir: string): string[] {
  * Claude Code is included because it reads project-local .claude/skills/ too,
  * and the plugin cache is only available when Claude Code CLI is installed.
  *
- * Returns the number of skills synced.
+ * Returns the number of skills synced. 1996: a skill that could not be read
+ * or written is reported to `onSkipped` with the reason, never dropped in silence.
  */
 export function syncCoreSkills(
   agents: AgentDefinition[],
   projectRoot: string,
   coreSkillsDir: string,
+  onSkipped: (skillName: string, reason: string) => void = (skillName, reason) =>
+    console.error(`Skipped core skill ${skillName}: ${reason}`),
 ): number {
   if (agents.length === 0) return 0;
 
@@ -146,11 +147,10 @@ export function syncCoreSkills(
   let synced = 0;
 
   for (const skillName of skillNames) {
-    const skill = readSkillFiles(join(coreSkillsDir, skillName));
-    if (!skill) continue;
-
-    const namespacedName = join("sw", skillName);
+    const namespacedName = `sw/${skillName}`; // "/" on every platform: installSymlink refuses a backslash
     try {
+      const skill = readSkillFiles(join(coreSkillsDir, skillName));
+      if (!skill) continue;
       installSymlink(
         namespacedName,
         skill.content,
@@ -161,8 +161,8 @@ export function syncCoreSkills(
           : undefined,
       );
       synced++;
-    } catch {
-      // Non-fatal — skip this skill and continue
+    } catch (err) {
+      onSkipped(skillName, err instanceof Error ? err.message : String(err));
     }
   }
 

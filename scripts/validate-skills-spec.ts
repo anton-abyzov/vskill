@@ -46,9 +46,11 @@ const EXCLUDE_DIRS = new Set([
   "test-results",
   "coverage",
 ]);
-// Fixtures that intentionally demonstrate the non-compliant "before" shape.
+// Fixtures that intentionally demonstrate the non-compliant "before" shape,
+// and scanner fixtures that model hostile skills on purpose.
 const EXCLUDE_PATH_SUBSTRINGS = [
   `__tests__${sep}fixtures`,
+  `${sep}__fixtures__${sep}`,
 ];
 
 /**

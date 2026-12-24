@@ -6,16 +6,14 @@
 // implementation without creating a commands/ → studio/ dependency.
 // ---------------------------------------------------------------------------
 
-import {
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  copyFileSync,
-  statSync,
-  readdirSync,
-} from "node:fs";
-import { join, basename } from "node:path";
+import { chmodSync, rmSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
+import { readLocalBundle } from "./local-bundle.js";
+import { assertRealDirs, ensureRealDirs, writeFileInside } from "../installer/real-dirs.js";
+import { pathCollision, UnsafePathError } from "../installer/safe-segment.js";
+import { NotTextError } from "./strict-text.js";
 
 /**
  * Returns true for .md files that should NOT be installed into an agent's
@@ -47,57 +45,124 @@ export function shouldSkipFromCommands(relPath: string): boolean {
   return false;
 }
 
-/** Skip-list of .md files that are documentation, not skill content. */
-const COPY_SKIP_MD = new Set(["README.md", "CHANGELOG.md", "LICENSE.md", "FRESHNESS.md", "PLUGIN.md"]);
+/** True for an agent rules file (CLAUDE.md, AGENTS.md, .cursorrules, ...); never copied out of a skill. */
+export { isAgentRulesFile };
 
-/**
- * Check if a .md file inside a plugin should be promoted to SKILL.md.
- * Returns true when the file is likely skill content (not documentation, not inside agents/).
- */
-export function isSkillMdCandidate(entry: string, relPath: string): boolean {
-  if (!entry.endsWith(".md")) return false;
-  if (entry === "SKILL.md") return false;
-  if (COPY_SKIP_MD.has(entry)) return false;
-  const parts = relPath.split("/");
-  // Don't promote files inside agents/ subdirectories — those are agent templates
-  if (parts.some((p) => p === "agents")) return false;
-  // Don't promote files from commands/ — those are slash commands, not skill content
-  if (parts.some((p) => p === "commands")) return false;
-  return true;
+export interface PluginWriteOptions {
+  /** Folder name of the source plugin: the skill name of a root SKILL.md. */
+  sourceName: string;
+  /** Source-relative paths written with an exec bit; every other file gets 0644. */
+  executables?: readonly string[];
+  /**
+   * The project root, or the skills folder targetDir sits in: every folder
+   * between the two must be real. Without it, targetDir itself must not be a link.
+   */
+  root?: string;
+  /** Delete what is at targetDir first, once every check passed. A link there is unlinked, never followed. */
+  replace?: boolean;
+  /** Called before the first change at targetDir, once every check passed. */
+  onWrite?: () => void;
 }
 
-export function copyPluginFiltered(sourceDir: string, targetDir: string, relBase = ""): void {
-  mkdirSync(targetDir, { recursive: true });
-  const entries = readdirSync(sourceDir);
-  for (const entry of entries) {
-    // 0809: Drop vskill-internal sidecars at any directory level. Sidecar
-    // provenance is re-derived by transfer() at copy time; never propagated
-    // by file copy.
+/** One file of a plugin copy: where it comes from and where it lands. */
+interface PlannedFile {
+  /** Path in the source plugin. */
+  source: string;
+  /** Path relative to targetDir. */
+  rel: string;
+  content: string | Uint8Array;
+}
+
+/**
+ * What writePluginFiltered writes for `files`, touching nothing. Throws
+ * NotTextError when a SKILL.md or a commands/*.md is not UTF-8 text: the
+ * gate cannot read it as the text an agent would.
+ */
+export function planPluginFiles(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string): PlannedFile[] {
+  const root = resolve(targetDir);
+  const plan: PlannedFile[] = [];
+  for (const [relPath, content] of Object.entries(files)) {
+    const parts = relPath.split("/");
+    const entry = parts[parts.length - 1];
+    const dirs = parts.slice(0, -1);
+    if (parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\"))) continue;
     if (entry === ".vskill-source.json" || entry === ".vskill-meta.json") continue;
-    const relPath = relBase ? `${relBase}/${entry}` : entry;
-    const sourcePath = join(sourceDir, entry);
-    const stat = statSync(sourcePath);
-    if (stat.isDirectory()) {
-      // Flatten: root-level commands/ and skills/ merge into the parent target dir
-      const isFlattened = !relBase && (entry === "commands" || entry === "skills");
-      let nextTargetDir = isFlattened ? targetDir : join(targetDir, entry);
-      // Prevent double-nesting: when inside a flattened skills/ directory and
-      // a skill subdirectory has the same name as the target directory
-      // (e.g., single-skill plugin where pluginName == skillName),
-      // merge into the target instead of creating a redundant nested directory.
-      const inFlattenedSkills = relBase === "skills";
-      if (inFlattenedSkills && entry === basename(targetDir)) {
-        nextTargetDir = targetDir;
-      }
-      copyPluginFiltered(sourcePath, nextTargetDir, relPath);
-    } else if (stat.isFile() && !shouldSkipFromCommands(relPath)) {
-      if (entry === "SKILL.md" || isSkillMdCandidate(entry, relPath)) {
-        const raw = readFileSync(sourcePath, "utf-8");
-        const skillName = basename(relBase || sourceDir);
-        writeFileSync(join(targetDir, "SKILL.md"), ensureFrontmatter(raw, skillName), "utf-8");
-      } else {
-        copyFileSync(sourcePath, join(targetDir, entry));
-      }
-    }
+    if (shouldSkipFromCommands(relPath) || isAgentRulesFile(relPath)) continue;
+    if (typeof content !== "string" && (entry === "SKILL.md" || isCommandFile(relPath))) throw new NotTextError(relPath);
+    // Flatten: root-level commands/ and skills/ merge into the target dir. A
+    // skill folder under skills/ named like the target merges too (no
+    // plugin/plugin/SKILL.md for a single-skill plugin).
+    const out = dirs.filter((d, i) =>
+      !(i === 0 && (d === "commands" || d === "skills")) &&
+      !(i === 1 && dirs[0] === "skills" && d === basename(targetDir)));
+    const rel = [...out, entry].join("/");
+    if (!resolve(targetDir, rel).startsWith(root + sep)) continue;
+    plan.push({ source: relPath, rel, content });
   }
+  // 1996: merging commands/ and skills/ must not let one file replace another.
+  const byRel = new Map<string, PlannedFile>();
+  for (const f of plan) {
+    const same = byRel.get(f.rel);
+    if (same && !Buffer.from(same.content).equals(Buffer.from(f.content))) {
+      throw new UnsafePathError(`Refusing to write ${same.source} and ${f.source} to one file ${f.rel}.`);
+    }
+    byRel.set(f.rel, f);
+  }
+  const clash = pathCollision(byRel.keys());
+  if (clash) throw new UnsafePathError(`Refusing to write ${clash[0]} and ${clash[1]}: they collide on a case-insensitive filesystem.`);
+  return plan;
+}
+
+function isCommandFile(relPath: string): boolean {
+  return relPath.startsWith("commands/") && relPath.endsWith(".md");
+}
+
+/** True when a plan holds at least one SKILL.md or commands/*.md: something an agent loads. */
+export function hasSkillOrCommand(plan: readonly PlannedFile[]): boolean {
+  return plan.some((f) => f.source === "SKILL.md" || f.source.endsWith("/SKILL.md") || isCommandFile(f.source));
+}
+
+/**
+ * Write a plugin's files into an agent's skills folder. `files` is the map
+ * the install gate scanned (shared/local-bundle.ts readLocalBundle): the
+ * only source of what is written, so a file the gate never received cannot
+ * land on disk. Root commands/ and skills/ merge into targetDir. Only a file
+ * named SKILL.md becomes SKILL.md (with front matter ensured); no other
+ * markdown file is ever promoted. Agent rules files and plugin-internal
+ * markdown are never written. Everything is checked before the first
+ * change. Returns the paths written, relative to targetDir, sorted.
+ */
+export function writePluginFiltered(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string, opts: PluginWriteOptions): string[] {
+  const plan = planPluginFiles(files, targetDir);
+  const root = opts.root ?? dirname(targetDir);
+  if (opts.replace) {
+    assertRealDirs(root, dirname(targetDir));
+    opts.onWrite?.();
+    rmSync(targetDir, { recursive: true, force: true });
+  }
+  ensureRealDirs(root, targetDir);
+  opts.onWrite?.();
+  const exec = new Set(opts.executables ?? []);
+  for (const { source, rel, content } of plan) {
+    const dest = join(targetDir, rel);
+    // No linked folder between targetDir and the file; a link at the file is replaced.
+    if (typeof content === "string" && basename(rel) === "SKILL.md") {
+      const dirs = source.split("/").slice(0, -1);
+      writeFileInside(targetDir, dest, ensureFrontmatter(content, dirs[dirs.length - 1] ?? opts.sourceName), "utf-8");
+    } else {
+      writeFileInside(targetDir, dest, content);
+    }
+    chmodSync(dest, exec.has(source) ? 0o755 : 0o644);
+  }
+  return [...new Set(plan.map((f) => f.rel))].sort();
+}
+
+/**
+ * Copy a plugin folder into an agent's skills folder: read it once
+ * (readLocalBundle: no symbolic links, no version control folders) and
+ * write that map (writePluginFiltered).
+ */
+export function copyPluginFiltered(sourceDir: string, targetDir: string, opts: Pick<PluginWriteOptions, "root" | "replace"> = {}): void {
+  const bundle = readLocalBundle(sourceDir);
+  writePluginFiltered(bundle.files, targetDir, { sourceName: basename(sourceDir), executables: bundle.executables, ...opts });
 }

@@ -3,8 +3,10 @@
 // ---------------------------------------------------------------------------
 
 import { yellow } from "../utils/output.js";
+import { unsafeSegment } from "../installer/safe-segment.js";
 import { createGitHubFetch, githubFetch } from "../lib/github-fetch.js";
-import { recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
+import { GitHubReadError, gitHubReadError, rawFileUrl } from "../lib/github-read.js";
+import { getRepoVisibility, recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
 
 // ---- Rate-limit warning (deduplicated per CLI invocation) -----------------
 
@@ -63,6 +65,8 @@ export interface GitHubDiscoveryOptions {
   fetchImpl?: typeof fetch;
   /** 0932: list the tree at this ref (a commit sha) instead of the default branch. */
   ref?: string;
+  /** 1996: called with each refused skill folder (GitHubDiscoveryResult.refused). */
+  onRefused?: (name: string, path: string) => void;
   /** 0932: false skips the per-skill SKILL.md reads that fill `description`. */
   descriptions?: boolean;
 }
@@ -70,6 +74,8 @@ export interface GitHubDiscoveryOptions {
 export interface GitHubDiscoveryResult {
   skills: DiscoveredSkill[];
   error?: GitHubDiscoveryFailure;
+  /** 1996: skill folders whose name is not one safe path segment; never in `skills`. */
+  refused?: Array<{ name: string; path: string }>;
 }
 
 function hasOwn<K extends PropertyKey>(obj: object, key: K): obj is Record<K, unknown> {
@@ -190,6 +196,8 @@ function fetchRepoMeta(owner: string, repo: string, options?: GitHubDiscoveryOpt
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { default_branch?: string; private?: boolean; visibility?: string };
         recordRepoVisibility(owner, repo, data);
+        // 1996: a record that does not say whether the repo is public is no answer.
+        if (getRepoVisibility(`${owner}/${repo}`) === "unknown") recordRepoVisibilityFailure(owner, repo, "unavailable");
         return { status: res.status, defaultBranch: data.default_branch || undefined };
       }
       // 404 means private (or gone) and stays unknown. A rate limit or an
@@ -199,6 +207,9 @@ function fetchRepoMeta(owner: string, repo: string, options?: GitHubDiscoveryOpt
         recordRepoVisibilityFailure(owner, repo, "rate_limited");
       } else if (classifyGitHubFailure(res).code === "transient") {
         recordRepoVisibilityFailure(owner, repo, "unavailable");
+      } else if (res.status !== 404) {
+        // 1996: a refusal does not say the repo is private or gone.
+        recordRepoVisibilityFailure(owner, repo, "refused");
       }
       return { status: res.status };
     } catch {
@@ -391,7 +402,9 @@ export async function fetchGitHubFileText(
  * After discovery, fetches content for each skill in parallel (3s timeout)
  * to populate the `description` field.
  *
- * Returns empty array on any API error (caller falls back to single-skill fetch).
+ * Returns an empty array when the repo or ref is not there (404), so the caller
+ * falls back to a single-skill fetch. 1996: any other failure throws
+ * GitHubReadError; a rate limit or an outage does not mean "no skills".
  */
 export async function discoverSkills(
   owner: string,
@@ -399,6 +412,13 @@ export async function discoverSkills(
   options?: GitHubDiscoveryOptions,
 ): Promise<DiscoveredSkill[]> {
   const result = await discoverSkillsDetailed(owner, repo, options);
+  if (result.error && result.error.code !== "missing") {
+    const what = `the file listing of ${owner}/${repo}`;
+    const { code, status, message } = result.error;
+    if (status === undefined) throw new GitHubReadError(`Could not read ${what}: ${message}`);
+    throw gitHubReadError({ status, headers: new Headers(code === "rate_limited" ? { "x-ratelimit-remaining": "0" } : {}) }, what);
+  }
+  for (const r of result.refused ?? []) options?.onRefused?.(r.name, r.path);
   return result.skills;
 }
 
@@ -408,7 +428,7 @@ export async function discoverSkillsDetailed(
   options?: GitHubDiscoveryOptions,
 ): Promise<GitHubDiscoveryResult> {
   const branch = options?.ref || (await getDefaultBranch(owner, repo, options));
-  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
+  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
 
   let tree: Array<{ path: string; type: string }>;
   try {
@@ -417,8 +437,19 @@ export async function discoverSkillsDetailed(
       warnRateLimitOnce(res);
       return { skills: [], error: classifyGitHubFailure(res) };
     }
-    const data = (await res.json()) as { tree?: unknown };
-    if (!Array.isArray(data?.tree)) return { skills: [] };
+    const data = (await res.json()) as { tree?: unknown; truncated?: unknown };
+    // 1996: a listing that is missing or cut short says nothing about which
+    // skills the repository holds.
+    if (!Array.isArray(data?.tree) || data.truncated === true) {
+      const why = data?.truncated === true ? "GitHub truncated it, the repository has too many files" : "GitHub returned no file listing";
+      return {
+        skills: [],
+        error: {
+          code: "transient",
+          message: `${why}. Install one skill by its folder: https://github.com/${owner}/${repo}/tree/<branch>/<path to the skill folder>`,
+        },
+      };
+    }
     tree = data.tree as Array<{ path: string; type: string }>;
   } catch {
     return {
@@ -430,7 +461,30 @@ export async function discoverSkillsDetailed(
     };
   }
 
-  const skills: DiscoveredSkill[] = [];
+  let skills: DiscoveredSkill[] = [];
+  // 1996: one name found in several layouts is the skill of the layout that
+  // ranks highest, whatever the listing order; the others are left out. Two
+  // plugins may each hold a skill of one name: both stay, and the installer
+  // refuses to put them in one folder.
+  const rankOf = (path: string): number =>
+    path === "SKILL.md" ? 3 : /^skills\/[^/]+\/SKILL\.md$/.test(path) ? 4 : path.startsWith("plugins/") ? 2 : 1;
+  const add = (skill: DiscoveredSkill): void => {
+    const rank = rankOf(skill.path);
+    const same = skills.filter((s) => s.name === skill.name);
+    if (same.some((s) => rankOf(s.path) > rank || (rank !== 2 && rankOf(s.path) === rank))) return;
+    const lower = same.filter((s) => rankOf(s.path) < rank);
+    const at = lower.length > 0 ? skills.indexOf(lower[0]) : skills.length;
+    skills.splice(at, lower.length > 0 ? 1 : 0, skill);
+    skills = skills.filter((s) => !lower.includes(s));
+  };
+  // 1996: a folder name that is not one safe path segment is refused here,
+  // before it can name a folder on disk or a lockfile key.
+  const refused: Array<{ name: string; path: string }> = [];
+  const unsafe = (name: string, path: string): boolean => {
+    if (unsafeSegment(name) === null) return false;
+    if (!refused.some((r) => r.path === path)) refused.push({ name, path });
+    return true;
+  };
   // Collect agents/*.md paths per skill for a second pass
   const agentFilesBySkill = new Map<string, Record<string, string>>();
 
@@ -439,10 +493,11 @@ export async function discoverSkillsDetailed(
 
     // Root SKILL.md
     if (entry.path === "SKILL.md") {
-      skills.push({
+      if (unsafe(repo, entry.path)) continue;
+      add({
         name: repo,
         path: "SKILL.md",
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/SKILL.md`,
+        rawUrl: rawFileUrl(owner, repo, branch, "SKILL.md"),
       });
       continue;
     }
@@ -451,39 +506,30 @@ export async function discoverSkillsDetailed(
     const match = entry.path.match(/^skills\/([^/]+)\/SKILL\.md$/);
     if (match) {
       const skillName = match[1];
-      // If already discovered via plugins/, replace (skills/ takes priority)
-      const idx = skills.findIndex((s) => s.name === skillName);
-      const newSkill: DiscoveredSkill = {
+      if (unsafe(skillName, entry.path)) continue;
+      add({
         name: skillName,
         path: entry.path,
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
-      };
-      if (idx >= 0) {
-        skills[idx] = newSkill;
-      } else {
-        skills.push(newSkill);
-      }
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
+      });
       continue;
     }
 
     // {name}/SKILL.md — root-level skill directories (e.g. higgsfield-ai/skills
-    // keeps each skill as a top-level folder). Lower priority than skills/{name}:
-    // never overwrites an existing entry, and skills/{name} replaces it later.
+    // keeps each skill as a top-level folder). The lowest rank: any other
+    // layout with that name replaces it.
     // Common non-skill directories are excluded so docs/examples layouts don't
     // produce phantom skills.
     const rootDirMatch = entry.path.match(/^([^/]+)\/SKILL\.md$/);
     if (rootDirMatch) {
       const skillName = rootDirMatch[1];
-      if (
-        !NON_SKILL_ROOT_DIRS.has(skillName.toLowerCase()) &&
-        !skills.some((s) => s.name === skillName)
-      ) {
-        skills.push({
-          name: skillName,
-          path: entry.path,
-          rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
-        });
-      }
+      // A hidden top-level folder (.github, .claude, a tool's own .x) is not a skill.
+      if (NON_SKILL_ROOT_DIRS.has(skillName.toLowerCase()) || skillName.startsWith(".") || unsafe(skillName, entry.path)) continue;
+      add({
+        name: skillName,
+        path: entry.path,
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
+      });
       continue;
     }
 
@@ -493,10 +539,11 @@ export async function discoverSkillsDetailed(
     );
     if (pluginMatch) {
       const skillName = pluginMatch[1];
-      skills.push({
+      if (unsafe(skillName, entry.path)) continue;
+      add({
         name: skillName,
         path: entry.path,
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
       });
       continue;
     }
@@ -511,7 +558,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
     }
 
     // {name}/agents/*.md — agent files for root-level skill directories
@@ -524,7 +571,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
       continue;
     }
 
@@ -540,7 +587,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
     }
   }
 
@@ -550,7 +597,8 @@ export async function discoverSkillsDetailed(
     if (urls) skill.agentRawUrls = urls;
   }
 
-  if (options?.descriptions === false) return { skills };
+  const done = (): GitHubDiscoveryResult => (refused.length > 0 ? { skills, refused } : { skills });
+  if (options?.descriptions === false) return done();
 
   // Fetch descriptions in parallel with a 3s timeout per skill
   await Promise.allSettled(
@@ -577,5 +625,5 @@ export async function discoverSkillsDetailed(
     }),
   );
 
-  return { skills };
+  return done();
 }

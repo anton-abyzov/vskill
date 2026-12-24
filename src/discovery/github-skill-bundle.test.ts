@@ -63,6 +63,8 @@ function mockFetch(repo: MockRepo) {
     if (u.hostname === "api.github.com") {
       if (repo.treeStatus) return new Response("rate limited", { status: repo.treeStatus });
       const m = u.pathname.match(/\/git\/trees\/(.+)$/);
+      // The commit's root tree is listed without recursion.
+      if (m && decodeURIComponent(m[1]) === REF) return Response.json({ sha: "x", tree: treeFor({ "SKILL.md": "# Root" }), truncated: false });
       if (!m || u.searchParams.get("recursive") !== "1") return new Response("bad", { status: 400 });
       const treeish = decodeURIComponent(m[1]);
       const [ref, dir] = [treeish.slice(0, treeish.indexOf(":")), treeish.slice(treeish.indexOf(":") + 1)];
@@ -185,22 +187,31 @@ describe("fetchGitHubSkillBundle — complete skill folder", () => {
     expect(total.degraded).toMatch(/over the 20-byte install limit/);
   });
 
-  it("a truncated listing degrades to the Contents API listing of the standard folders", async () => {
-    const { fetchImpl } = mockFetch({
+  it("a truncated listing, or a folder that is not at that ref, throws: nothing partial is installed", async () => {
+    const args = { owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md" };
+    const cut = mockFetch({
       trees: { "skills/recut": "truncated" },
-      contents: { "skills/recut/scripts": [{ name: "run.sh", type: "file", size: 5 }, { name: "lib", type: "dir", size: 0 }] },
+      contents: { "skills/recut/scripts": [{ name: "run.sh", type: "file", size: 5 }] },
       blobs: { "skills/recut/scripts/run.sh": "echo\n" },
     });
-    const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl });
-    expect(b.degraded).toMatch(/truncated/);
-    expect(b.fileList).toEqual(["SKILL.md", "scripts/run.sh"]);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: cut.fetchImpl })).rejects.toThrow(/truncated/);
+    expect(cut.calls.some((c) => c.includes("raw.githubusercontent.com"))).toBe(false);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: mockFetch({ trees: {}, blobs: {} }).fetchImpl })).rejects.toThrow(/not found/);
   });
 
-  it("a 403 rate limit degrades (SKILL.md only when nothing else can be listed), never throws", async () => {
+  it("a refused listing (403) throws: it never installs SKILL.md alone", async () => {
     const { fetchImpl } = mockFetch({ trees: {}, blobs: {}, treeStatus: 403 });
-    const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl });
-    expect(b.degraded).toMatch(/403/);
-    expect(b.fileList).toEqual(["SKILL.md"]);
+    await expect(fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl })).rejects.toThrow(/403/);
+  });
+
+  it("a 422 listing is absent only when the Contents API answers 404", async () => {
+    const at = (contentsStatus: number) => async (url: string) =>
+      url.includes("/git/trees/")
+        ? new Response(url.includes("agents") ? "{}" : JSON.stringify({ tree: [] }), { status: url.includes("agents") ? 422 : 200 })
+        : new Response("[]", { status: contentsStatus });
+    const args = { owner: OWNER, repo: REPO, ref: REF, skillMdPath: "SKILL.md" };
+    expect((await fetchGitHubSkillBundle({ ...args, fetchImpl: at(404) })).fileList).toEqual(["SKILL.md"]);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: at(403) })).rejects.toThrow(/403/);
   });
 
   it("fetches Git LFS objects from the media host instead of installing the pointer", async () => {
@@ -300,7 +311,8 @@ describe("fetchGitHubSkillBundle — complete skill folder", () => {
     const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "SKILL.md", fetchImpl });
     expect(b.fileList).toEqual(["SKILL.md", "assets/img/logo.png", "scripts/lib/a.py"]);
     expect(b.files["assets/img/logo.png"]).toBeInstanceOf(Uint8Array);
-    expect(calls.filter((c) => c.includes("/git/trees/"))).toHaveLength(ROOT_SKILL_BUNDLE_DIRS.length);
+    // One listing per convention folder, plus the commit's root tree for the bundle hash.
+    expect(calls.filter((c) => c.includes("/git/trees/"))).toHaveLength(ROOT_SKILL_BUNDLE_DIRS.length + 1);
     expect(ROOT_SKILL_BUNDLE_DIRS).not.toContain("tests");
     expect(calls.some((c) => c.includes("tests"))).toBe(false);
   });

@@ -13,6 +13,13 @@ const mockStatSync = vi.fn();
 const mockCopyFileSync = vi.fn();
 const mockRmSync = vi.fn();
 
+// These doubles answer every URL with one SKILL.md, marketplace.json too. The
+// refusal of a broken manifest is covered in install-unknown-approval.test.ts.
+vi.mock("./plugin-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-source.js")>()),
+  assertManifest: () => {},
+}));
+
 vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
@@ -21,6 +28,7 @@ vi.mock("node:fs", () => ({
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
   statSync: (...args: unknown[]) => mockStatSync(...args),
+  lstatSync: (...args: unknown[]) => ({ isSymbolicLink: () => false, ...(mockStatSync(...args) as object) }),
   copyFileSync: (...args: unknown[]) => mockCopyFileSync(...args),
   rmSync: (...args: unknown[]) => mockRmSync(...args),
 }));
@@ -67,6 +75,32 @@ vi.mock("../lockfile/index.js", () => ({
 // Mock scanner, blocklist, security, API client, discovery
 // ---------------------------------------------------------------------------
 const mockRunTier1Scan = vi.fn();
+// ---------------------------------------------------------------------------
+// The whole-bundle install gate has its own tests (bundle-gate.test.ts and
+// install-gate-fixtures.test.ts); here it passes unless a test says otherwise.
+// ---------------------------------------------------------------------------
+const PLATFORM_PASS = { hasCritical: false, overallVerdict: "PASS", providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }], reportUrl: "" };
+const PASS_GATE = {
+  ok: true, verdict: "PASS", score: 100, blocking: [], review: [], listed: [], forced: false, agentRulesFiles: [],
+  bundleSha: "v1:test-bundle", scan: { files: [], findings: [] },
+};
+const mockGateBundle = vi.fn();
+const mockReadLocalBundle = vi.fn();
+vi.mock("./bundle-gate.js", () => ({
+  gateBundle: (...args: unknown[]) => mockGateBundle(...args),
+  readLocalBundle: (...args: unknown[]) => mockReadLocalBundle(...args),
+  reportBundleGate: (gate: { blocking: unknown[]; forced?: boolean }) =>
+    gate.blocking.length > 0 && !gate.forced ? "Refusing to install: blocking findings in bundled files" : null,
+  withoutAgentRulesFiles: <T,>(files: T) => files,
+  commandReviewFindings: () => [],
+  // The mocked bundle is SKILL.md alone: inert.
+  bundleFacts: () => ({ clean: true, docsOnly: true, reasons: [] }),
+}));
+beforeEach(() => {
+  mockGateBundle.mockReturnValue(PASS_GATE);
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [], skipped: [] });
+});
+
 vi.mock("../scanner/index.js", () => ({
   runTier1Scan: (...args: unknown[]) => mockRunTier1Scan(...args),
 }));
@@ -152,6 +186,23 @@ const mockInstallCopy = vi.fn();
 vi.mock("../installer/canonical.js", () => ({
   installSymlink: (...args: unknown[]) => mockInstallSymlink(...args),
   installCopy: (...args: unknown[]) => mockInstallCopy(...args),
+  prepareSkillDirectory: (dir: string) => mockMkdirSync(dir, { recursive: true }),
+}));
+// Response stand-ins below carry text() only; real responses decode strictly.
+vi.mock("../shared/strict-text.js", async () => {
+  const actual = await vi.importActual<typeof import("../shared/strict-text.js")>("../shared/strict-text.js");
+  return {
+    ...actual,
+    responseText: (res: Response) => (typeof res.arrayBuffer === "function" ? actual.responseText(res) : res.text()),
+  };
+});
+vi.mock("../installer/real-dirs.js", () => ({
+  ensureRealDirs: (_root: string, dir: string) => mockMkdirSync(dir, { recursive: true }),
+  assertRealDirs: () => {},
+  writeFileInside: (_root: string, file: string, ...rest: unknown[]) => {
+    mockMkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+    return mockWriteFileSync(file, ...rest);
+  },
 }));
 
 // ---------------------------------------------------------------------------
@@ -213,7 +264,7 @@ beforeEach(() => {
     recordRepoVisibility(owner, repo, { private: false, visibility: "public" });
     return "main";
   });
-  mockCheckPlatformSecurity.mockResolvedValue(null);
+  mockCheckPlatformSecurity.mockResolvedValue(PLATFORM_PASS);
   mockEnsureLockfile.mockReturnValue({ skills: {}, agents: [] });
   mockFindProjectRoot.mockReturnValue("/projects/myapp");
   mockFilterAgents.mockImplementation((agents: unknown[]) => agents);

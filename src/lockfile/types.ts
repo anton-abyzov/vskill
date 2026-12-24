@@ -5,6 +5,12 @@
 export interface SkillLockEntry {
   version: string;
   sha: string;
+  /**
+   * Hash of the whole skill bundle as fetched (every file, SKILL.md
+   * included; see lockfile/bundle-hash.ts). `sha` covers SKILL.md only.
+   * Absent on entries written before it existed.
+   */
+  bundleSha?: string;
   tier: string;
   installedAt: string;
   source: string;
@@ -28,6 +34,11 @@ export interface SkillLockEntry {
   sourceType?: "github" | "registry" | "plugin" | "local" | "hosted-private";
   /** Git ref/branch used when the skill was installed. */
   sourceBranch?: string;
+  /**
+   * True when the user chose `sourceBranch` (a ref in the source or URL), so
+   * `update` keeps reading it instead of the approved version's commit.
+   */
+  sourceRefExplicit?: boolean;
   /** Upstream commit SHA at install time, when resolvable. */
   sourceCommitSha?: string;
   /** Plugin namespace that provided this skill, when installed from a plugin layout. */
@@ -39,6 +50,12 @@ export interface SkillLockEntry {
    * Absent on entries written before 1792: every detected agent is a target.
    */
   agents?: string[];
+  /**
+   * 1996: copies this entry covers that are not the version it records: the
+   * agents that hold them ("*": any of them) and the files they may have
+   * beyond `files`. The next `update` writes them again.
+   */
+  stale?: { agents: string[]; files: string[] };
   /**
    * 1792: `false` when the source declared no version and `version` is the
    * "1.0.0" placeholder. Absent when the source declared one.

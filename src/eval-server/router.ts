@@ -11,6 +11,7 @@
 
 import * as http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { UnsafePathError } from "../installer/safe-segment.js";
 
 interface Route {
   method: string;
@@ -89,7 +90,8 @@ export class Router {
         if (!res.headersSent) {
           const message = err instanceof Error ? err.message : "Internal server error";
           const sanitized = message.replace(/\/[^\s:]+/g, "<path>");
-          res.writeHead(500, { "Content-Type": "application/json" });
+          // 1996: an unsafe name or a linked folder is a refused request.
+          res.writeHead(err instanceof UnsafePathError ? 400 : 500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: false, error: sanitized }));
         }
       }

@@ -14,10 +14,11 @@ export type RepoVisibility = "public" | "private" | "unknown";
 
 /**
  * Why GitHub gave no visibility answer for a repo: it is rate-limiting us, or
- * it (or the network) is unavailable. A plain 404 is not a failure: the repo
+ * it (or the network) is unavailable, or it refused the request (401, 403).
+ * A plain 404 is not a failure: the repo
  * is private (or gone), and stays "unknown".
  */
-export type VisibilityFailure = "rate_limited" | "unavailable";
+export type VisibilityFailure = "rate_limited" | "unavailable" | "refused";
 
 function keyOf(ref: string): string | null {
   const m = ref

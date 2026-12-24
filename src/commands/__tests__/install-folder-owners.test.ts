@@ -256,11 +256,11 @@ describe("two entries and one folder", () => {
     expect(state()).toEqual(before);
   });
 
-  it("an unapproved skill of the same repository takes the plugin's VERIFIED", async () => {
+  it("an unapproved skill of the same repository, taken with consent, takes the plugin's VERIFIED", async () => {
     const repo = pluginOnline(KIT);
     expect(await run(() => add(SPEC)), out()).toBe(0);
     online([{ ...repo, marketplace: undefined, commits: { [HEAD]: B } }]);
-    expect(await run(() => add(ID)), out()).toBe(0);
+    expect(await run(() => add(ID, { allowUnverified: true })), out()).toBe(0);
     expect(text()).toContain("Branch.");
     expect(entry("tools").tier).toBe("UNSCANNED");
     expect(out()).toContain("recorded as UNSCANNED now");

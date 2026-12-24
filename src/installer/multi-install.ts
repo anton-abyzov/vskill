@@ -46,7 +46,7 @@ import {
   type BundleContent,
 } from "./bundle-files.js";
 import { assertInside, safeSkillName, skillDirIn } from "./safe-segment.js";
-import { ensureRealDirs, writeFileInside } from "./real-dirs.js";
+import { assertPlainFile, assertRealDirs, ensureRealDirs, writeFileInside } from "./real-dirs.js";
 
 export type AgentInstallStatus = "installed" | "exported" | "skipped" | "error";
 
@@ -409,6 +409,12 @@ function dispatchTier2(
 
   const writtenPaths: string[] = [];
   try {
+    // 1996, project scope: no linked folder between the project and the
+    // install root, and no linked config file, checked before any write.
+    if (scope === "project") {
+      assertRealDirs(projectRoot, installRoot);
+      for (const f of files) if (f.op === "append-yaml-list") assertPlainFile(join(installRoot, ...f.relativePath.split("/")));
+    }
     for (const file of files) {
       // Join with POSIX-style separator awareness — transformers always
       // emit forward slashes, Node's path.join handles win32.
@@ -434,14 +440,14 @@ function dispatchTier2(
             detail: "internal: append-yaml-list missing key or value",
           };
         }
-        mkdirSync(dirname(joined), { recursive: true });
-        const r = safeAppendYamlList(joined, key, value);
+        if (scope === "project") ensureRealDirs(boundary, dirname(joined));
+        else mkdirSync(dirname(joined), { recursive: true });
+        const r = safeAppendYamlList(joined, key, value, { followLinks: scope === "user" });
         writtenPaths.push(`${joined} (${r.status})`);
       } else {
         assertNoTraversal(installRoot, joined);
         if (bundleFiles.has(file)) assertInside(bundleRoot, joined, "bundled skill file");
-        // 1996: no linked folder between the project and the install root
-        // (project scope), nor between the install root and the file.
+        // 1996: nor between the install root and the file.
         if (scope === "project") ensureRealDirs(projectRoot, installRoot);
         writeFileInside(installRoot, joined, file.content, { mode: file.mode });
         writtenPaths.push(joined);

@@ -31,7 +31,9 @@ import {
   writeFileSync,
   existsSync,
   copyFileSync,
+  constants,
 } from "node:fs";
+import { assertPlainFile, lstatOrNull } from "./real-dirs.js";
 
 export class MalformedConfigError extends Error {
   constructor(msg: string) {
@@ -61,13 +63,16 @@ const DEFAULT_INDENT = "  "; // 2-space when we have nothing else to copy.
 /**
  * Append `value` to the YAML block-sequence under top-level `key` in `filePath`.
  * Idempotent; backs up the original before any mutation; throws on malformed
- * input or incompatible shape (file is never touched on error).
+ * input or incompatible shape (file is never touched on error). A link at
+ * `filePath` is refused unless `followLinks` (the user's own home folder).
  */
 export function safeAppendYamlList(
   filePath: string,
   key: string,
   value: string,
+  opts: { followLinks?: boolean } = {},
 ): SafeAppendResult {
+  if (!opts.followLinks) assertPlainFile(filePath);
   if (!existsSync(filePath)) {
     writeFileSync(filePath, `${key}:\n${DEFAULT_INDENT}- ${value}\n`);
     return { status: "created" };
@@ -260,7 +265,7 @@ function mutateWithBackup(
   next: string,
 ): SafeAppendResult {
   const backupPath = pickBackupPath(filePath);
-  copyFileSync(filePath, backupPath);
+  copyFileSync(filePath, backupPath, constants.COPYFILE_EXCL);
   // Normalize: ensure exactly one trailing newline.
   const normalized = next.endsWith("\n") ? next : `${next}\n`;
   writeFileSync(filePath, normalized);
@@ -269,10 +274,11 @@ function mutateWithBackup(
 
 function pickBackupPath(filePath: string): string {
   const base = `${filePath}.bak`;
-  if (!existsSync(base)) return base;
+  // lstat: a dangling link counts as taken, or the copy would create its target.
+  if (!lstatOrNull(base)) return base;
   for (let n = 1; n < 1000; n++) {
     const candidate = `${filePath}.bak.${n}`;
-    if (!existsSync(candidate)) return candidate;
+    if (!lstatOrNull(candidate)) return candidate;
   }
   throw new Error(`Could not allocate a free backup path for ${filePath}`);
 }

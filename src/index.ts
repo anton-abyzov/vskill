@@ -79,11 +79,11 @@ program
       failUsage("--version needs owner/repo/skill, or a hosted private skill with --tenant.");
     }
     const { addCommand } = await import("./commands/add.js");
-    const { NotTextError } = await import("./shared/strict-text.js");
+    const { isRefusal, exitCodeOf } = await import("./commands/exit-code.js");
     await addCommand(source, opts).catch((err: unknown) => {
-      if (!(err instanceof NotTextError)) throw err;
-      console.error(err.message);
-      process.exit(1);
+      if (!isRefusal(err)) throw err;
+      console.error(red(err.message));
+      process.exit(exitCodeOf(err));
     });
   });
 

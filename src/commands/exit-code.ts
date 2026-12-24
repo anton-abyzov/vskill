@@ -5,7 +5,8 @@
 // ---------------------------------------------------------------------------
 
 import { UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
-import { unsafeSegment } from "../installer/safe-segment.js";
+import { unsafeSegment, UnsafePathError } from "../installer/safe-segment.js";
+import { NotTextError } from "../shared/strict-text.js";
 import { red } from "../utils/output.js";
 
 const rank = (code: number): number => (code === 0 ? 0 : code === UNVERIFIED_EXIT_CODE ? 1 : 2);
@@ -20,6 +21,11 @@ export function raiseExitCode(code: number): void {
 export function exitCodeOf(err: unknown): number {
   const code = (err as { exitCode?: unknown } | null)?.exitCode;
   return typeof code === "number" && code > 0 ? code : 1;
+}
+
+/** An install refused on purpose (unsafe path, not text, InstallRefusal): its message is the whole report. */
+export function isRefusal(err: unknown): err is Error {
+  return err instanceof UnsafePathError || err instanceof NotTextError || (err as Error | null)?.name === "InstallRefusal";
 }
 
 /**

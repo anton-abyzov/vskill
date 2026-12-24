@@ -358,7 +358,7 @@ describe("updateCommand", () => {
     expect(mockInstallSymlink).not.toHaveBeenCalled();
   });
 
-  it("falls back to registry for local source when fetchFromSource returns null (no cache)", async () => {
+  it("never refreshes a local plugin entry from the plugin cache or the registry", async () => {
     mockReadLockfile.mockReturnValue({
       version: 1,
       agents: ["claude-code"],
@@ -375,16 +375,14 @@ describe("updateCommand", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
     mockFetchFromSource.mockResolvedValue(null);
-    // Registry fallback also returns nothing
-    mockGetSkill.mockRejectedValue(new Error("not found"));
     // The plugin dir is a checkout of a public GitHub repo.
     gitOrigins.set("specweave", "https://github.com/anton-abyzov/specweave.git");
 
     const { updateCommand } = await import("./update.js");
     await updateCommand("sw", { all: false });
 
-    // Local sources now fall back to registry when cache is unavailable
-    expect(mockGetSkill).toHaveBeenCalledWith("sw");
+    expect(mockFetchFromSource).not.toHaveBeenCalled();
+    expect(mockGetSkill).not.toHaveBeenCalled();
     expect(mockWriteFileSync).not.toHaveBeenCalled();
   });
 
@@ -1119,7 +1117,7 @@ describe("updateCommand — user-level plugin entries", () => {
     expect(mockWriteLockfile.mock.calls[0][0].skills.nanobanana.sha).toBe("old");
   });
 
-  it("still updates a --plugin entry in a project lock (project behaviour unchanged)", async () => {
+  it("skips a --plugin entry in a project lock too, with a project reinstall command", async () => {
     vi.clearAllMocks();
     mockDetectInstalledAgents.mockResolvedValue(MOCK_AGENTS);
     mockFetchFromSource.mockResolvedValue(UPDATED_FETCH_RESULT);
@@ -1129,13 +1127,16 @@ describe("updateCommand — user-level plugin entries", () => {
     const globalDir = join(os.homedir(), ".agents");
     const lock = userLock({ frontend: { source: "github:test/repo#plugin:frontend" } });
     mockReadLockfile.mockImplementation((dir?: string) => (dir === globalDir || dir === os.homedir() ? null : lock));
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { updateCommand } = await import("./update.js");
     await updateCommand(undefined, {});
 
-    expect(mockFetchFromSource).toHaveBeenCalledTimes(1);
-    expect(mockInstallSymlink.mock.calls[0][3]).toMatchObject({ global: false });
+    expect(mockFetchFromSource).not.toHaveBeenCalled();
+    expect(mockInstallSymlink).not.toHaveBeenCalled();
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toContain("vskill install test/repo --plugin frontend");
+    expect(text).not.toContain("--global");
   });
 
   it("keeps lock entries another process wrote while the update ran", async () => {
@@ -1168,23 +1169,30 @@ describe("updateCommand — user-level plugin entries", () => {
   });
 });
 
-describe("userLevelPluginReinstallCommand", () => {
+describe("pluginReinstallCommand", () => {
   const entry = (source: string, extra: Record<string, unknown> = {}) =>
     ({ version: "1.0.0", sha: "", tier: "VERIFIED", installedAt: "", source, ...extra });
 
   it("gives an install command that routes back to the same plugin install", async () => {
-    const { userLevelPluginReinstallCommand } = await import("./update.js");
-    expect(userLevelPluginReinstallCommand("frontend", entry("marketplace:o/r#frontend", { pluginDir: true })))
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("frontend", entry("marketplace:o/r#frontend", { pluginDir: true }), true))
       .toBe("vskill install o/r/frontend --global");
-    expect(userLevelPluginReinstallCommand("p", entry("github:o/r#plugin:p"))).toBe("vskill install o/r --plugin p --global");
-    expect(userLevelPluginReinstallCommand("sw", entry("local:specweave"))).toBe("vskill install --plugin-dir <folder> --plugin sw --global");
+    expect(pluginReinstallCommand("p", entry("github:o/r#plugin:p"), true)).toBe("vskill install o/r --plugin p --global");
+    expect(pluginReinstallCommand("sw", entry("local:specweave"), true)).toBe("vskill install --plugin-dir <folder> --plugin sw --global");
+  });
+
+  it("leaves --global out for a project entry", async () => {
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("frontend", entry("marketplace:o/r#frontend"), false)).toBe("vskill install o/r/frontend");
+    expect(pluginReinstallCommand("p", entry("github:o/r#plugin:p"), false)).toBe("vskill install o/r --plugin p");
+    expect(pluginReinstallCommand("p", entry("local:/x"), false)).toBe("vskill install --plugin-dir /x --plugin p");
   });
 
   it("returns null for single-skill entries", async () => {
-    const { userLevelPluginReinstallCommand } = await import("./update.js");
-    expect(userLevelPluginReinstallCommand("a", entry("github:o/r"))).toBeNull();
-    expect(userLevelPluginReinstallCommand("a", entry("registry:a"))).toBeNull();
-    expect(userLevelPluginReinstallCommand("a", entry(""))).toBeNull();
+    const { pluginReinstallCommand } = await import("./update.js");
+    expect(pluginReinstallCommand("a", entry("github:o/r"), true)).toBeNull();
+    expect(pluginReinstallCommand("a", entry("registry:a"), true)).toBeNull();
+    expect(pluginReinstallCommand("a", entry(""), true)).toBeNull();
   });
 });
 

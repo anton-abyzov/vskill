@@ -144,24 +144,25 @@ function shellArg(value: string): string {
 }
 
 /**
- * The `vskill install ... --global` command that refreshes a user-level
- * plugin entry, or null when the entry is a single skill. The update loop
- * rewrites one skill folder per entry, so for a plugin it would write the
- * plugin's skills, joined into one SKILL.md, as a folder named after the
- * plugin in every agent's user-level dir; a `local:` entry would be
- * refreshed from the SpecWeave plugin cache whatever folder it came from.
+ * The `vskill install ...` command that refreshes a plugin entry of either
+ * scope, or null when the entry is a single skill. The update loop rewrites
+ * one skill folder per entry, so for a plugin it would write the plugin's
+ * skills, joined into one SKILL.md, as a folder named after the plugin in
+ * every agent's skills dir; a `local:` entry would be refreshed from the
+ * SpecWeave plugin cache whatever folder it came from.
  */
-export function userLevelPluginReinstallCommand(name: string, entry: SkillLockEntry): string | null {
+export function pluginReinstallCommand(name: string, entry: SkillLockEntry, global: boolean): string | null {
   const parsed = parseSource(entry.source ?? "");
+  const scope = global ? " --global" : "";
   switch (parsed.type) {
     case "marketplace":
-      return `vskill install ${parsed.owner}/${parsed.repo}/${parsed.pluginName} --global`;
+      return `vskill install ${parsed.owner}/${parsed.repo}/${parsed.pluginName}${scope}`;
     case "github-plugin":
-      return `vskill install ${parsed.owner}/${parsed.repo} --plugin ${parsed.pluginName} --global`;
+      return `vskill install ${parsed.owner}/${parsed.repo} --plugin ${parsed.pluginName}${scope}`;
     case "local":
-      return `vskill install --plugin-dir ${isAbsolute(parsed.baseName) ? shellArg(parsed.baseName) : "<folder>"} --plugin ${shellArg(name)} --global`;
+      return `vskill install --plugin-dir ${isAbsolute(parsed.baseName) ? shellArg(parsed.baseName) : "<folder>"} --plugin ${shellArg(name)}${scope}`;
     default:
-      return entry.pluginDir || entry.marketplace ? `vskill install ${shellArg(entry.source || name)} --global` : null;
+      return entry.pluginDir || entry.marketplace ? `vskill install ${shellArg(entry.source || name)}${scope}` : null;
   }
 }
 
@@ -610,10 +611,10 @@ async function updateTarget(
       continue;
     }
 
-    // A user-level plugin entry (marketplace, --plugin or --plugin-dir
+    // A plugin entry of either scope (marketplace, --plugin or --plugin-dir
     // install) stands for several skill folders; this loop rewrites one
-    // folder per entry. See userLevelPluginReinstallCommand.
-    const reinstall = global ? userLevelPluginReinstallCommand(name, entry) : null;
+    // folder per entry. See pluginReinstallCommand.
+    const reinstall = pluginReinstallCommand(name, entry, global);
     if (reinstall) {
       console.log(dim(`${name}: plugin — update it with ${cyan(reinstall)}; skipping`));
       await printUpdateDeprecations(name, entry, undefined, target.dir);

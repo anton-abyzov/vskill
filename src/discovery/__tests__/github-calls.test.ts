@@ -115,13 +115,13 @@ describe("AC-06: GitHub REST budget for one owner/repo/skill install", () => {
   });
 });
 
-describe("AC-06: rate-limit fallback", () => {
-  it("reads raw HEAD, not main, and says the API limit was hit", async () => {
+describe("AC-06: rate limits", () => {
+  it("reads raw HEAD, not main, installs nothing and says the API limit was hit", async () => {
     useNetwork({ repos: [specweave], rateLimited: true });
-    await install("anton-abyzov/specweave/sw-do");
-    expect(state.installed.map((i) => i.skillName)).toEqual(["sw-do"]);
+    await expect(install("anton-abyzov/specweave/sw-do")).rejects.toThrow(/rate limit reached.*GITHUB_TOKEN/);
+    expect(state.installed).toEqual([]);
     const raw = net.rawCalls();
-    expect(raw.some((u) => u.includes("/anton-abyzov/specweave/HEAD/skills/sw-do/SKILL.md")), raw.join("\n")).toBe(true);
+    expect(raw.some((u) => u.includes("/anton-abyzov/specweave/HEAD/")), raw.join("\n")).toBe(true);
     expect(raw.some((u) => u.includes("/main/")), raw.join("\n")).toBe(false);
     const text = out.join("\n");
     expect(text).toMatch(/rate limit/i);
@@ -149,7 +149,7 @@ describe("AC-06: rate-limit fallback", () => {
   });
 
   it("names the rate limit, not a private repo, when the guessed path is missing", async () => {
-    useNetwork({ repos: [specweave], rateLimited: true });
+    useNetwork({ repos: [specweave], metadataRateLimited: true });
     await expect(install("anton-abyzov/specweave/sw-nope")).rejects.toThrow("exit:1");
     const text = out.join("\n");
     expect(text).toContain("The GitHub API rate limit was hit");

@@ -209,6 +209,21 @@ describe("fetchFromSource", () => {
     expect(result).toBeNull();
   });
 
+  it("throws when one plugin skill, or the listing, cannot be read", async () => {
+    const parsed: ParsedSource = { type: "github-plugin", owner: "org", repo: "repo", pluginName: "frontend" };
+    const tree = mockFetchOk(JSON.stringify({ tree: ["a", "b"].map((n) => ({ path: `plugins/frontend/skills/${n}/SKILL.md`, type: "blob" })) }));
+    const refused = { ...mockFetchNotFound(), status: 403 };
+    mockGetPluginSource.mockReturnValue("./plugins/frontend");
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(mockFetchOk("{}")).mockResolvedValueOnce(tree).mockResolvedValueOnce(mockFetchOk("# a")).mockResolvedValueOnce(refused);
+    await expect(fetchFromSource(parsed, "frontend", MOCK_LOCK_ENTRY)).rejects.toThrow(/skills\/b\/SKILL\.md.*HTTP 403/);
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(mockFetchOk("{}")).mockResolvedValueOnce(refused);
+    await expect(fetchFromSource(parsed, "frontend", MOCK_LOCK_ENTRY)).rejects.toThrow(/file listing.*HTTP 403/);
+  });
+
   // ---- marketplace ----------------------------------------------------
 
   it("handles marketplace source same as github-plugin", async () => {

@@ -166,6 +166,12 @@ export function rawToContentsApiUrl(url: string): string | null {
   );
 }
 
+/** A rate limit or an outage: the answer says nothing about the file. */
+function isThrottled(res: Response): boolean {
+  return res.status === 429 || res.status >= 500 ||
+    (res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || res.headers.has("retry-after")));
+}
+
 function isAllowedHost(url: string, allowed: Set<string>): boolean {
   try {
     const u = new URL(url);
@@ -242,6 +248,7 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
     // API first. Anything but a 200 falls back to the raw host below, so
     // public reads behave exactly as before.
     const apiUrl = token ? rawToContentsApiUrl(url) : null;
+    let throttled: Response | null = null;
     if (apiUrl) {
       const apiHeaders: Record<string, string> = { ...headers };
       delete apiHeaders.accept;
@@ -249,6 +256,7 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
       try {
         const res = await send(apiUrl, { ...init, headers: apiHeaders }, Boolean(token));
         if (res.ok) return res;
+        if (isThrottled(res)) throttled = res;
       } catch (err) {
         if (!(err instanceof GitHubFetchError && err.status === 401)) throw err;
         // Stale or revoked token: public content still reads anonymously.
@@ -263,7 +271,10 @@ export function createGitHubFetch(opts: GitHubFetchOptions = {}): GitHubFetch {
     }
 
     try {
-      return await send(url, { ...init, headers }, Boolean(token));
+      const res = await send(url, { ...init, headers }, Boolean(token));
+      // 1996: the raw host answers 404 for any private file, so after a rate
+      // limit or an outage of the API its 404 does not mean "absent".
+      return throttled && res.status === 404 ? throttled : res;
     } catch (err) {
       if (!(token && err instanceof GitHubFetchError && err.status === 401)) throw err;
       // Expired or revoked token: public repos still answer anonymously, so

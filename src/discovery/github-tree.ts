@@ -5,6 +5,7 @@
 import { yellow } from "../utils/output.js";
 import { unsafeSegment } from "../installer/safe-segment.js";
 import { createGitHubFetch, githubFetch } from "../lib/github-fetch.js";
+import { GitHubReadError, gitHubReadError } from "../lib/github-read.js";
 import { recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
 
 // ---- Rate-limit warning (deduplicated per CLI invocation) -----------------
@@ -396,7 +397,9 @@ export async function fetchGitHubFileText(
  * After discovery, fetches content for each skill in parallel (3s timeout)
  * to populate the `description` field.
  *
- * Returns empty array on any API error (caller falls back to single-skill fetch).
+ * Returns an empty array when the repo or ref is not there (404), so the caller
+ * falls back to a single-skill fetch. 1996: any other failure throws
+ * GitHubReadError; a rate limit or an outage does not mean "no skills".
  */
 export async function discoverSkills(
   owner: string,
@@ -404,6 +407,12 @@ export async function discoverSkills(
   options?: GitHubDiscoveryOptions,
 ): Promise<DiscoveredSkill[]> {
   const result = await discoverSkillsDetailed(owner, repo, options);
+  if (result.error && result.error.code !== "missing") {
+    const what = `the file listing of ${owner}/${repo}`;
+    const { code, status, message } = result.error;
+    if (status === undefined) throw new GitHubReadError(`Could not read ${what}: ${message}`);
+    throw gitHubReadError({ status, headers: new Headers(code === "rate_limited" ? { "x-ratelimit-remaining": "0" } : {}) }, what);
+  }
   for (const r of result.refused ?? []) options?.onRefused?.(r.name, r.path);
   return result.skills;
 }

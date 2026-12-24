@@ -196,11 +196,19 @@ describe("fetchGitHubSkillBundle — complete skill folder", () => {
     expect(b.fileList).toEqual(["SKILL.md", "scripts/run.sh"]);
   });
 
-  it("a 403 rate limit degrades (SKILL.md only when nothing else can be listed), never throws", async () => {
+  it("a refused listing (403) throws: it never installs SKILL.md alone", async () => {
     const { fetchImpl } = mockFetch({ trees: {}, blobs: {}, treeStatus: 403 });
-    const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl });
-    expect(b.degraded).toMatch(/403/);
-    expect(b.fileList).toEqual(["SKILL.md"]);
+    await expect(fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl })).rejects.toThrow(/403/);
+  });
+
+  it("a 422 listing is absent only when the Contents API answers 404", async () => {
+    const at = (contentsStatus: number) => async (url: string) =>
+      url.includes("/git/trees/")
+        ? new Response(url.includes("agents") ? "{}" : JSON.stringify({ tree: [] }), { status: url.includes("agents") ? 422 : 200 })
+        : new Response("[]", { status: contentsStatus });
+    const args = { owner: OWNER, repo: REPO, ref: REF, skillMdPath: "SKILL.md" };
+    expect((await fetchGitHubSkillBundle({ ...args, fetchImpl: at(404) })).fileList).toEqual(["SKILL.md"]);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: at(403) })).rejects.toThrow(/403/);
   });
 
   it("fetches Git LFS objects from the media host instead of installing the pointer", async () => {

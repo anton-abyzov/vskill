@@ -11,8 +11,9 @@
 // host), keeps text as exact UTF-8 strings and binaries as raw bytes, and
 // reports executable bits from the tree mode.
 //
-// When the folder cannot be listed (rate limit, truncated listing) or breaks
-// a size limit, it degrades to the pre-0894 shape — SKILL.md plus the
+// A listing GitHub refuses (rate limit, outage, network) is a hard error, like
+// a failed download. When the listing is truncated or the folder breaks a
+// size limit, it degrades to the pre-0894 shape — SKILL.md plus the
 // standard folders, capped — and says so in `degraded`. A download that fails
 // mid-bundle is a hard error: an install never proceeds half-copied.
 //
@@ -30,6 +31,7 @@
 import { createHash } from "node:crypto";
 import { githubFetch } from "../lib/github-fetch.js";
 import { gitBlobSha, isFullSha, toGitTreeHash } from "../lib/git-object-hash.js";
+import { fetchOrAbsent, GitHubReadError } from "../lib/github-read.js";
 import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 export type SkillBundleContent = string | Uint8Array;
@@ -146,7 +148,8 @@ function encodePath(path: string): string {
 
 /**
  * List one folder of the repo recursively. Returns null when the folder does
- * not exist at that ref. Paths come back relative to `dir`.
+ * not exist at that ref (HTTP 404). Paths come back relative to `dir`. Any
+ * other failure throws GitHubReadError: it does not mean the folder is empty.
  */
 async function listTree(
   fetchImpl: FetchImpl,
@@ -158,18 +161,18 @@ async function listTree(
 ): Promise<TreeListing | null> {
   const treeish = encodeURIComponent(dir ? `${ref}:${dir}` : ref);
   const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${treeish}${recursive ? "?recursive=1" : ""}`;
-  let res: Response;
+  const what = `the file listing of ${dir || `${owner}/${repo}`}`;
+  let res: Response | null;
   try {
-    res = await fetchImpl(url, { headers: { Accept: "application/vnd.github+json" } });
+    res = await fetchOrAbsent(url, what, { headers: { Accept: "application/vnd.github+json" } }, fetchImpl);
   } catch (err) {
-    throw new SkillBundleDegrade(
-      `could not list ${dir || "the skill folder"} (${err instanceof Error ? err.message : String(err)})`,
-    );
+    // The trees API can answer 422 for a folder the ref does not have. The
+    // Contents API settles it: 404 is absent, anything else is a failure.
+    if (!dir || !(err instanceof GitHubReadError) || err.status !== 422) throw err;
+    if ((await fetchOrAbsent(contentsUrl(owner, repo, dir, ref), what, undefined, fetchImpl)) === null) return null;
+    throw err;
   }
-  if (res.status === 404 || res.status === 422) return null;
-  if (!res.ok) {
-    throw new SkillBundleDegrade(`GitHub returned ${res.status} listing ${dir || "the skill folder"}`);
-  }
+  if (!res) return null;
   const data = (await res.json()) as { sha?: unknown; tree?: TreeEntry[]; truncated?: boolean };
   if (!Array.isArray(data.tree)) {
     throw new SkillBundleDegrade(`GitHub returned no file listing for ${dir || "the skill folder"}`);
@@ -180,7 +183,11 @@ async function listTree(
   return { entries: data.tree, sha: typeof data.sha === "string" ? data.sha : undefined };
 }
 
-/** Pre-0894 listing: the top level of each standard folder via the Contents API. */
+function contentsUrl(owner: string, repo: string, path: string, ref: string): string {
+  return `https://api.github.com/repos/${owner}/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`;
+}
+
+/** Pre-0894 listing: the top level of each standard folder via the Contents API. A folder that is not there (404) adds nothing. */
 async function listStandardFoldersViaContents(
   fetchImpl: FetchImpl,
   owner: string,
@@ -192,18 +199,18 @@ async function listStandardFoldersViaContents(
   const out: TreeEntry[] = [];
   for (const dir of dirs) {
     const path = skillDir ? `${skillDir}/${dir}` : dir;
-    try {
-      const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`;
-      const res = await fetchImpl(url, { headers: { Accept: "application/vnd.github.v3+json" } });
-      if (!res.ok) continue;
-      const entries = (await res.json()) as Array<{ name: string; type?: string; size?: number; sha?: string }>;
-      if (!Array.isArray(entries)) continue;
-      for (const e of entries) {
-        if (e.type !== "file") continue;
-        out.push({ path: `${dir}/${e.name}`, mode: "100644", type: "blob", size: e.size, sha: e.sha });
-      }
-    } catch {
-      // folder missing or API unavailable: nothing from it
+    const res = await fetchOrAbsent(
+      contentsUrl(owner, repo, path, ref),
+      `the file listing of ${path}`,
+      { headers: { Accept: "application/vnd.github.v3+json" } },
+      fetchImpl,
+    );
+    if (!res) continue;
+    const entries = (await res.json()) as Array<{ name: string; type?: string; size?: number; sha?: string }>;
+    if (!Array.isArray(entries)) continue; // a file has that name
+    for (const e of entries) {
+      if (e.type !== "file") continue;
+      out.push({ path: `${dir}/${e.name}`, mode: "100644", type: "blob", size: e.size, sha: e.sha });
     }
   }
   return out;
@@ -308,8 +315,9 @@ function checkLimits(blobs: TreeEntry[], limits: SkillBundleLimits, label: strin
 
 /**
  * Fetch every file of the skill folder that holds `skillMdPath`.
- * Degrades (see `degraded`) when the folder cannot be listed or breaks a
- * limit; throws SkillBundleError on a case collision or a failed download.
+ * Degrades (see `degraded`) when the listing is truncated or the folder breaks
+ * a limit; throws GitHubReadError on a refused listing and SkillBundleError
+ * on a case collision or a failed download.
  */
 export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promise<GitHubSkillBundle> {
   const { owner, repo, ref } = args;

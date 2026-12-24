@@ -46,10 +46,11 @@ import {
 } from "../utils/version.js";
 import { agentIds, earlierCopiesNote, entryAgents, hasStaleCopy, recordedFiles, withAgents } from "../lockfile/entry-agents.js";
 import { approvedHolder, earlierFiles, foreignOwner, folderOwners, releasedNote, releaseHalfWritten, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
-import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
+import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, securityReportPassed, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
 import { checkPlatformSecurity } from "../security/index.js";
 import { halfWrittenNote, watchWrite } from "./partial-write.js";
 import {
+  approvedTree,
   isApprovedTier,
   printDefaultPin,
   resolveEntryPin,
@@ -304,9 +305,10 @@ interface BundleUpdateArgs {
  * scan: a CRITICAL provider finding refuses it (update's --force only lifts
  * pins, never this), and a skill the platform cannot vouch for, or a commit
  * its verdict does not cover, goes through the unverified decision. Returns
- * false, with the exit code set, when the update must not be written.
+ * null, with the exit code set, when the update must not be written; else
+ * whether the new folder is approved, for the lock tier.
  */
-async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<boolean> {
+async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typeof gateBundle>): Promise<{ approved: boolean } | null> {
   const parsed = args.parsed;
   const github = parsed.type === "github";
   // 1996: a source without a verdict (plugin, local) goes through the
@@ -327,15 +329,16 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
   const verdict = withCoverage(raw, uncoveredCommit(args.pin, args.sourceCommitSha));
   if (verdict.state === "blocked") {
     raiseExitCode(1);
-    return false;
+    return null;
   }
-  const settled = await settleBundle(gateArgs, verdict, gate, {
+  const settleOpts = {
     executables: args.bundle.executables,
     treeHash: args.bundle.treeHash,
     treeHashGap: args.bundle.treeHashGap,
     lookup: args.pin.lookup,
     platformOk: platformClean(raw),
-  });
+  };
+  const settled = await settleBundle(gateArgs, verdict, gate, settleOpts);
   if (settled === "blocked") {
     // One line naming the skill and the flag: Studio runs `vskill update
     // <name>` without a terminal and shows this line (classifyUpdateRun).
@@ -346,9 +349,9 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
       ),
     );
     raiseExitCode(UNVERIFIED_EXIT_CODE);
-    return false;
+    return null;
   }
-  return true;
+  return { approved: approvedTree(gate, settleOpts) !== null };
 }
 
 /**
@@ -358,14 +361,15 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
  * without a Git tree to compare, the recorded tier stays. The tier is never
  * raised while the copy on disk may be another one (a stale copy, a folder
  * shared with another entry, a recorded file the approved folder does not
- * have), while the local scan blocks the bundle, or without a security answer
- * free of CRITICAL findings.
+ * have), while the local scan blocks the bundle, or without a clean security
+ * answer.
  */
 async function unchangedTier(args: BundleUpdateArgs): Promise<string> {
   const { entry, bundle, pin } = args;
   if (args.privateSource || !pin.lookup?.ok || !bundle.treeHash) return entry.tier;
   const canonical = canonicalNameFromParsedSource(args.parsed, args.name);
-  const decided = await decideRegistryTier(canonical, args.content, { treeHash: bundle.treeHash, lookup: pin.lookup });
+  // Whether the list approves this folder; raising the tier has more conditions below.
+  const decided = await decideRegistryTier(canonical, args.content, { treeHash: bundle.treeHash, lookup: pin.lookup, approved: true });
   if (isApprovedTier(decided.tier) === isApprovedTier(entry.tier)) return entry.tier;
   if (isApprovedTier(decided.tier)) {
     if (entry.stale || args.sharedFolder) return entry.tier;
@@ -375,7 +379,7 @@ async function unchangedTier(args: BundleUpdateArgs): Promise<string> {
     const gate = gateBundle({ "SKILL.md": args.content, ...bundle.files }, { executables: bundle.executables });
     if (gate.blocking.length > 0) return entry.tier;
     const security = canonical ? await checkPlatformSecurity(canonical) : null;
-    if (!security || security.hasCritical) return entry.tier;
+    if (!security || !securityReportPassed(security)) return entry.tier;
   }
   printTierDecision(args.name, decided);
   return decided.tier;
@@ -429,7 +433,8 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     raiseExitCode(1);
     return null;
   }
-  if (!(await platformAllowsUpdate(args, gate))) {
+  const allowed = await platformAllowsUpdate(args, gate);
+  if (!allowed) {
     console.log(dim(`  Not updating ${name}; the installed copy was left as it is.`));
     return null;
   }
@@ -471,6 +476,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     privateRepo: args.privateSource,
     treeHash: bundle.treeHash,
     lookup: args.pin.lookup,
+    approved: allowed.approved,
   });
   printTierDecision(name, tier);
   const versionDeclared = entry.versionDeclared !== false || !!extractFrontmatterVersion(content);

@@ -16,7 +16,7 @@ import { getAgent } from "../agents/agents-registry.js";
 import { checkInstallSafety } from "../blocklist/blocklist.js";
 import { prepareGitHubSkillBundle } from "../commands/add-github-bundle.js";
 import { buildGitHubInstallLockEntry } from "../commands/add-lockfile.js";
-import { approvedCommitMissing, approvedVersionUnknown, isApprovedTier, noLongerListed, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
+import { approvedCommitMissing, approvedTree, approvedVersionUnknown, isApprovedTier, noLongerListed, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
 import { getBranchHeadSha, getDefaultBranch } from "../discovery/github-tree.js";
 import { textOnlyStandardBundle } from "../installer/bundle-files.js";
 import {
@@ -161,13 +161,14 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
   const prepared = await prepareGitHubSkillBundle({ owner, repo, ref: commit, skillMdPath: path, skillMd, label: skillName });
   if (!prepared.ok) throw new Error(prepared.message);
   if (prepared.bundle.degraded) throw new Error(`${prepared.bundle.degraded}, so it cannot be installed whole. Nothing was installed.`);
-  const settled = await settleBundle(gateArgs, withCoverage(platform, uncoveredCommit(pin, commit)), prepared.gate, {
+  const settleOpts = {
     executables: prepared.bundle.executables,
     treeHash: prepared.treeHash,
     treeHashGap: prepared.treeHashGap,
     lookup: pin.lookup,
     platformOk: platformClean(platform),
-  });
+  };
+  const settled = await settleBundle(gateArgs, withCoverage(platform, uncoveredCommit(pin, commit)), prepared.gate, settleOpts);
   if (settled === "blocked") {
     throw new Error(
       `${name} is unverified and not inert (more than markdown files, or scan findings). Nothing was installed. ` +
@@ -175,7 +176,7 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
     );
   }
 
-  return writeRemoteSkill(req, { owner, repo, skillName, path, branch, commit, skillMd, prepared, pin, selected, pinned: wanted !== undefined });
+  return writeRemoteSkill(req, { owner, repo, skillName, path, branch, commit, skillMd, prepared, pin, selected, pinned: wanted !== undefined, approved: approvedTree(prepared.gate, settleOpts) !== null });
 }
 
 interface CheckedSkill {
@@ -191,6 +192,8 @@ interface CheckedSkill {
   selected: RegistryVersion | null;
   /** The user named the version. */
   pinned: boolean;
+  /** The gate approved this exact folder (install-trust.ts approvedTree). */
+  approved: boolean;
 }
 
 async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Promise<MultiInstallResult> {
@@ -238,7 +241,9 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
   const installed = agents.filter((a) => a.status === "installed").map((a) => a.agentId);
   if (installed.length > 0) {
     const { version, declared } = resolveLockVersion(s.skillMd, s.pinned || !declaredVersion ? s.selected?.version : undefined);
-    const tier = await decideRegistryTier(`${s.owner}/${s.repo}/${s.skillName}`, s.skillMd, { treeHash: s.prepared.treeHash, lookup: s.pin.lookup });
+    const tier = await decideRegistryTier(`${s.owner}/${s.repo}/${s.skillName}`, s.skillMd, {
+      treeHash: s.prepared.treeHash, lookup: s.pin.lookup, approved: s.approved,
+    });
     const lock = ensureLockfile(req.lockDir);
     const entry = buildGitHubInstallLockEntry({
       version,

@@ -274,6 +274,20 @@ export interface SettleBundleOptions {
 }
 
 /**
+ * The approved version that covers this install, or null: its exact Git tree
+ * is approved, the security answer was clean and not overridden, and --force
+ * lifted no hard-fail finding. Only then may the lock tier be VERIFIED
+ * (lib/registry-tier.ts `approved`), whatever else let the install go on.
+ */
+export function approvedTree(
+  gate: BundleGateResult | undefined,
+  opts: Pick<SettleBundleOptions, "treeHash" | "lookup" | "platformOk">,
+): RegistryVersion | null {
+  const hardFail = !!gate?.forced || (gate?.blocking ?? []).length > 0;
+  return opts.platformOk && !hardFail ? verifiedTreeVersion(opts.lookup, opts.treeHash) : null;
+}
+
+/**
  * The last step of the install gate, once the bundle has been scanned and its
  * hard-fail findings refused (bundle-gate.ts).
  *
@@ -296,7 +310,7 @@ export async function settleBundle(
 ): Promise<PlatformSecurityGateResult> {
   if (verdict.state === "blocked") return "blocked";
   const hardFail = !!gate?.forced || (gate?.blocking ?? []).length > 0;
-  const approved = opts.platformOk && !hardFail ? verifiedTreeVersion(opts.lookup, opts.treeHash) : null;
+  const approved = approvedTree(gate, opts);
   if (approved) {
     const listed = (gate?.review ?? []).length > 0 ? "; installing with the findings above listed" : "";
     console.log(
@@ -341,6 +355,10 @@ export interface PluginReviewSkill {
   treeHash: string | null;
   /** Why treeHash is null, for the unverified message. */
   treeHashGap?: string | null;
+  /** The commit (or branch) this folder was read at, when it is not the plugin's. */
+  readCommit?: string;
+  /** The registry's answer the read followed; asked for here when absent. */
+  lookup?: RegistryLookup;
 }
 
 /**
@@ -372,10 +390,11 @@ export async function settlePluginReview(
     if (raw.state === "blocked") {
       throw new InstallRefusal(`Refusing to install ${s.name}: verified-skill.com reports CRITICAL findings.`, 1);
     }
-    const lookup = privateRepo ? undefined : await lookupRegistryVersions(platformSkillName(owner, repo, s.name));
-    if (platformClean(raw) && !s.gate?.forced && (s.gate?.blocking ?? []).length === 0 && verifiedTreeVersion(lookup, s.treeHash)) verifiedTree.add(s.name);
+    const lookup = privateRepo ? undefined : s.lookup ?? (await lookupRegistryVersions(platformSkillName(owner, repo, s.name)));
+    if (approvedTree(s.gate, { treeHash: s.treeHash, lookup, platformOk: platformClean(raw) })) verifiedTree.add(s.name);
     // As on a single skill install: a name-level verdict does not cover a commit the registry never scanned.
-    const verdict = readCommit === undefined ? raw : withCoverage(raw, uncoveredCommit({ lookup, approved: null }, readCommit));
+    const commit = s.readCommit ?? readCommit;
+    const verdict = commit === undefined ? raw : withCoverage(raw, uncoveredCommit({ lookup, approved: null }, commit));
     const settled = await settleBundle(args, verdict, s.gate, {
       executables: s.executables, treeHash: s.treeHash, treeHashGap: s.treeHashGap, lookup, platformOk: platformClean(raw),
     });

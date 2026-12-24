@@ -30,7 +30,7 @@
 //    UNVERIFIED_EXIT_CODE. --force never stands in for --allow-unverified.
 // ---------------------------------------------------------------------------
 
-import { checkPlatformSecurity } from "../security/index.js";
+import { checkPlatformSecurity, type PlatformSecurityResult } from "../security/index.js";
 import { getRepoVisibility, getRepoVisibilityFailure } from "./repo-visibility.js";
 import { dim, red, yellow } from "../utils/output.js";
 import { createPrompter, isTTY } from "../utils/prompts.js";
@@ -94,6 +94,14 @@ export function platformClean(verdict: PlatformVerdict): boolean {
   return verdict.state === "ok" && !verdict.overridden;
 }
 
+/** Only an explicit pass: overall PASS or CERTIFIED, every provider PASS, and no CRITICAL finding. */
+export function securityReportPassed(report: PlatformSecurityResult): boolean {
+  return !report.hasCritical &&
+    (report.overallVerdict === "PASS" || report.overallVerdict === "CERTIFIED") &&
+    report.providers.length > 0 &&
+    report.providers.every((p) => p.status === "PASS" && (p.verdict === null || p.verdict === "PASS") && !(p.criticalCount > 0));
+}
+
 /** Look up the external scans for `owner/repo/skill`; prints what it found. */
 export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): Promise<PlatformVerdict> {
   if (args.privateRepo) {
@@ -130,10 +138,7 @@ export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): P
     console.error(yellow("  --force: proceeding despite CRITICAL findings\n"));
     return { state: "ok", overridden: true };
   }
-  const passed = (report.overallVerdict === "PASS" || report.overallVerdict === "CERTIFIED") &&
-    report.providers.length > 0 &&
-    report.providers.every((p) => p.status === "PASS" && (p.verdict === null || p.verdict === "PASS") && !(p.criticalCount > 0));
-  if (passed) return { state: "ok" };
+  if (securityReportPassed(report)) return { state: "ok" };
   const what: Record<string, string> = {
     PENDING: "are pending",
     TIMED_OUT: "timed out",

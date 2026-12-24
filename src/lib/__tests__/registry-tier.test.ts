@@ -1,7 +1,7 @@
 // The lock tier: VERIFIED only on a Git tree match with an approved bundle.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { matchRegistryVersion, tierNote } from "../registry-tier.js";
+import { decideRegistryTier, decideRegistryTierForSkills, matchRegistryVersion, tierNote } from "../registry-tier.js";
 import type { RegistryVersion } from "../registry-version.js";
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -51,5 +51,30 @@ describe("matchRegistryVersion", () => {
 
   it("is content_differs when neither the tree nor SKILL.md match", () => {
     expect(matchRegistryVersion([v("1.0.0", TREE_A)], "# other", { treeHash: TREE_B }).reason).toBe("content_differs");
+  });
+});
+
+describe("the tier needs what the install gate settled", () => {
+  const lookup = { ok: true as const, versions: [v("1.0.0", TREE_A)] };
+  const known = { treeHash: TREE_A, lookup };
+
+  it("is VERIFIED only when the gate approved the folder", async () => {
+    expect((await decideRegistryTier("o/r/x", SKILL, { ...known, approved: true })).tier).toBe("VERIFIED");
+    for (const approved of [false, undefined]) {
+      const d = await decideRegistryTier("o/r/x", SKILL, { ...known, approved });
+      expect(d).toMatchObject({ tier: "UNSCANNED", reason: "not_settled", matchedVersion: "1.0.0" });
+      expect(tierNote("x", d)).toContain("recorded as UNSCANNED");
+    }
+  });
+
+  it("an approval of the gate does not make another tree VERIFIED", async () => {
+    expect((await decideRegistryTier("o/r/x", SKILL, { lookup, treeHash: TREE_B, approved: true })).tier).toBe("UNSCANNED");
+    expect((await decideRegistryTier("o/r/x", SKILL, { lookup: { ok: false }, treeHash: TREE_A, approved: true })).tier).toBe("UNSCANNED");
+  });
+
+  it("one skill that was not approved keeps the plugin from VERIFIED", async () => {
+    const skill = (name: string, approved: boolean) => ({ name, content: SKILL, ...known, approved });
+    expect((await decideRegistryTierForSkills("o/r", [skill("a", true), skill("b", true)])).tier).toBe("VERIFIED");
+    expect((await decideRegistryTierForSkills("o/r", [skill("a", true), skill("b", false)])).tier).toBe("UNSCANNED");
   });
 });

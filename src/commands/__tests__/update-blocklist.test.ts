@@ -425,6 +425,7 @@ describe("the tier of an unchanged skill", () => {
 
   it.each([
     ["reports a CRITICAL finding", { security: { [ID]: { overallVerdict: "FAIL", providers: [{ provider: "semgrep", status: "FAIL", verdict: "FAIL", criticalCount: 1 }] } } }],
+    ["is pending", { security: { [ID]: { overallVerdict: "PENDING", providers: [{ provider: "semgrep", status: "PENDING", verdict: null, criticalCount: 0 }] } } }],
     ["gives no answer", { securityDefault: "unknown" }],
   ] as Array<[string, Partial<FakeNetworkOptions>]>)("is not raised when the security report %s", async (_what, opts) => {
     await unscanned();

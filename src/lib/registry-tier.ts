@@ -13,6 +13,9 @@
 // tie its files to one tree (a folder at the repository root, a branch ref, a
 // degraded fetch, a local folder, registry-inline content), the skill is
 // UNSCANNED with the reason "bundle_unverified", and the install says which.
+// An install whose tree is approved is UNSCANNED too when it was forced, or
+// when the platform's security answer was not clean: the caller passes what
+// its gate settled (`approved`), and a missing answer counts as no.
 // Anything else (content newer than the last publish, a skill the registry
 // never saw, a private repo, an unreachable registry) is UNSCANNED too.
 // ---------------------------------------------------------------------------
@@ -49,7 +52,9 @@ export interface RegistryTierDecision {
     /** SKILL.md matched a version, but the bundle could not be compared (see bundleCheck). */
     | "bundle_unverified"
     /** SKILL.md matched a version, but the folder's tree differs from every approved bundle. */
-    | "bundle_differs";
+    | "bundle_differs"
+    /** The folder is an approved bundle, but the install gate did not approve it (forced, or no clean security answer). */
+    | "not_settled";
   /** With bundle_unverified: what was missing. */
   bundleCheck?: BundleCheck;
   /** Files besides SKILL.md that no registry hash covered (plugin extras such as commands). */
@@ -126,6 +131,11 @@ export interface DecideTierOptions extends BundleIdentity {
   privateRepo?: boolean;
   /** The registry's answer when the install already asked (the default pin does). */
   lookup?: RegistryLookup;
+  /**
+   * The install gate approved this exact folder (install-trust.ts
+   * approvedTree). Without it the tier is never VERIFIED.
+   */
+  approved?: boolean;
 }
 
 /**
@@ -141,7 +151,9 @@ export async function decideRegistryTier(
   if (!fullName) return { tier: "UNSCANNED", reason: "no_identity" };
   const lookup = opts.lookup ?? (await lookupRegistryVersions(fullName));
   if (!lookup.ok) return { tier: "UNSCANNED", reason: lookup.status === 404 ? "not_published" : "unreachable" };
-  return matchRegistryVersion(lookup.versions, content, opts);
+  const decision = matchRegistryVersion(lookup.versions, content, opts);
+  if (decision.tier === "VERIFIED" && opts.approved !== true) return { ...decision, tier: "UNSCANNED", reason: "not_settled" };
+  return decision;
 }
 
 export interface DecidePluginTierOptions {
@@ -152,12 +164,12 @@ export interface DecidePluginTierOptions {
 
 /**
  * Several skills installed under one lock entry (a plugin): VERIFIED only
- * when every skill folder matches an approved bundle and nothing else was
- * installed beside them.
+ * when the install gate approved every skill folder as an approved bundle and
+ * nothing else was installed beside them.
  */
 export async function decideRegistryTierForSkills(
   ownerRepo: string | null,
-  skills: Array<{ name: string; content: string; treeHash?: string | null }>,
+  skills: Array<{ name: string; content: string } & Pick<DecideTierOptions, "treeHash" | "lookup" | "approved">>,
   opts: DecidePluginTierOptions = {},
 ): Promise<RegistryTierDecision> {
   if (skills.length === 0) return { tier: "UNSCANNED", reason: "no_identity" };
@@ -166,6 +178,8 @@ export async function decideRegistryTierForSkills(
     const d = await decideRegistryTier(ownerRepo ? `${ownerRepo}/${s.name}` : null, s.content, {
       privateRepo: opts.privateRepo,
       treeHash: s.treeHash,
+      lookup: s.lookup,
+      approved: s.approved,
     });
     if (d.tier !== "VERIFIED") return d;
     first ??= d;
@@ -214,6 +228,12 @@ export function tierNote(name: string, d: RegistryTierDecision): string | null {
         ? "that version has no bundle hash on verified-skill.com"
         : "the installed folder could not be compared with the approved bundle";
     return `${name}: SKILL.md matches verified-skill.com version ${d.matchedVersion}, but ${why}; only the local scan checked the other files. Recorded as UNSCANNED.`;
+  }
+  if (d.reason === "not_settled") {
+    return (
+      `${name}: the skill folder matches verified-skill.com version ${d.matchedVersion}, but the install was forced or its ` +
+      "security answer was not clean; recorded as UNSCANNED."
+    );
   }
   if (d.reason === "bundle_differs") {
     return (

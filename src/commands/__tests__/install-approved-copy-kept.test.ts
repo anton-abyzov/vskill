@@ -193,7 +193,7 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a plu
     await verified();
     p.write(p.project, { ".claude/skills/two/mine.md": "mine" });
     online([pluginRepo({ tools: PLUGIN })]);
-    expect(await readOnly(at("two"), () => add(SPEC))).toBe(1);
+    expect(await readOnly(at("two"), () => add(SPEC, { allowUnverified: true }))).toBe(1);
     expect(text()).toContain("Plugin.");
     expect(entry()).toMatchObject({ tier: "UNSCANNED", stale: { agents: ["*"] } });
     expect(Object.keys(p.lockedSkills())).toEqual(["kit"]);
@@ -218,14 +218,14 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a plu
     expect(p.lockedSkills()).toEqual(before);
   });
 
-  it.each([["marketplace", () => add(SPEC), "two"], ["--repo --plugin", () => addPlugin(), "tools/two"]] as const)(
+  it.each([["marketplace", (opts: object) => add(SPEC, opts), "two"], ["--repo --plugin", (opts: object) => addPlugin(opts), "tools/two"]] as const)(
     "takes VERIFIED from the plugin's own earlier entry (%s)", async (_what, install, folder) => {
       pluginOnline(PLUGIN);
-      expect(await run(install), out()).toBe(0);
+      expect(await run(() => install({})), out()).toBe(0);
       expect(entry("tools").tier).toBe("VERIFIED");
       online([pluginRepo({ tools: { "skills/kit/SKILL.md": named("kit", "Newer."), "skills/two/SKILL.md": named("two", "Newer.") } })]);
       chmodSync(at(...folder.split("/"), "SKILL.md"), 0o444);
-      expect(await readOnly(at(...folder.split("/")), install)).toBe(1);
+      expect(await readOnly(at(...folder.split("/")), () => install({ allowUnverified: true }))).toBe(1);
       expect(entry("tools").tier).toBe("UNSCANNED");
     });
 

@@ -196,7 +196,13 @@ vskill install --tenant acme onboarding --version 1.0.0 --global \
 share the same display name, use the account skill list's
 `repoSlug:skillSlug` identity. The CLI verifies tenant/skill/version identity,
 all raw file hashes and sizes, the normalized tree hash, and safe relative
-paths before writing. Every text file also receives a local security scan.
+paths before writing. The whole bundle then goes through the same local gate as
+a public install: scripts are scanned as code, and a hard-fail finding refuses
+it. A bundle that holds more than markdown files, or has a high or critical
+finding, asks at a terminal; without one it exits 3 unless you pass
+`--allow-unverified`. A skill on the verified-skill.com blocklist is refused; it
+is looked up in the downloaded list. The bundle and its name are not sent
+anywhere for these checks.
 Bundles preserve supporting files and executable modes. Hosted installs support
 agents that natively read complete skill folders, including Codex, Claude Code,
 and Cursor. Transformer-only and clipboard agents are skipped during automatic

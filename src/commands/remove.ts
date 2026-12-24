@@ -15,7 +15,7 @@ import {
   buildPerAgentReport,
   resolvePluginId,
 } from "../lib/skill-lifecycle.js";
-import { removeSkillFolder } from "../installer/installed-files.js";
+import { assertSkillsRoot, removeSkillFolder } from "../installer/installed-files.js";
 import { raiseExitCode } from "./exit-code.js";
 import { bold, green, red, yellow, dim } from "../utils/output.js";
 
@@ -136,6 +136,18 @@ export async function removeCommand(
         raiseExitCode(1);
         failed.add(global);
       }
+    }
+  }
+
+  // The project's shared folder is removed after the entry (below), so a
+  // linked one must be found first.
+  if (!opts.global) {
+    try {
+      assertSkillsRoot(join(projectRoot, ".agents", "skills"), { global: false, projectRoot });
+    } catch (err) {
+      console.error(yellow("Failed to remove canonical store (project): ") + dim((err as Error).message));
+      raiseExitCode(1);
+      failed.add(false);
     }
   }
 

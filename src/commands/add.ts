@@ -919,10 +919,7 @@ async function installMarketplaceRepo(
 // Command file filter (prevents plugin internals leaking as slash commands)
 // ---------------------------------------------------------------------------
 
-import {
-  copyPluginFiltered,
-  shouldSkipFromCommands,
-} from "../shared/copy-plugin-filtered.js";
+import { copyPluginFiltered, shouldSkipFromCommands, writePluginFiltered } from "../shared/copy-plugin-filtered.js";
 export { copyPluginFiltered, shouldSkipFromCommands };
 
 // ---------------------------------------------------------------------------
@@ -1570,8 +1567,8 @@ async function installPluginDir(
   console.log(`  Source: ${dim(pluginDir)}`);
   console.log(dim("  ─────────────────────────────────────────────────\n"));
 
-  // Every file of the plugin, each with its own verdict (the copy below
-  // takes exactly these files: no symlinks, no agent rules files).
+  // Every file of the plugin, each with its own verdict; the copy below
+  // writes from this map and nothing else.
   console.log(dim("Running security scan on every plugin file..."));
   const localBundle = readLocalBundle(pluginDir);
   for (const linkPath of localBundle.symlinks) console.log(yellow(`  Not installed: ${linkPath} (symbolic link)`));
@@ -1647,7 +1644,8 @@ async function installPluginDir(
       if (existsSync(cacheDir)) {
         rmSync(cacheDir, { recursive: true, force: true });
       }
-      copyPluginFiltered(pluginDir, cacheDir);
+      // Exactly the files the gate scanned, from the bytes it scanned.
+      writePluginFiltered(localBundle.files, cacheDir, { sourceName: basename(pluginDir), executables: localBundle.executables });
       ensureSkillMdNaming(cacheDir, { caseOnly: true });
       fixHookPermissions(cacheDir);
       locations.push(`${agent.displayName}: ${cacheDir}`);

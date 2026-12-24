@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { computeBundleSha, isVcsMetadataPath } from "./bundle-hash.js";
+import { computeBundleSha } from "./bundle-hash.js";
 
 describe("computeBundleSha", () => {
   it("does not depend on key order", () => {
@@ -28,12 +28,12 @@ describe("computeBundleSha", () => {
     expect(computeBundleSha({ a: "", b: "x" })).not.toBe(computeBundleSha({ a: "x", b: "" }));
   });
 
-  it("ignores VCS metadata and normalises separators", () => {
+  it("normalises separators and hashes every file it is given", () => {
     const base = computeBundleSha({ "SKILL.md": "x", "scripts/a.sh": "y" });
-    expect(computeBundleSha({ "SKILL.md": "x", "scripts\\a.sh": "y", ".git/HEAD": "ref" })).toBe(base);
-    expect(computeBundleSha({ "./SKILL.md": "x", "scripts/a.sh": "y", "sub/.svn/x": "1" })).toBe(base);
-    expect(isVcsMetadataPath(".hg/store")).toBe(true);
-    expect(isVcsMetadataPath(".github/copilot-instructions.md")).toBe(false);
+    expect(computeBundleSha({ "./SKILL.md": "x", "scripts\\a.sh": "y" })).toBe(base);
+    for (const extra of [".git", ".hg/hgrc", "sub/.svn/x"]) {
+      expect(computeBundleSha({ "SKILL.md": "x", "scripts/a.sh": "y", [extra]: "1" })).not.toBe(base);
+    }
   });
 
   it("matches the documented algorithm", () => {

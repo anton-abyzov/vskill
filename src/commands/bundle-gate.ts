@@ -30,13 +30,11 @@
 // scan read, before anything is dropped or rewritten.
 // ---------------------------------------------------------------------------
 
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
 import { executionHits, MEDIA_TEXT_SCAN_MAX, mediaTextRuns, notInertByType } from "../scanner/inert.js";
 import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
 import { ADVISORY_IDS, isHardFailFinding } from "../scanner/judge-guard.js";
-import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
+import { computeBundleSha, normalizeBundlePath } from "../lockfile/bundle-hash.js";
 import { bold, dim, green, red, yellow } from "../utils/output.js";
 
 export interface BlockingFile {
@@ -356,51 +354,5 @@ export function reportBundleGate(gate: BundleGateResult, label: string): string 
   );
 }
 
-/** Files that a local copy never takes from a source folder. */
-const LOCAL_SKIP_NAMES = new Set([".vskill-source.json", ".vskill-meta.json"]);
-
-function decodeLocal(bytes: Buffer): string | Uint8Array {
-  if (bytes.includes(0)) return new Uint8Array(bytes);
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return new Uint8Array(bytes);
-  }
-}
-
-export interface LocalBundle {
-  files: BundleFiles;
-  executables: string[];
-  /** Symbolic links: never scanned, never copied. */
-  symlinks: string[];
-}
-
-/**
- * Read every file under a local folder as a bundle: text as strings, other
- * files as bytes, executable bits recorded. Symbolic links are listed and
- * left out (the copy skips them too); VCS metadata is left out.
- */
-export function readLocalBundle(root: string): LocalBundle {
-  const files: BundleFiles = {};
-  const executables: string[] = [];
-  const symlinks: string[] = [];
-  const walk = (dir: string, rel: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      if (LOCAL_SKIP_NAMES.has(name)) continue;
-      const full = join(dir, name);
-      const relPath = rel ? `${rel}/${name}` : name;
-      if (isVcsMetadataPath(relPath)) continue;
-      const st = lstatSync(full);
-      if (st.isSymbolicLink()) {
-        symlinks.push(relPath);
-      } else if (st.isDirectory()) {
-        walk(full, relPath);
-      } else if (st.isFile()) {
-        files[relPath] = decodeLocal(readFileSync(full));
-        if ((st.mode & 0o111) !== 0) executables.push(relPath);
-      }
-    }
-  };
-  walk(root, "");
-  return { files, executables, symlinks };
-}
+// The local folder reader lives in shared/ so the --plugin-dir copy writes from the same map.
+export { readLocalBundle, type LocalBundle } from "../shared/local-bundle.js";

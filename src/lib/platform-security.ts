@@ -8,10 +8,15 @@
 // Two steps, because the second needs the local bundle scan:
 //
 // 1. platformSecurityVerdict, before anything is downloaded: a CRITICAL
-//    provider finding blocks unless --force. No answer (unknown skill,
-//    unreachable, any non-2xx), a PENDING or TIMED_OUT scan, or a repository
-//    whose visibility GitHub would not confirm (rate limit, outage) is
-//    "unverified".
+//    provider finding blocks unless --force (exit 1). Only an explicit pass
+//    counts as clean: overall PASS or CERTIFIED with every provider PASS
+//    and no critical count anywhere. Everything else is "unverified" (the
+//    exit 3 path, never a silent install): no answer (unknown skill,
+//    unreachable, any non-2xx), PENDING, TIMED_OUT, FAIL without a CRITICAL
+//    finding, CONCERNS, an unknown or missing verdict, no providers, and a
+//    repository whose visibility GitHub would not confirm. CONCERNS is
+//    unverified on purpose: the platform does not emit it as a pass, so an
+//    approved row for the exact tree does not lift it either.
 // 2. decideUnverifiedInstall, after the whole-bundle scan, for any skill
 //    whose exact Git tree verified-skill.com has not approved (a name-level
 //    "ok", a private repository and a forced gate included). The local
@@ -125,10 +130,20 @@ export async function platformSecurityVerdict(args: PlatformSecurityGateArgs): P
     console.error(yellow("  --force: proceeding despite CRITICAL findings\n"));
     return { state: "ok", overridden: true };
   }
-  if (report.overallVerdict === "PENDING" || report.overallVerdict === "TIMED_OUT") {
-    return { state: "unverified", why: `external scans on verified-skill.com are ${report.overallVerdict.toLowerCase().replace("_", " ")}` };
-  }
-  return { state: "ok" };
+  const passed = (report.overallVerdict === "PASS" || report.overallVerdict === "CERTIFIED") &&
+    report.providers.length > 0 &&
+    report.providers.every((p) => p.status === "PASS" && !(p.criticalCount > 0));
+  if (passed) return { state: "ok" };
+  const what: Record<string, string> = {
+    PENDING: "are pending",
+    TIMED_OUT: "timed out",
+    FAIL: "failed without a CRITICAL finding",
+    CONCERNS: "raised concerns",
+  };
+  return {
+    state: "unverified",
+    why: `external scans on verified-skill.com ${what[report.overallVerdict] ?? "did not report a pass"}`,
+  };
 }
 
 /**

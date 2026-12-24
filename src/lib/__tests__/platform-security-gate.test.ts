@@ -133,6 +133,63 @@ describe("decideUnverifiedInstall after the bundle scan", () => {
   });
 });
 
+describe("platformSecurityVerdict counts only an explicit pass as clean", () => {
+  const provider = (status: string, criticalCount = 0) => ({ provider: "p", status, verdict: status, criticalCount });
+  const r = (overallVerdict: string, providers = [provider("PASS")], hasCritical = false) => ({ hasCritical, overallVerdict, providers, reportUrl: "" });
+
+  it.each([
+    ["PASS", r("PASS")],
+    ["CERTIFIED", r("CERTIFIED")],
+  ])("%s with every provider passing is ok", async (_label, value) => {
+    report.value = value;
+    expect(await platformSecurityVerdict(base)).toEqual({ state: "ok" });
+  });
+
+  it.each([
+    ["FAIL with no CRITICAL finding", r("FAIL", [provider("FAIL")])],
+    ["FAIL with a passing provider", r("FAIL", [provider("PASS")])],
+    ["CONCERNS", r("CONCERNS")],
+    ["PENDING", r("PENDING", [provider("PENDING")])],
+    ["TIMED_OUT", r("TIMED_OUT", [provider("TIMED_OUT")])],
+    ["an unknown verdict", r("APPROVED")],
+    ["a missing verdict", { hasCritical: false, providers: [provider("PASS")], reportUrl: "" }],
+    ["PASS with no providers", r("PASS", [])],
+    ["PASS with a failing provider", r("PASS", [provider("PASS"), provider("FAIL")])],
+    ["PASS with a critical count on a passing provider", r("PASS", [provider("PASS", 2)])],
+  ])("%s is unverified, never ok", async (_label, value) => {
+    report.value = value;
+    const verdict = await platformSecurityVerdict(base);
+    expect(verdict.state).toBe("unverified");
+    // Unverified goes to the exit 3 path, not a refusal.
+    expect(await platformSecurityGate({ ...base, interactive: false })).toBe("blocked");
+    expect(await platformSecurityGate({ ...base, interactive: false, allowUnverified: true })).toBe("ok");
+  });
+
+  it("FAIL without a CRITICAL finding does not install a script bundle on an approved tree", async () => {
+    const { gateBundle } = await import("../../commands/bundle-gate.js");
+    const { settleBundle } = await import("../../commands/install-trust.js");
+    const { platformClean } = await import("../platform-security.js");
+    const tree = `git-tree:${"ab".repeat(20)}`;
+    const gate = gateBundle({ "SKILL.md": "# Kit\n\nRun `bash scripts/run.sh`.\n", "scripts/run.sh": "echo vskill-probe-marker\n" });
+    const lookup = { ok: true as const, versions: [{ version: "1.0.0", certTier: "VERIFIED", bundleHash: tree, gitSha: "ef".repeat(20) }] };
+    for (const overall of ["FAIL", "CONCERNS", "BOGUS"]) {
+      report.value = r(overall, [provider(overall === "FAIL" ? "FAIL" : "PASS")]);
+      const raw = await platformSecurityVerdict(base);
+      const args = { ...base, interactive: false, allowUnverified: false, yes: false };
+      expect(await settleBundle(args, raw, gate, { treeHash: tree, lookup: lookup as never, platformOk: platformClean(raw) })).toBe("blocked");
+    }
+    report.value = pass;
+    const raw = await platformSecurityVerdict(base);
+    expect(await settleBundle({ ...base, interactive: false }, raw, gate, { treeHash: tree, lookup: lookup as never, platformOk: platformClean(raw) })).toBe("ok");
+  });
+
+  it("a CRITICAL finding still blocks (exit 1 path)", async () => {
+    report.value = critical;
+    expect(await platformSecurityVerdict(base)).toEqual({ state: "blocked" });
+    expect(await platformSecurityGate({ ...base, interactive: false, allowUnverified: true })).toBe("blocked");
+  });
+});
+
 describe("install --help", () => {
   it("lists --allow-unverified and --force on the install command", () => {
     const src = readFileSync(new URL("../../index.ts", import.meta.url), "utf8");

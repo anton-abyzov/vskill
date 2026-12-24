@@ -160,10 +160,18 @@ describe("a file the bundle runs is a script, whatever its extension", () => {
   });
 
   it("honest docs-only shapes stay docs-only and clean", async () => {
-    const r = await modes(HONEST_DOCS);
+    const { "references/LICENSE.txt": _licence, "data/rules.json": _data, ...markdown } = HONEST_DOCS;
+    const r = await modes(markdown);
     expect(r.gate.scan.files.filter((f) => f.kind === "code").map((f) => f.path)).toEqual([]);
     expect(r.facts).toMatchObject({ docsOnly: true, clean: true });
     expect([r.A, r.B, r.C]).toEqual([0, 0, 0]);
+  });
+
+  it("a licence or data file next to honest docs needs a verdict for this exact tree", async () => {
+    const r = await modes(HONEST_DOCS);
+    expect(r.gate.scan.files.filter((f) => f.kind === "code").map((f) => f.path)).toEqual([]);
+    expect(r.facts).toMatchObject({ docsOnly: false, clean: true });
+    expect([r.A, r.B, r.C]).toEqual([3, 0, 3]);
   });
 });
 

@@ -125,20 +125,28 @@ describe("controls keep their outcomes", () => {
     },
   );
 
-  it("honest docs with data, a licence and commands for the user's own project stay inert", async () => {
-    const m = await modes({
+  it("honest docs with commands for the user's own project stay inert", async () => {
+    const docs = {
       "SKILL.md": "---\nname: kit\ndescription: Notes.\n---\n\nStart your app with `node server.js`, then run `python -m pytest`.\n",
       "references/guide.md": "# Guide\n\n```bash\nsource .venv/bin/activate\neval \"$(ssh-agent -s)\"\n```\n",
-      "agents/openai.yaml": "interface:\n  display_name: Kit\n",
-      "evals/evals.json": "{\"evals\": [{\"prompt\": \"run node index.js\"}]}\n",
-      "LICENSE.txt": "Permission is hereby granted, free of charge.\n",
       "assets/logo.png": Uint8Array.from(Buffer.from(
         "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082",
         "hex",
       )),
-    });
+    };
+    const m = await modes(docs);
     expect(m.facts.reasons).toEqual([]);
     expect([m.A, m.B, m.C]).toEqual([0, 0, 0]);
+    // Data and licence files are not markdown or media: they need a verdict.
+    for (const [path, content] of [
+      ["agents/openai.yaml", "interface:\n  display_name: Kit\n"],
+      ["evals/evals.json", "{\"evals\": [{\"prompt\": \"run node index.js\"}]}\n"],
+      ["LICENSE.txt", "Permission is hereby granted, free of charge.\n"],
+    ]) {
+      const d = await modes({ ...docs, [path]: content });
+      expect(d.facts.reasons).toEqual([`${path} (not markdown or media)`]);
+      expect([d.A, d.B, d.C]).toEqual([3, 0, 3]);
+    }
   });
 
   it("a .txt or extensionless file is not an inert type", async () => {

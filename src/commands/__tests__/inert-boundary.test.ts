@@ -94,13 +94,14 @@ describe("inert boundary by file name and bytes alone", () => {
     }
   }
 
-  // Canary: the mocks above are live. Unmocked, the fenced run of a
-  // markdown file that reads as a script makes this bundle not inert; with
-  // the text checks off it is markdown only, so it counts as inert here.
+  // Canary: the mocks above are live. Unmocked, the fenced run and the
+  // sniff (`set -e`) make this bundle not inert; with the text checks off it
+  // is markdown only, so it counts as inert here. (A `#!` first line is a
+  // byte check, not a text check, and stays on.)
   it("the text checks are switched off in this file", async () => {
     const r = await silent({
       "SKILL.md": "# Kit\n\n```sh\nbash references/setup.md\n```\n",
-      "references/setup.md": "#!/bin/sh\necho vskill-probe-marker\n",
+      "references/setup.md": "set -e\necho vskill-probe-marker\n",
     });
     expect(r.reasons).toEqual([]);
     expect(r.docsOnly).toBe(true);

@@ -32,7 +32,7 @@ const PNG = Uint8Array.from(Buffer.from(
   "hex",
 ));
 
-async function silent(files: Record<string, string | Uint8Array>): Promise<{ docsOnly: boolean; A: boolean; C: boolean }> {
+async function silent(files: Record<string, string | Uint8Array>): Promise<{ docsOnly: boolean; A: boolean; C: boolean; reasons: string[] }> {
   const gate = gateBundle(files);
   const args = { owner: "o", repo: "r", skillName: "kit", privateRepo: false, force: false, allowUnverified: false, yes: false, interactive: false };
   const lookup = { ok: true as const, versions: [{ version: "1.0.0", certTier: "VERIFIED", bundleHash: OTHER, gitSha: "ef".repeat(20) }] };
@@ -41,7 +41,8 @@ async function silent(files: Record<string, string | Uint8Array>): Promise<{ doc
   try {
     const A = gate.ok && (await settleBundle(args, { state: "unverified", why: "unreachable" }, gate, { treeHash: TREE, lookup: { ok: false } as never, platformOk: false })) === "ok";
     const C = gate.ok && (await settleBundle(args, { state: "ok" }, gate, { treeHash: TREE, lookup: lookup as never, platformOk: true })) === "ok";
-    return { docsOnly: bundleFacts(gate).docsOnly, A, C };
+    const facts = bundleFacts(gate);
+    return { docsOnly: facts.docsOnly, A, C, reasons: facts.reasons };
   } finally {
     quiet.mockRestore();
     quietErr.mockRestore();
@@ -101,11 +102,12 @@ describe("inert boundary by file name and bytes alone", () => {
       "SKILL.md": "# Kit\n\n```sh\nbash references/setup.md\n```\n",
       "references/setup.md": "#!/bin/sh\necho vskill-probe-marker\n",
     });
+    expect(r.reasons).toEqual([]);
     expect(r.docsOnly).toBe(true);
   });
 
   it("markdown and well-formed media alone still install with no question", async () => {
     const r = await silent({ "SKILL.md": SKILL_TEXTS[0], "references/guide.md": "# Guide\n", "assets/logo.png": PNG });
-    expect(r).toEqual({ docsOnly: true, A: true, C: true });
+    expect(r).toEqual({ docsOnly: true, A: true, C: true, reasons: [] });
   });
 });

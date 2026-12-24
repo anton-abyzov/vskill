@@ -160,6 +160,21 @@ describe("AC-05: update refuses a blocked skill", () => {
     expect(out()).not.toContain("plugin — update it with");
   });
 
+  it.each([
+    { source: `marketplace:${SPEC}#tools`, skills: ["fine", "kit"] },
+    { source: `github:${SPEC}#plugin:tools`, files: ["fine/SKILL.md", "kit/SKILL.md"] },
+  ])("a plugin with a blocked skill is refused ($source)", async (fields) => {
+    p.lock({ tools: { ...fields, agents: ["claude-code"] } });
+    const before = p.lockedSkills();
+    serve(false, BLOCKED);
+    expect(await run(() => update({ force: true, allowUnverified: true }))).toBe(1);
+    expect(p.lockedSkills()).toEqual(before);
+    expect(out()).toContain("Refusing to update tools: it is blocked because its skill kit is on the verified-skill.com blocklist");
+    expect(out()).toContain(REASON);
+    expect(out()).toContain("vskill remove tools");
+    expect(out()).not.toContain("plugin — update it with");
+  });
+
   it("a repository block covers every skill of it", async () => {
     const before = await installed("kit", "fine");
     serve(true, { blocked: { [`${SPEC}/*`]: { reason: REASON } } });
@@ -309,6 +324,14 @@ describe("AC-06: private and local sources", () => {
     expect(text()).toContain("Old.");
     expect(out()).toContain(REASON);
     expect(platformCalls()).toEqual(["https://verified-skill.com/api/v1/blocklist"]);
+  });
+
+  it("a blocked skill of a private plugin is refused, without a request that names it", async () => {
+    privateSkill({ blocked: { [`${OWNER}/${SECRET}/kit`]: { reason: REASON } } });
+    p.lock({ tools: { source: `marketplace:${OWNER}/${SECRET}#tools`, skills: ["kit"], agents: ["claude-code"] } });
+    expect(await run(() => update())).toBe(1);
+    expect(out()).toContain("its skill kit is on the verified-skill.com blocklist");
+    expect([...new Set(platformCalls())]).toEqual(["https://verified-skill.com/api/v1/blocklist"]);
   });
 
   it("a local plugin keeps its reinstall hint and exit 0", async () => {

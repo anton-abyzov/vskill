@@ -40,7 +40,7 @@ import type { UnregisteredPlugin } from "../marketplace/index.js";
 import { checkInstallSafety, checkLocalInstallSafety } from "../blocklist/blocklist.js";
 import { checkRepoInstallSafety } from "../blocklist/entry-safety.js";
 import { blockedAmong, printBlockedError, printBlockedWarning, printRejectedWarning, printTaintedWarning } from "./install-blocklist.js";
-import { pluginOverVerified, readApprovedPluginSkill, takesUnapproved, type PluginConsent, type PluginSkillRead } from "./plugin-approval.js";
+import { mayEnableFromBranch, pluginOverVerified, readApprovedPluginSkill, takesUnapproved, type PluginConsent, type PluginSkillRead } from "./plugin-approval.js";
 import { getSkill, searchSkills } from "../api/client.js";
 import type { SkillSearchResult } from "../api/client.js";
 import { platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
@@ -918,9 +918,10 @@ async function installMarketplaceRepo(
       if (!r.installed) continue;
       const entry = lockForWrite.skills[r.name];
       if (!entry) continue;
-      if (marketplaceName && opts.enable !== false && pluginBundles.get(r.name)?.some((b) => b.bundle.readRef !== readRef)) {
-        console.log(yellow(`  ${r.name}: Claude Code installs its own copy from the marketplace, at the branch and not at the approved commit written here. Use --no-enable to leave that copy out.`));
-      }
+      if (marketplaceName && opts.enable !== false && !(await mayEnableFromBranch(
+        { plugin: r.name, allowUnverified: !!opts.allowUnverified, yes: !!opts.yes },
+        { pinned: !!pluginBundles.get(r.name)?.some((b) => b.bundle.readRef !== readRef), approved: !!pluginVerified.get(r.name) },
+      ))) continue;
       try {
         const enableResult = enableAfterInstall(r.name, entry, opts);
         if (enableResult.invoked && enableResult.pluginId) {

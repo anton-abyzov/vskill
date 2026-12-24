@@ -48,15 +48,18 @@ const executablesOf = (download: PrivateDownload): string[] => download.manifest
 /** The files an install writes: agent rules files are reported and never installed. */
 const installedFiles = (download: PrivateDownload): string[] => Object.keys(withoutAgentRulesFiles(download.files)).sort();
 
+/** The names the blocklist may list the skill under; the lock keeps them for the check of a pinned copy. */
+const namesOf = (download: PrivateDownload): string[] =>
+  [...new Set([download.skill.name, download.skill.displayName].filter((name): name is string => !!name))];
+
 /**
  * The blocklist check of a private repository (blocklist/entry-safety.ts): the
  * skill is looked up in the downloaded list only, so at most the anonymous
  * full list is requested. A list that cannot be read is said, not refused.
  */
-async function blockedPrivateSkill(download: PrivateDownload): Promise<EntrySafety | null> {
-  const names = new Set([download.skill.name, download.skill.displayName].filter((name): name is string => !!name));
-  for (const name of names) {
-    const safety: EntrySafety = { ...(await checkLocalInstallSafety(name, download.contentHash, download.skill.repoUrl)), ownSource: true };
+async function blockedPrivateNames(names: Iterable<string>, contentHash: string, repoUrl: string | undefined): Promise<EntrySafety | null> {
+  for (const name of new Set(names)) {
+    const safety: EntrySafety = { ...(await checkLocalInstallSafety(name, contentHash, repoUrl)), ownSource: true };
     if (safety.blocked) return safety;
     const note = staleListNote(safety);
     if (note) console.log(yellow(`  ${note}`));
@@ -66,6 +69,21 @@ async function blockedPrivateSkill(download: PrivateDownload): Promise<EntrySafe
     }
   }
   return null;
+}
+
+const blockedPrivateSkill = (download: PrivateDownload): Promise<EntrySafety | null> =>
+  blockedPrivateNames(namesOf(download), download.contentHash, download.skill.repoUrl);
+
+/**
+ * The same check for a pinned copy, which `update` does not download: from the
+ * lock entry alone. An entry without recorded names is looked up by its lock
+ * name, its slug and its folder in the repository.
+ */
+export function blockedPinnedPrivateSkill(name: string, entry: SkillLockEntry): Promise<EntrySafety | null> {
+  const slug = entry.hostedPrivate?.skillSlug?.replace(/^private:/, "");
+  const folder = entry.sourceSkillPath?.split("/").at(-2);
+  const names = [...(entry.hostedPrivate?.names ?? []), name, slug, folder].filter((n): n is string => !!n);
+  return blockedPrivateNames(names, entry.sha, entry.sourceRepoUrl);
 }
 
 /** The whole-bundle scan of a public install (bundle-gate.ts). Throws on a hard-fail finding unless forced. */
@@ -143,7 +161,7 @@ function lockEntry(tenant: PrivateTenant, slug: string, download: PrivateDownloa
     source: `hosted-private:${tenant.tenantId}/${slug}`, sourceType: "hosted-private", sourcePrivate: true,
     sourceRepoUrl: download.skill.repoUrl, sourceSkillPath: download.skill.skillPath, sourceCommitSha: download.gitSha,
     scope, files: installedFiles(download),
-    hostedPrivate: { tenantId: tenant.tenantId, tenantSlug: tenant.slug, skillId: download.skill.id, skillSlug: slug, treeHash: download.treeHash, agents: agents.map((agent) => agent.id), agentFiles: Object.fromEntries(agents.map((agent) => [agent.id, installedFiles(download)])), copy },
+    hostedPrivate: { tenantId: tenant.tenantId, tenantSlug: tenant.slug, skillId: download.skill.id, skillSlug: slug, names: namesOf(download), treeHash: download.treeHash, agents: agents.map((agent) => agent.id), agentFiles: Object.fromEntries(agents.map((agent) => [agent.id, installedFiles(download)])), copy },
   };
 }
 export async function installPrivateCommand(source: string | undefined, opts: PrivateInstallOptions): Promise<void> {
@@ -245,5 +263,5 @@ export async function updateHostedPrivateSkill(name: string, entry: SkillLockEnt
   }
   if (lockCurrent) return entry;
   return { ...entry, ...lockEntry(tenant, provenance.skillSlug, download, scope, selected, provenance.copy),
-    hostedPrivate: { ...provenance, treeHash: download.treeHash, agentFiles: nextInventories } };
+    hostedPrivate: { ...provenance, names: namesOf(download), treeHash: download.treeHash, agentFiles: nextInventories } };
 }

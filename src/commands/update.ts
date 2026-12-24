@@ -2,7 +2,7 @@
 // vskill update -- update installed skills
 // ---------------------------------------------------------------------------
 
-import { raiseExitCode } from "./exit-code.js";
+import { exitCodeOf, raiseExitCode } from "./exit-code.js";
 import {
   blockedUpdateMessage,
   blocklistAnswered,
@@ -672,7 +672,8 @@ async function updateTarget(
     // The check install makes before it fetches, ahead of every skip: a pin,
     // a plugin or an unchanged copy does not make a blocked skill safe, and
     // neither --force nor --allow-unverified lifts it. The files and the lock
-    // entry stay. A hosted-private skill is not named to the public API.
+    // entry stay. A hosted-private skill is not named to the public API: it is
+    // looked up in the downloaded list, here when pinned, else in its update.
     const hostedPrivate = entry.sourceType === "hosted-private" || entry.source?.startsWith("hosted-private:") || !!entry.hostedPrivate;
     const safety = hostedPrivate ? null : await checkEntrySafety(name, entry);
     if (safety?.blocked) {
@@ -692,6 +693,22 @@ async function updateTarget(
       console.log(yellow(staleList));
     }
 
+    if (hostedPrivate && entry.pinnedVersion && !opts.force) {
+      try {
+        const { blockedPinnedPrivateSkill } = await import("./install-private.js");
+        const blocked = await blockedPinnedPrivateSkill(name, entry);
+        if (blocked) {
+          console.log(red(blockedUpdateMessage(name, blocked, global)));
+          raiseExitCode(1);
+          continue;
+        }
+      } catch (error) {
+        console.error(`Private blocklist check failed for ${name}: ${(error as Error).message}`);
+        raiseExitCode(1);
+        continue;
+      }
+    }
+
     // Skip pinned skills unless --force is used
     if (entry.pinnedVersion && !opts.force) {
       console.log(dim(`${name}: pinned at ${entry.pinnedVersion} — skipping`));
@@ -702,7 +719,7 @@ async function updateTarget(
     if (hostedPrivate) {
       try {
         const { updateHostedPrivateSkill } = await import("./install-private.js");
-        const next = await updateHostedPrivateSkill(name, entry, agents, projectRoot);
+        const next = await updateHostedPrivateSkill(name, entry, agents, projectRoot, { allowUnverified: opts.allowUnverified, yes: opts.yes });
         lock.skills[name] = next;
         if (next !== entry) {
           updated++;
@@ -710,7 +727,7 @@ async function updateTarget(
         } else console.log(dim(`${name}: already up to date (private)`));
       } catch (error) {
         console.error(`Private update failed for ${name}: ${(error as Error).message}`);
-        raiseExitCode(1);
+        raiseExitCode(exitCodeOf(error)); // 3 for an unverified refusal
       }
       continue;
     }

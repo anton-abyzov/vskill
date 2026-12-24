@@ -52,26 +52,57 @@ export interface EntrySafety extends InstallSafetyResult {
   ownSource: boolean;
   /** The registry lists the skill at trust tier T0 (blocked). */
   blockedTier?: true;
+  /** The skill inside a plugin entry that is blocked, when it is not the plugin itself. */
+  blockedSkill?: string;
 }
 
 const UNKNOWN: EntrySafety = { blocked: false, rejected: false, checked: "none", ownSource: false };
 
 const repoUrlOf = (ref: GitHubRepoRef): string => `https://github.com/${ref.owner}/${ref.repo}`;
 
-/** The name and repository an install checked for this entry: a plugin's own name, else the lock name. */
-function identityOf(name: string, entry: SkillLockEntry): { checkName: string; repo: GitHubRepoRef | null; local: boolean } {
+/** The skills a plugin entry records: its `skills` (marketplace), and each folder of `files` that holds a SKILL.md. */
+function recordedSkills(entry: SkillLockEntry): string[] {
+  const folders = (entry.files ?? []).flatMap((f) => /^([^/]+)\/skill\.md$/i.exec(f)?.[1] ?? []);
+  return [...(entry.skills ?? []), ...folders].filter(Boolean);
+}
+
+/** The names and repository an install checked for this entry: a plugin's own name and its skills, else the lock name. */
+function identityOf(name: string, entry: SkillLockEntry): { checkNames: string[]; repo: GitHubRepoRef | null; local: boolean } {
   const parsed = parseSource(entry.source ?? "");
   switch (parsed.type) {
     case "local":
-      return { checkName: name, repo: localDirGitHubRepo(parsed.baseName), local: true };
+      return { checkNames: [name], repo: localDirGitHubRepo(parsed.baseName), local: true };
     case "registry":
-      return { checkName: parsed.skillName, repo: parseGitHubRepoRef(entry.sourceRepoUrl), local: false };
+      return { checkNames: [parsed.skillName], repo: parseGitHubRepoRef(entry.sourceRepoUrl), local: false };
     case "github-plugin":
     case "marketplace":
-      return { checkName: parsed.pluginName, repo: lockEntryGitHubRepo(entry), local: false };
+      return { checkNames: [parsed.pluginName, ...recordedSkills(entry)], repo: lockEntryGitHubRepo(entry), local: false };
     default:
-      return { checkName: name, repo: lockEntryGitHubRepo(entry), local: false };
+      return { checkNames: [name], repo: lockEntryGitHubRepo(entry), local: false };
   }
+}
+
+/** Names checked at once, after the first. */
+const CHECKS_AT_ONCE = 20;
+
+/**
+ * One answer for all names: the first block, else the least certain answer.
+ * The first name goes alone, so it refreshes an old list for the rest.
+ */
+async function checkNamesWith(
+  names: readonly string[],
+  check: (name: string) => Promise<InstallSafetyResult>,
+): Promise<InstallSafetyResult & Pick<EntrySafety, "blockedSkill">> {
+  const [own, ...skills] = [...new Set(names)];
+  const answers = [await check(own)];
+  if (answers[0].blocked) return answers[0];
+  for (let from = 0; from < skills.length; from += CHECKS_AT_ONCE) {
+    const batch = await Promise.all(skills.slice(from, from + CHECKS_AT_ONCE).map((name) => check(name)));
+    const hit = batch.findIndex((a) => a.blocked);
+    if (hit >= 0) return { ...batch[hit], blockedSkill: skills[from + hit] };
+    answers.push(...batch);
+  }
+  return answers.find((a) => !blocklistAnswered(a)) ?? answers.find((a) => a.staleCacheFrom) ?? answers[0];
 }
 
 /**
@@ -81,13 +112,13 @@ function identityOf(name: string, entry: SkillLockEntry): { checkName: string; r
 export async function checkEntrySafety(name: string, entry: SkillLockEntry): Promise<EntrySafety> {
   try {
     const privateSource = await isPrivateSource(entry);
-    const { checkName, repo, local } = identityOf(name, entry);
+    const { checkNames, repo, local } = identityOf(name, entry);
     const repoUrl = repo ? repoUrlOf(repo) : undefined;
     // A registry entry may record a repository too; it is named only once GitHub confirms it public.
     const listOnly = privateSource || (!!repo && (await isPrivateOrUnknownRepo(repo.owner, repo.repo)));
-    const safety = listOnly
-      ? await checkLocalInstallSafety(checkName, undefined, repoUrl)
-      : await checkInstallSafety(checkName, undefined, repoUrl);
+    const safety = await checkNamesWith(checkNames, (checkName) => listOnly
+      ? checkLocalInstallSafety(checkName, undefined, repoUrl)
+      : checkInstallSafety(checkName, undefined, repoUrl));
     const ownSource = local ||
       (privateSource && (entry.sourcePrivate === true || (!!repo && repoUnansweredReason(repo.owner, repo.repo) === null)));
     return { ...safety, ownSource };
@@ -139,7 +170,8 @@ export function blockedReason(safety: EntrySafety): string {
   if (safety.blockedTier) return "blocked on verified-skill.com (trust tier T0)";
   const entry = safety.entry;
   const kind = [entry?.threatType, entry?.severity].map(oneLine).filter(Boolean).join(", ");
-  return `on the verified-skill.com blocklist${kind ? ` (${kind})` : ""}: ${oneLine(entry?.reason) || "no reason given"}`;
+  const through = safety.blockedSkill ? `blocked because its skill ${oneLine(safety.blockedSkill)} is ` : "";
+  return `${through}on the verified-skill.com blocklist${kind ? ` (${kind})` : ""}: ${oneLine(entry?.reason) || "no reason given"}`;
 }
 
 /** The command that removes an installed skill. */

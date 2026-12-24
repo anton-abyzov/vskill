@@ -72,6 +72,35 @@ describe("checkEntrySafety", () => {
     expect(safety).toMatchObject({ checked: "live", ownSource: false });
   });
 
+  describe("the skills a plugin entry records", () => {
+    const REPO_URL = "https://github.com/acme/tools";
+    const blocks = (name: string) => async (asked: string) => ({ ...CLEAR, blocked: asked === name });
+
+    it.each([
+      ["marketplace, by its skills", { source: "marketplace:acme/tools#bundle", skills: ["one", "two"] }],
+      ["marketplace, by its files", { source: "marketplace:acme/tools#bundle", files: ["one/SKILL.md", "two/SKILL.md", "two/docs/a.md"] }],
+      ["--plugin, by its files", { source: "github:acme/tools#plugin:bundle", files: ["SKILL.md", "go.md", "one/SKILL.md", "two/SKILL.md"] }],
+    ])("are checked too (%s)", async (_what, over) => {
+      m.live.mockImplementation(blocks("two"));
+      const safety = await checkEntrySafety("bundle", entry(over));
+      expect(m.live.mock.calls).toEqual(["bundle", "one", "two"].map((name) => [name, undefined, REPO_URL]));
+      expect(safety).toMatchObject({ blocked: true, blockedSkill: "two", ownSource: false });
+      expect(blockedReason(safety)).toContain("its skill two is on the verified-skill.com blocklist");
+    });
+
+    it("of a private repository are looked up in the downloaded list only", async () => {
+      m.local.mockImplementation(blocks("one"));
+      const safety = await checkEntrySafety("bundle", entry({ source: "marketplace:acme/secret#bundle", skills: ["one"] }));
+      expect(safety).toMatchObject({ blocked: true, blockedSkill: "one", ownSource: true });
+      expect(m.live).not.toHaveBeenCalled();
+    });
+
+    it("one name without an answer leaves the entry without one", async () => {
+      m.live.mockImplementation(async (name: string) => ({ ...CLEAR, checked: name === "one" ? "none" : "live" }));
+      expect(blocklistAnswered(await checkEntrySafety("bundle", entry({ source: "marketplace:acme/tools#bundle", skills: ["one", "two"] })))).toBe(false);
+    });
+  });
+
   it.each([
     ["a repository GitHub says is private", { source: "github:acme/secret" }, true],
     ["a repository GitHub hides", { source: "github:acme/hidden" }, true],

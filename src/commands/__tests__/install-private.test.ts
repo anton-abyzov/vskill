@@ -20,11 +20,16 @@ vi.mock("../../blocklist/blocklist.js", async (original) => {
     },
   };
 });
+vi.mock("../../agents/agents-registry.js", async (original) => {
+  const real = await original<typeof import("../../agents/agents-registry.js")>();
+  return { ...real, detectInstalledAgents: async () => real.getInstallableAgents().filter((agent) => agent.id === "codex") };
+});
 vi.mock("../../lockfile/project-root.js", () => ({ getProjectRoot: () => state.root }));
 import type { BlocklistChecked, BlocklistEntry } from "../../blocklist/types.js";
 import { getInstallableAgents } from "../../agents/agents-registry.js";
-import { readLockfile } from "../../lockfile/index.js";
+import { readLockfile, writeLockfile } from "../../lockfile/index.js";
 import { computePrivateTreeHash, type PrivateDownload } from "../../api/private-skills.js";
+import { updateCommand } from "../update.js";
 import { installPrivateCommand, privateInstallName, updateHostedPrivateSkill } from "../install-private.js";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const tenant = { tenantId: "tenant1", slug: "team", name: "Team", role: "OWNER", installationId: 22 };
@@ -374,6 +379,76 @@ describe("hosted private install through real loopback HTTP", () => {
       await expect(updateHostedPrivateSkill(name, entry, codex(), state.root, { allowUnverified: true }))
         .rejects.toMatchObject({ exitCode: 1, message: expect.stringContaining("Refusing to update") });
       expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(skillMd);
+    });
+
+    describe("through `vskill update`", () => {
+      const SCRIPTED = { ...DOCS, "SKILL.md": SKILL + "\nUpdated.\n", "scripts/check.sh": "#!/bin/sh\necho checked\n" };
+      const locked = (name: string) => readLockfile(state.root)!.skills[name];
+
+      it("exits 3 for an unverified version, and --allow-unverified installs it", async () => {
+        const { name, dir, skillMd } = await installed(DOCS);
+        artifact = bundle("1.1.0", SCRIPTED);
+        await updateCommand(name, {});
+        expect(process.exitCode).toBe(3);
+        expect(printed()).toContain("--allow-unverified");
+        expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(skillMd);
+        expect(locked(name).version).toBe("1.0.0");
+        process.exitCode = 0;
+        await updateCommand(name, { allowUnverified: true });
+        expect(process.exitCode).toBe(0);
+        expect(existsSync(join(dir, "scripts/check.sh"))).toBe(true);
+        expect(locked(name).version).toBe("1.1.0");
+        expectPrivateCallsOnly();
+      });
+
+      it("-y never asks at a terminal", async () => {
+        const { name } = await installed(DOCS);
+        artifact = bundle("1.1.0", SCRIPTED);
+        state.tty = true;
+        await updateCommand(name, { yes: true });
+        expect(state.confirm).not.toHaveBeenCalled();
+        expect(process.exitCode).toBe(3);
+      });
+
+      it("exits 1 for a failed download", async () => {
+        const { name } = await installed(DOCS);
+        failure = 404;
+        await updateCommand(name, { allowUnverified: true });
+        expect(process.exitCode).toBe(1);
+      });
+
+      it.each([
+        ["its name", {}, {}],
+        ["its folder, in an entry without recorded names", {}, { names: undefined }],
+        ["its display name", { skillName: "shown" }, {}],
+      ])("a pinned skill blocked by %s exits 1 without a download", async (_what, over, provenance) => {
+        artifact = bundle("1.0.0", DOCS);
+        artifact.skill.displayName = "shown";
+        await install({ version: "1.0.0" });
+        expect(process.exitCode).toBe(0);
+        const lock = readLockfile(state.root)!;
+        const name = privateInstallName(tenant, artifact);
+        Object.assign(lock.skills[name].hostedPrivate!, provenance);
+        writeLockfile(lock, state.root);
+        const before = locked(name);
+        state.blocklist = [listed(over)];
+        calls = [];
+        await updateCommand(name, { allowUnverified: true });
+        expect(process.exitCode).toBe(1);
+        expect(printed()).toContain(`Refusing to update ${name}`);
+        expect(printed()).toContain(`vskill remove ${name}`);
+        expect(printed()).not.toContain("pinned at");
+        expect(locked(name)).toEqual(before);
+        expect(calls).toEqual([]);
+      });
+
+      it("a pinned skill that is not blocked is skipped as before", async () => {
+        artifact = bundle("1.0.0", DOCS);
+        await install({ version: "1.0.0" });
+        await updateCommand(privateInstallName(tenant, artifact), {});
+        expect(process.exitCode).toBe(0);
+        expect(printed()).toContain("pinned at 1.0.0");
+      });
     });
 
     it("refreshes an older lock inventory that lists a rules file without asking", async () => {

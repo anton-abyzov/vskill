@@ -7,7 +7,8 @@
 // an approved copy is not replaced; the whole plugin is then refused. A skill
 // the registry does not list, or that its approved commit lacks (it moved, or
 // the approval is of another skill of that name), is taken from the branch
-// with consent only: --allow-unverified, or a yes at a terminal.
+// with consent only: --allow-unverified, or a yes at a terminal. Enabling the
+// plugin in Claude Code fetches the branch again, so it follows the same rule.
 // ---------------------------------------------------------------------------
 
 import { rawFileUrl, readTextOrAbsent } from "../lib/github-read.js";
@@ -37,13 +38,36 @@ export interface PluginConsent {
 }
 
 /** Whether the user takes content of the plugin that no approval covers; `why` is said before the question. */
-export async function takesUnapproved(consent: PluginConsent, why: string): Promise<boolean> {
+export async function takesUnapproved(
+  consent: PluginConsent,
+  why: string,
+  question = `Install the unapproved content of plugin ${consent.plugin}, in place of any approved copy?`,
+): Promise<boolean> {
   if (consent.allowUnverified || consent.agreed) return true;
   if (!canPromptForUnverified(consent.yes)) return false;
   consent.beforePrompt?.();
   console.log(yellow(`  ${why}`));
-  consent.agreed = await createPrompter().promptConfirm(`Install the unapproved content of plugin ${consent.plugin}, in place of any approved copy?`, false);
+  consent.agreed = await createPrompter().promptConfirm(question, false);
   return consent.agreed;
+}
+
+/**
+ * Whether `claude plugin install` may run for a plugin just written. It
+ * fetches the branch itself, so unless every skill was approved at the branch
+ * commit it takes consent. Pass a new `consent`: a yes to the install did not
+ * answer this question. Without consent the written files stay, not enabled.
+ */
+export async function mayEnableFromBranch(consent: PluginConsent, written: { pinned: boolean; approved: boolean }): Promise<boolean> {
+  if (written.approved && !written.pinned) return true;
+  const why = `${consent.plugin}: the files vskill wrote are ${written.pinned ? "the approved commit" : "unverified content it scanned"}; ` +
+    "enabling the plugin through Claude Code fetches the branch instead.";
+  if (consent.allowUnverified) {
+    console.log(yellow(`  ${why}`));
+    return true;
+  }
+  if (await takesUnapproved(consent, why, `Enable the unapproved content of plugin ${consent.plugin} in Claude Code?`)) return true;
+  console.log(yellow(`  ${why} Not enabled. To enable it anyway, rerun with --allow-unverified; to install without enabling, use --no-enable.`));
+  return false;
 }
 
 /** One skill of a plugin as it will be installed. */

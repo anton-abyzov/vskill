@@ -16,6 +16,12 @@ vi.mock("../../agents/agents-registry.js", async (original) => {
   const { AGENTS: list } = await import("./helpers/linked-project.js");
   return { ...(await original<object>()), detectInstalledAgents: async () => list };
 });
+const enabled = vi.hoisted(() => [] as string[]);
+vi.mock("../../utils/claude-plugin.js", async (original) => ({
+  ...(await original<object>()),
+  claudePluginInstall: (id: string, scope: string) => void enabled.push(`${id} ${scope}`),
+  claudePluginMarketplaceList: () => ["example"],
+}));
 const prompts = vi.hoisted(() => ({ tty: false, answer: false, asked: [] as string[] }));
 vi.mock("../../utils/prompts.js", async (original) => ({
   ...(await original<object>()),
@@ -35,6 +41,7 @@ let p: LinkedProject;
 let net: ReturnType<typeof createFakeNetwork>;
 beforeEach(() => {
   Object.assign(prompts, { tty: false, answer: false, asked: [] });
+  enabled.length = 0;
   p = new LinkedProject(); // HOME is a temporary folder from here on
   for (const name of ["VSKILL_API_URL", "VSKILL_API_BASE", "VSKILL_GITHUB_TOKEN", "VSKILL_TEST_GITHUB_PAT", "VSKILL_TEST_PRIVATE_GITHUB_PAT", "GITHUB_TOKEN", "GH_TOKEN"]) vi.stubEnv(name, "");
   vi.stubEnv("VSKILL_NO_GH_CLI", "1");
@@ -281,6 +288,76 @@ describe.each(PATHS)("the approved version (%s)", (_how, install, folder) => {
     online({ repos: [repo], registry: {} });
     expect(await run(() => install({ allowUnverified: true })), out()).toBe(0);
     expect(entry("tools").tier).toBe("UNSCANNED");
+  });
+});
+
+describe("enabling a plugin in Claude Code", () => {
+  const [[, marketplace], [, repoPlugin]] = PATHS;
+  /** The approved commit is behind the branch. */
+  const behind = () => {
+    const repo = movedRepo(kit("Branch."), kit("Approved."));
+    online({ repos: [repo], registry: { [ID]: [version(repo)] } });
+  };
+  const unverified = () => online({ repos: [pluginRepo({ tools: kit("Branch.") })], registry: {} });
+  const LEVELS = [["user", { global: true }], ["project", { scope: "project" }]] as const;
+  const written = (level: string) => readFileSync(join(level === "user" ? p.home : p.project, ".claude", "skills", "kit", "SKILL.md"), "utf8");
+
+  it.each(LEVELS)("behind the branch: not enabled, and the approved files stay (%s)", async (level, opts) => {
+    behind();
+    expect(await run(() => marketplace(opts)), out()).toBe(0);
+    expect(enabled).toEqual([]);
+    expect(written(level)).toContain("Approved.");
+    const line = p.output.find((l) => l.includes("Not enabled")) ?? "";
+    for (const part of ["tools: the files vskill wrote are the approved commit", "fetches the branch", "--allow-unverified", "--no-enable"]) expect(line).toContain(part);
+  });
+
+  it("unverified: not enabled, also with --force", async () => {
+    for (const opts of [{}, { force: true }]) {
+      unverified();
+      expect(await run(() => marketplace({ scope: "project", ...opts })), out()).toBe(0);
+      expect(enabled).toEqual([]);
+      expect(out()).toContain("Not enabled");
+      expect(written("project")).toContain("Branch.");
+    }
+  });
+
+  it.each(LEVELS)("--allow-unverified enables it (%s)", async (level, opts) => {
+    behind();
+    expect(await run(() => marketplace({ ...opts, allowUnverified: true })), out()).toBe(0);
+    expect(enabled).toEqual([`tools@example ${level}`]);
+    expect(out()).toContain("fetches the branch");
+    expect(written(level)).toContain("Approved.");
+  });
+
+  it.each([true, false])("asks at a terminal and follows the answer (%s)", async (answer) => {
+    vi.stubEnv("CI", "");
+    Object.assign(prompts, { tty: true, answer });
+    behind();
+    expect(await run(() => marketplace({ yes: false, scope: "project" })), out()).toBe(0);
+    expect(prompts.asked).toEqual(["Enable the unapproved content of plugin tools in Claude Code?"]);
+    expect(enabled).toEqual(answer ? ["tools@example project"] : []);
+    expect(written("project")).toContain("Approved.");
+  });
+
+  it("approved at the branch commit: enabled with no question", async () => {
+    const repo = pluginRepo({ tools: kit("Approved.") });
+    online({ repos: [repo], registry: { [ID]: [version(repo, HEAD)] } });
+    expect(await run(() => marketplace({ scope: "project" })), out()).toBe(0);
+    expect(enabled).toEqual(["tools@example project"]);
+    expect(out()).not.toContain("fetches the branch");
+  });
+
+  it("--no-enable asks and enables nothing", async () => {
+    behind();
+    expect(await run(() => marketplace({ scope: "project", enable: false, allowUnverified: true })), out()).toBe(0);
+    expect(enabled).toEqual([]);
+    expect(out()).not.toContain("Not enabled");
+  });
+
+  it("--repo --plugin never enables through Claude Code", async () => {
+    behind();
+    expect(await run(() => repoPlugin({ global: true, allowUnverified: true })), out()).toBe(0);
+    expect(enabled).toEqual([]);
   });
 });
 

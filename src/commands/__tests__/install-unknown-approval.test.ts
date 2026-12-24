@@ -132,6 +132,7 @@ describe("the approved version cannot be looked up", () => {
     const repo = skillRepo(A);
     online(repo, {});
     expect(await p.exitCode(() => add(ID))).toBe(0);
+    expect(entry().tier).toBe("UNSCANNED");
     repo.commits[HEAD] = B;
     online(repo, {});
     expect(await p.exitCode(() => update()), out()).toBe(0);

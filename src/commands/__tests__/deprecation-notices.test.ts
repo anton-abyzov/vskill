@@ -150,7 +150,7 @@ describe("vskill outdated (AC-02, AC-03)", () => {
   });
 
   it("keeps --json stdout parseable and sends the notice to stderr", async () => {
-    writeProject(OLD_COPY);
+    writeProject(OLD_COPY, { tier: "UNSCANNED" }); // not published: it follows its branch
     rawResponses.set(RAW, SOURCE_SKILL);
     const { outdatedCommand } = await import("../outdated.js");
     // The source changed since install, so --json also reports an update (exit 1).

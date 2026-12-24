@@ -49,7 +49,7 @@ vi.mock("../lockfile/index.js", () => ({
 const mockGetSkill = vi.hoisted(() => vi.fn());
 vi.mock("../api/client.js", () => ({
   getSkill: (...args: unknown[]) => mockGetSkill(...args),
-  // Not published on the platform.
+  // Not published on the platform, so the GitHub entries below are UNSCANNED ones.
   getVersions: async () => {
     throw Object.assign(new Error("not found"), { status: 404 });
   },
@@ -209,7 +209,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "aaa111bbb222",
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
         },
@@ -442,7 +442,7 @@ describe("updateCommand", () => {
       agents: ["claude-code"],
       skills: {
         frontend: {
-          version: "1.0.0", sha: "aaa111bbb222", tier: "VERIFIED",
+          version: "1.0.0", sha: "aaa111bbb222", tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z", source: "github:test/repo",
         },
         backend: {
@@ -474,7 +474,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: fullSha,
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -506,7 +506,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.5.0",
           sha: fullSha,
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -586,7 +586,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "agents/a.md", "agents/b.md"],
@@ -622,7 +622,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "assets/fonts/Inter.woff2", "scripts/lib/a.mjs"],
@@ -659,7 +659,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md", "agents/a.md", "agents/b.md"],
@@ -693,7 +693,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-sha-" + "0".repeat(56),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           // no files field — pre-migration entry
@@ -734,7 +734,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-" + "0".repeat(60),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -796,7 +796,7 @@ describe("updateCommand", () => {
         frontend: {
           version: "1.0.0",
           sha: "old-" + "0".repeat(60),
-          tier: "VERIFIED",
+          tier: "UNSCANNED",
           installedAt: "2026-01-01T00:00:00.000Z",
           source: "github:test/repo",
           files: ["SKILL.md"],
@@ -873,7 +873,7 @@ describe("updateCommand — user-level lock (~/.agents/vskill.lock)", () => {
     skills: Object.fromEntries(names.map((n) => [n, {
       version: "1.0.0",
       sha: `old-${n}`,
-      tier: "VERIFIED",
+      tier: "UNSCANNED",
       installedAt: "2026-01-01T00:00:00.000Z",
       source: "github:test/repo",
     }])),
@@ -1056,7 +1056,7 @@ describe("updateCommand — user-level plugin entries", () => {
     version: 1,
     agents: [],
     skills: Object.fromEntries(Object.entries(entries).map(([n, e]) => [n, {
-      version: "1.0.0", sha: "old", tier: "VERIFIED", installedAt: "", ...e,
+      version: "1.0.0", sha: "old", tier: "UNSCANNED", installedAt: "", ...e,
     }])),
     createdAt: "",
     updatedAt: "",
@@ -1196,7 +1196,7 @@ describe("updateCommand — recorded agents and declared version (1792)", () => 
       frontend: {
         version: "1.0.0",
         sha: "aaa111bbb222",
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:test/repo",
         ...entry,
@@ -1298,7 +1298,7 @@ describe("updateCommand — the shared .agents/skills copy follows the entry's a
       frontend: {
         version: "1.0.0",
         sha: "aaa111bbb222",
-        tier: "VERIFIED",
+        tier: "UNSCANNED",
         installedAt: "2026-01-01T00:00:00.000Z",
         source: "github:test/repo",
         files: ["SKILL.md", "old.md"],

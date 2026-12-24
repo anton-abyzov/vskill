@@ -50,6 +50,7 @@ function repo(headContent: string, extra: Record<string, string> = {}): FakeRepo
     headSha: SHA_HEAD,
     commits: {
       [SHA_V1]: { "skills/greet/SKILL.md": skillMd("1.0.0") },
+      [SHA_V11]: V11_FILES,
       [SHA_HEAD]: { "skills/greet/SKILL.md": headContent, ...extra },
     },
   };
@@ -97,7 +98,9 @@ async function install(source: string, opts: Record<string, unknown> = {}) {
 
 describe("AC-03: lock tier comes from the registry", () => {
   it("records UNSCANNED and names the registry's latest version when HEAD differs", async () => {
-    useNetwork({ repos: [repo(skillMd("3.1.0", "Greet HEAD"))], registry });
+    // No recorded commit, so the default branch is read.
+    const uncommitted = registry["acme/skills/greet"].map(({ gitSha: _none, ...v }) => v);
+    useNetwork({ repos: [repo(skillMd("3.1.0", "Greet HEAD"))], registry: { "acme/skills/greet": uncommitted } });
     await install("acme/skills/greet");
     expect(state.lock!.skills.greet.tier).toBe("UNSCANNED");
     expect(out.join("\n")).toContain("latest on verified-skill.com: 1.1.0");

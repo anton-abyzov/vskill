@@ -222,8 +222,8 @@ describe("private skills never reach verified-skill.com", () => {
     // The private skills were looked for on GitHub only.
     expect(calls.some((c) => c.url.includes("raw.githubusercontent.com/acme/secret-skills")
       || c.url.includes("api.github.com/repos/acme/secret-skills/contents"))).toBe(true);
-    // The public GitHub skill still gets its registry fallback.
-    expect(platformCalls().some((c) => c.url.endsWith("/api/v1/skills/open-skill"))).toBe(true);
+    // 1996: a GitHub skill is never looked up in the registry by its bare name.
+    expect(platformCalls().some((c) => c.url.endsWith("/api/v1/skills/open-skill"))).toBe(false);
     expectNoPrivateDataSent();
   });
 

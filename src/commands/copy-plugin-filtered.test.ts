@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { copyPluginFiltered } from "./add.js";
+import { planPluginFiles } from "../shared/copy-plugin-filtered.js";
 
 
 // ---------------------------------------------------------------------------
@@ -195,5 +196,16 @@ describe("copyPluginFiltered never promotes or copies agent rules files", () => 
     }
     expect(existsSync(join(targetDir, "s", "link.txt"))).toBe(false);
     expect(existsSync(join(targetDir, "s", "SKILL.md"))).toBe(true);
+  });
+});
+
+describe("commands/ and skills/ merged into one folder", () => {
+  it("refuses two different files for one path", () => {
+    expect(() => planPluginFiles({ "commands/kit/SKILL.md": "# A\n", "skills/kit/SKILL.md": "# B\n" }, "/tmp/example/tools")).toThrow(/one file/);
+    expect(() => planPluginFiles({ "commands/Go.md": "# A\n", "skills/go.md/SKILL.md": "# B\n" }, "/tmp/example/tools")).toThrow(/collide/);
+  });
+  it("keeps files with paths of their own", () => {
+    const plan = planPluginFiles({ "commands/go.md": "# A\n", "skills/kit/SKILL.md": "# B\n" }, "/tmp/example/tools");
+    expect(plan.map((f) => f.rel).sort()).toEqual(["go.md", "kit/SKILL.md"]);
   });
 });

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertInside, childPath, MAX_SEGMENT_LENGTH, safeRepoPath, safeSegment, unsafeSegment, UnsafePathError } from "../safe-segment.js";
+import { assertInside, childPath, MAX_SEGMENT_LENGTH, pathCollision, safeRepoPath, safeSegment, unsafeSegment, UnsafePathError } from "../safe-segment.js";
 import { assertNoCaseCollisions } from "../../discovery/github-skill-bundle.js";
 import { sanitizeInstallBundleFiles } from "../bundle-files.js";
 
@@ -66,6 +66,20 @@ describe("Unicode normal forms collide", () => {
   });
   it("in install bundle files", () => {
     expect(() => sanitizeInstallBundleFiles({ "café.md": "a", "café.md": "b" })).toThrow(/collide/);
+  });
+});
+
+describe("paths one case-insensitive folder cannot hold", () => {
+  it.each([
+    [["notes", "Notes/a.md"]],
+    [["a/B.md", "A/b.md"]],
+    [["class.md", "cla\u017fs.md"]],
+  ])("%j", (paths) => {
+    expect(pathCollision(paths)).toHaveLength(2);
+    expect(() => sanitizeInstallBundleFiles(Object.fromEntries(paths.map((x) => [`references/${x}`, "x"])))).toThrow();
+  });
+  it("accepts names that only share a prefix", () => {
+    expect(pathCollision(["a/b.md", "a/b.md.txt", "a/bc/d.md"])).toBeNull();
   });
 });
 

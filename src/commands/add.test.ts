@@ -3424,7 +3424,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
   it("aborts in non-TTY when registry name does not match any discovered skill", async () => {
     mockGetSkill.mockResolvedValue({
-      name: "remotion-dev-skills-remotion",
+      name: "remotion-dev-skills-captions",
       author: "remotion-dev",
       content: undefined,
       repoUrl: "https://github.com/remotion-dev/skills",
@@ -3432,7 +3432,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
       updatedAt: "2026-02-20T00:00:00Z",
     });
 
-    // Registry name "remotion-dev-skills-remotion" does NOT match dir names
+    // No folder has the name the registry gives
     mockDiscoverSkills.mockResolvedValue([
       { name: "remotion", path: "skills/remotion/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/remotion/SKILL.md" },
       { name: "video-editor", path: "skills/video-editor/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/video-editor/SKILL.md" },
@@ -3449,7 +3449,7 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
 
     // Non-TTY + no match → should abort, not install all
     await expect(
-      addCommand("remotion-dev-skills-remotion", {}),
+      addCommand("remotion-dev-skills-captions", {}),
     ).rejects.toThrow("process.exit");
 
     const errorOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls
@@ -3459,6 +3459,30 @@ describe("addCommand registry fallback auto-selects matching skill", () => {
     expect(errorOutput).toContain("remotion, video-editor");
 
     mockExit.mockRestore();
+  });
+
+  it("accepts the older owner-repo-name registry slug", async () => {
+    mockGetSkill.mockResolvedValue({
+      name: "remotion-dev-skills-remotion",
+      author: "remotion-dev",
+      content: undefined,
+      repoUrl: "https://github.com/remotion-dev/skills",
+      installs: 0,
+      updatedAt: "2026-02-20T00:00:00Z",
+    });
+
+    mockDiscoverSkills.mockResolvedValue([
+      { name: "remotion", path: "skills/remotion/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/remotion/SKILL.md" },
+      { name: "video-editor", path: "skills/video-editor/SKILL.md", rawUrl: "https://raw.githubusercontent.com/remotion-dev/skills/main/skills/video-editor/SKILL.md" },
+    ]);
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => "# Skill content",
+    }) as unknown as typeof fetch;
+
+    await addCommand("remotion-dev-skills-remotion", {});
+    expect(Object.keys(mockWriteLockfile.mock.calls[0][0].skills)).toEqual(["remotion"]);
   });
 
   it("auto-selects with case-insensitive match (registry slug vs directory name)", async () => {

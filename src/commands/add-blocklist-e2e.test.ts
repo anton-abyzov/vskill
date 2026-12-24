@@ -257,7 +257,7 @@ beforeEach(() => {
       ok: true,
       text: async () => "# Safe Skill\nNormal content",
       arrayBuffer: async () => new TextEncoder().encode("# Safe Skill\nNormal content").buffer,
-      json: async () => ({ entries: [], count: 0, lastUpdated: null }),
+      json: async () => ({ entries: [], count: 0, lastUpdated: null, tree: [] }),
       headers: { get: () => null },
     };
   }) as unknown as typeof fetch;

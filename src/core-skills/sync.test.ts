@@ -72,6 +72,15 @@ describe("core-skills/sync", () => {
     mkdirSync(skillsSource, { recursive: true });
   });
 
+  it("reports a skill it could not sync and syncs the others", () => {
+    createSkillFixture(skillsSource, "good");
+    mkdirSync(join(skillsSource, "bad"));
+    writeFileSync(join(skillsSource, "bad", "SKILL.md"), Buffer.from([0x23, 0x20, 0xff, 0xfe]));
+    const skipped: string[] = [];
+    expect(syncCoreSkills([makeAgent()], projectRoot, skillsSource, (name, why) => void skipped.push(`${name}: ${why}`))).toBe(1);
+    expect(skipped).toEqual([expect.stringMatching(/^bad: ./)]);
+  });
+
   afterEach(() => {
     rmSync(tempDir, { recursive: true, force: true });
     vi.restoreAllMocks();

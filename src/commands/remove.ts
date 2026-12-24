@@ -2,7 +2,6 @@
 // vskill remove -- remove an installed skill from all agents
 // ---------------------------------------------------------------------------
 
-import { existsSync, lstatSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { resolveTilde } from "../utils/paths.js";
@@ -16,6 +15,8 @@ import {
   buildPerAgentReport,
   resolvePluginId,
 } from "../lib/skill-lifecycle.js";
+import { removeSkillFolder } from "../installer/installed-files.js";
+import { raiseExitCode } from "./exit-code.js";
 import { bold, green, red, yellow, dim } from "../utils/output.js";
 
 interface RemoveOptions {
@@ -24,15 +25,6 @@ interface RemoveOptions {
   force?: boolean;
   /** 0724 T-007: structured JSON output (matches enable/disable shape). */
   json?: boolean;
-}
-
-function lexists(p: string): boolean {
-  if (existsSync(p)) return true;
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
 }
 
 async function confirm(message: string): Promise<boolean> {
@@ -93,19 +85,23 @@ export async function removeCommand(
   // report can say "removed" instead of "not-applicable" for them.
   const removedAgentIds = new Set<string>();
 
+  // Scopes (true: user level) with a folder that could not be removed.
+  const failed = new Set<boolean>();
+
   const canonicalDirs = new Set([
     join(projectRoot, ".agents", "skills", skillName),
     join(globalAgentsRoot, "skills", skillName),
   ]);
 
   for (const agent of agents) {
-    const paths: Array<{ label: string; dir: string }> = [];
+    const paths: Array<{ label: string; skillsDir: string; global: boolean }> = [];
 
     if (!opts.global) {
       // Local dirs
       paths.push({
         label: `${agent.displayName} (local)`,
-        dir: join(projectRoot, agent.localSkillsDir, skillName),
+        skillsDir: join(projectRoot, agent.localSkillsDir),
+        global: false,
       });
     }
 
@@ -115,36 +111,37 @@ export async function removeCommand(
       for (const globalDir of agentGlobalInstallDirs(agent, resolveTilde)) {
         paths.push({
           label: `${agent.displayName} (global)`,
-          dir: join(globalDir, skillName),
+          skillsDir: globalDir,
+          global: true,
         });
       }
     }
 
-    for (const { label, dir } of paths) {
+    for (const { label, skillsDir, global } of paths) {
       // 0894: an agent whose skills dir IS the shared .agents/skills folder
       // (Codex) is handled by the canonical-store cleanup below, which keeps
       // the lockfile guard and reports every shared-reader agent.
-      if (canonicalDirs.has(dir)) continue;
-      // lstat, not existsSync: a link left dangling (its target already
-      // gone) must be removed too.
-      if (lexists(dir)) {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-          removedFrom.push(label);
-          removedCount++;
-          removedAgentIds.add(agent.id);
-        } catch (err) {
-          console.error(
-            yellow(`Failed to remove from ${label}: `) +
-              dim((err as Error).message),
-          );
-        }
+      if (canonicalDirs.has(join(skillsDir, skillName))) continue;
+      // A link left dangling (its target already gone) is removed too.
+      try {
+        if (!removeSkillFolder(skillsDir, skillName, { global, projectRoot })) continue;
+        removedFrom.push(label);
+        removedCount++;
+        removedAgentIds.add(agent.id);
+      } catch (err) {
+        console.error(
+          yellow(`Failed to remove from ${label}: `) +
+            dim((err as Error).message),
+        );
+        raiseExitCode(1);
+        failed.add(global);
       }
     }
   }
 
-  // Update lockfile
-  if (projectEntry) {
+  // Update lockfile. A scope with a folder that could not be removed keeps
+  // its entry (and its shared copy, below): the skill is still installed.
+  if (projectEntry && !failed.has(false)) {
     removeSkillFromLock(skillName, projectRoot);
   }
 
@@ -152,17 +149,17 @@ export async function removeCommand(
   // installSymlink() writes. The loop above only deletes per-agent
   // copies/symlinks — without this, the canonical store (the symlink
   // target) is stranded on disk forever.
-  if (!opts.local && globalEntry) {
+  if (!opts.local && globalEntry && !failed.has(true)) {
     // Global installs keep their lockfile at ~/.agents/vskill.lock; drop the
     // entry there too since the loop above deleted the global agent files.
     removeSkillFromLock(skillName, globalLockRoot);
   }
 
-  const canonicalTargets: Array<{ label: string; dir: string; lockDir?: string; global: boolean }> = [];
+  const canonicalTargets: Array<{ label: string; skillsDir: string; lockDir?: string; global: boolean }> = [];
   if (!opts.global) {
     canonicalTargets.push({
       label: "canonical store (project)",
-      dir: join(projectRoot, ".agents", "skills", skillName),
+      skillsDir: join(projectRoot, ".agents", "skills"),
       lockDir: projectRoot,
       global: false,
     });
@@ -170,17 +167,17 @@ export async function removeCommand(
   if (!opts.local) {
     canonicalTargets.push({
       label: "canonical store (global)",
-      dir: join(globalAgentsRoot, "skills", skillName),
+      skillsDir: join(globalAgentsRoot, "skills"),
       lockDir: globalLockRoot,
       global: true,
     });
   }
-  for (const { label, dir, lockDir, global } of canonicalTargets) {
+  for (const { label, skillsDir, lockDir, global } of canonicalTargets) {
     // Only delete the payload once no lockfile entry references it.
     if (readLockfile(lockDir)?.skills[skillName]) continue;
-    if (!existsSync(dir)) continue;
+    if (failed.has(global)) continue;
     try {
-      rmSync(dir, { recursive: true, force: true });
+      if (!removeSkillFolder(skillsDir, skillName, { global, projectRoot })) continue;
       removedFrom.push(label);
       removedCount++;
       // 0894: agents that read the shared .agents/skills in this scope were
@@ -195,6 +192,7 @@ export async function removeCommand(
       console.error(
         yellow(`Failed to remove ${label}: `) + dim((err as Error).message),
       );
+      raiseExitCode(1);
     }
   }
 
@@ -278,7 +276,7 @@ export async function removeCommand(
     console.log(dim(`  Run: claude plugin uninstall ${pluginId}`));
   }
 
-  if (skillEntry) {
+  if (skillEntry && failed.size === 0) {
     console.log(dim("\nLockfile updated."));
   }
 }

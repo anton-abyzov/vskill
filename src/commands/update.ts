@@ -3,9 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import { raiseExitCode } from "./exit-code.js";
-import { unlinkSync, rmdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-// 0706 T-005: `relative` + `sep` for cross-platform ghost-file cleanup guard.
-import { join, resolve, relative, isAbsolute, sep as pathSep } from "node:path";
+import { readFileSync, existsSync } from "node:fs";
+import { join, isAbsolute } from "node:path";
 import os from "node:os";
 import { readLockfile, writeLockfile } from "../lockfile/index.js";
 import { resolveLockTargets, type LockTarget } from "../lockfile/scope.js";
@@ -15,6 +14,10 @@ import { resolveTilde } from "../utils/paths.js";
 import type { SkillLockEntry, VskillLock } from "../lockfile/types.js";
 import { ensureSkillMdNaming } from "../installer/migrate.js";
 import { installSymlink } from "../installer/canonical.js";
+import { installedSkillDirs, removeStaleFiles } from "../installer/installed-files.js";
+import { lstatOrNull, writeFileInside } from "../installer/real-dirs.js";
+import { safeSkillName } from "../installer/safe-segment.js";
+import { decodeStrictUtf8 } from "../shared/strict-text.js";
 import { getSkill } from "../api/client.js";
 import { detectInstalledAgents } from "../agents/agents-registry.js";
 import { filterAgents } from "../utils/agent-filter.js";
@@ -118,16 +121,21 @@ export function skillInstallDirs(
   global = false,
   shared = true,
 ): string[] {
+  return skillsDirs(agents, root, global, shared).map((dir) => join(dir, name));
+}
+
+/** The skills folders behind skillInstallDirs. */
+function skillsDirs(agents: UpdateAgent[], root: string, global: boolean, shared: boolean): string[] {
   if (!global) {
     const dirs = new Set([...agents.map((a) => a.localSkillsDir), ...(shared ? [".agents/skills"] : [])]);
-    return [...dirs].map((dir) => join(root, dir, name));
+    return [...dirs].map((dir) => join(root, dir));
   }
   const dirs = new Set<string>();
   for (const a of agents) {
     if (!a.globalSkillsDir) continue;
-    dirs.add(join(resolveAgentGlobalSkillsDir({ id: a.id ?? "", globalSkillsDir: a.globalSkillsDir }, resolveTilde), name));
+    dirs.add(join(resolveAgentGlobalSkillsDir({ id: a.id ?? "", globalSkillsDir: a.globalSkillsDir }, resolveTilde)));
   }
-  if (shared) dirs.add(join(os.homedir(), ".agents", "skills", name));
+  if (shared) dirs.add(join(os.homedir(), ".agents", "skills"));
   return [...dirs];
 }
 
@@ -208,7 +216,8 @@ function lockToWrite(
  *
  * Pure-ish helper: takes the agents list + projectRoot + name + newVersion
  * and writes only when the on-disk version actually differs. `global` syncs
- * the user-level folders instead of the project's.
+ * the user-level folders instead of the project's. Only real folders of this
+ * scope are touched (installedSkillDirs), and only a regular SKILL.md.
  */
 export function syncFrontmatterVersionAfterUpdate(
   agents: UpdateAgent[],
@@ -218,19 +227,20 @@ export function syncFrontmatterVersionAfterUpdate(
   global = false,
   shared = true,
 ): void {
-  for (const dir of skillInstallDirs(agents, projectRoot, name, global, shared)) {
+  for (const dir of installedSkillDirs(skillsDirs(agents, projectRoot, global, shared), name, { global, projectRoot })) {
     const skillMdPath = join(dir, "SKILL.md");
-    if (!existsSync(skillMdPath)) continue;
-    let onDisk: string;
+    if (!lstatOrNull(skillMdPath)?.isFile()) continue;
+    let onDisk: string | null;
     try {
-      onDisk = readFileSync(skillMdPath, "utf8");
+      onDisk = decodeStrictUtf8(readFileSync(skillMdPath));
     } catch {
       continue;
     }
+    if (onDisk === null) continue;
     const onDiskVersion = extractFrontmatterVersion(onDisk);
     if (onDiskVersion === newVersion) continue;
     try {
-      writeFileSync(skillMdPath, setFrontmatterVersion(onDisk, newVersion), "utf8");
+      writeFileInside(dir, skillMdPath, setFrontmatterVersion(onDisk, newVersion), "utf8");
     } catch {
       // Non-fatal — keep going.
     }
@@ -245,66 +255,6 @@ import {
   cyan,
   spinner,
 } from "../utils/output.js";
-
-/**
- * Remove files that existed in a previous skill version but no longer exist
- * in the new version. Only runs when oldFiles is defined (post-migration).
- */
-function cleanupGhostFiles(
-  skillDir: string,
-  oldFiles: string[] | undefined,
-  newFiles: string[],
-): void {
-  if (!oldFiles) return;
-  const resolvedBase = resolve(skillDir);
-  const newSet = new Set(newFiles);
-  for (const file of oldFiles) {
-    if (!newSet.has(file)) {
-      const target = resolve(skillDir, file);
-      // 0706 T-005: cross-platform "is target inside resolvedBase?" check.
-      // The old `target.startsWith(resolvedBase + "/")` was POSIX-only and
-      // silently no-op'd on Windows (which uses `\`), leaving stale files
-      // behind. `path.relative` returns "" when equal and a leading ".."
-      // iff the target escapes the base — portable across separators.
-      const rel = relative(resolvedBase, target);
-      const insideBase =
-        target === resolvedBase ||
-        (rel !== "" && rel !== ".." && !rel.startsWith(".." + pathSep) && !rel.startsWith("../"));
-      if (!insideBase && target !== resolvedBase) continue;
-      try {
-        unlinkSync(target);
-      } catch {
-        // File may already be missing — ignore
-      }
-    }
-  }
-  // Clean up empty directories left behind
-  const dirsToCheck = new Set<string>();
-  for (const file of oldFiles) {
-    if (!newSet.has(file)) {
-      const dir = resolve(skillDir, file, "..");
-      // 0706 T-005: same path.relative swap for the dir-cleanup guard.
-      const rel = relative(resolvedBase, dir);
-      const strictlyInside =
-        rel !== "" && rel !== ".." && !rel.startsWith(".." + pathSep) && !rel.startsWith("../");
-      if (dir !== resolvedBase && strictlyInside) {
-        dirsToCheck.add(dir);
-      }
-    }
-  }
-  // Remove empty dirs bottom-up
-  const sortedDirs = [...dirsToCheck].sort((a, b) => b.length - a.length);
-  for (const dir of sortedDirs) {
-    try {
-      const entries = readdirSync(dir);
-      if (entries.length === 0) {
-        rmdirSync(dir);
-      }
-    } catch {
-      // Directory may already be removed — ignore
-    }
-  }
-}
 
 interface BundleUpdateArgs {
   name: string;
@@ -447,6 +397,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     );
   } catch (err) {
     console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
+    raiseExitCode(1);
     return null;
   }
 
@@ -626,6 +577,16 @@ async function updateTarget(
   for (const name of toUpdate) {
     const entry = lock.skills[name];
 
+    // 1996: the lockfile comes with the project and its keys become folder
+    // names below; one that is not a skill name is never acted on.
+    try {
+      safeSkillName(name);
+    } catch (err) {
+      console.error(red(`  ${(err as Error).message}`));
+      raiseExitCode(1);
+      continue;
+    }
+
     // Skip pinned skills unless --force is used
     if (entry.pinnedVersion && !opts.force) {
       console.log(dim(`${name}: pinned at ${entry.pinnedVersion} — skipping`));
@@ -727,6 +688,7 @@ async function updateTarget(
           yellow(`  ${name}: `) +
             dim("could not fetch update from any source")
         );
+        raiseExitCode(1);
         await printUpdateDeprecations(name, entry, undefined, target.dir);
         continue;
       }
@@ -741,10 +703,12 @@ async function updateTarget(
         bundle = await fetchGitHubSourceBundle(parsed, entry, result);
       } catch (err) {
         console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${(err as Error).message}); not updated`));
+        raiseExitCode(1);
         continue;
       }
       if (bundle?.degraded) {
         console.log(yellow(`  ${name}: `) + dim(`could not read the whole skill folder (${bundle.degraded}); not updated`));
+        raiseExitCode(1);
         continue;
       }
       if (bundle) {
@@ -890,16 +854,7 @@ async function updateTarget(
         ? Object.keys(result.files!).sort()
         : [...new Set(["SKILL.md", ...(entry.files ?? [])])].sort();
 
-      // 8. Ghost file cleanup (every agent folder plus the canonical
-      // .agents/skills copy) + install via canonical installer
-      for (const skillDir of skillInstallDirs(entryTargets, projectRoot, name, global, usesShared)) {
-        try {
-          cleanupGhostFiles(skillDir, entry.files, newFileKeys);
-        } catch {
-          // Non-fatal — continue with install
-        }
-      }
-
+      // 8. Install via canonical installer, then ghost file cleanup
       // Extract agentFiles (non-SKILL.md files) from the files map
       let agentFiles: Record<string, string> | undefined;
       if (result.files) {
@@ -926,7 +881,22 @@ async function updateTarget(
         // Keep the old lock entry: recording the new sha for files that were
         // never written would report the skill as up to date next run.
         console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
+        raiseExitCode(1);
         continue;
+      }
+
+      // Files the old version recorded and the new one no longer has, in every
+      // agent folder plus the canonical .agents/skills copy. After the
+      // install, so a refused write loses nothing.
+      if (entry.files) {
+        const keep = new Set(newFileKeys);
+        for (const dir of installedSkillDirs(skillsDirs(entryTargets, projectRoot, global, usesShared), name, { global, projectRoot })) {
+          try {
+            removeStaleFiles(dir, entry.files, keep);
+          } catch {
+            // Non-fatal: the new version is installed.
+          }
+        }
       }
 
       // Defense-in-depth: enforce SKILL.md naming after update. Project
@@ -934,7 +904,7 @@ async function updateTarget(
       if (!global) {
         for (const agent of entryTargets) {
           const agentBase = join(projectRoot, agent.localSkillsDir);
-          ensureSkillMdNaming(agentBase, { caseOnly: true });
+          ensureSkillMdNaming(agentBase, { caseOnly: true, root: projectRoot });
         }
       }
 
@@ -973,6 +943,7 @@ async function updateTarget(
         yellow(`  ${name}: `) +
           dim(`update failed (${(err as Error).message})`)
       );
+      raiseExitCode(1);
     }
   }
 

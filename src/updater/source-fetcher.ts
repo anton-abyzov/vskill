@@ -15,7 +15,7 @@ import type { SkillLockEntry } from "../lockfile/types.js";
 import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
 import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
-import { responseText } from "../shared/strict-text.js";
+import { NotTextError, responseText, strictText } from "../shared/strict-text.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 
 export interface FetchResult {
@@ -83,7 +83,9 @@ async function fetchRaw(url: string): Promise<string | null> {
     const res = await githubFetch(url);
     if (!res.ok) return null;
     return await responseText(res);
-  } catch {
+  } catch (err) {
+    // 1996: a file that is not text is refused, never read from elsewhere.
+    if (err instanceof NotTextError) throw err;
     return null;
   }
 }
@@ -363,17 +365,14 @@ function fetchLocal(skillName: string, entry: SkillLockEntry): FetchResult | nul
     const skillMdPath = join(skillDir, "SKILL.md");
     if (!existsSync(skillMdPath)) continue;
 
-    files[`${name}/SKILL.md`] = readFileSync(skillMdPath, "utf-8");
+    files[`${name}/SKILL.md`] = strictText(readFileSync(skillMdPath), skillMdPath);
 
     // Include agents/*.md if present
     const agentsDir = join(skillDir, "agents");
     if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
       for (const file of readdirSync(agentsDir)) {
         if (file.endsWith(".md")) {
-          files[`${name}/agents/${file}`] = readFileSync(
-            join(agentsDir, file),
-            "utf-8",
-          );
+          files[`${name}/agents/${file}`] = strictText(readFileSync(join(agentsDir, file)), file);
         }
       }
     }

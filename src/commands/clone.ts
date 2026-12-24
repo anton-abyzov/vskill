@@ -25,6 +25,7 @@ import { existsSync, promises as fs } from "node:fs";
 import { dirname, join, resolve, basename } from "node:path";
 import { homedir } from "node:os";
 
+import { strictText } from "../shared/strict-text.js";
 import { applyForkMetadata } from "../installer/frontmatter.js";
 import {
   locateSkill,
@@ -430,7 +431,7 @@ export async function runCloneOnce(
         ? join(pluginRootStaging!, "skills", resolved.newSkillBase, "SKILL.md")
         : join(copy.stagingDir, "SKILL.md");
 
-    const skillMdContent = await fs.readFile(stagedSkillMd, "utf-8");
+    const skillMdContent = strictText(await fs.readFile(stagedSkillMd), stagedSkillMd);
     const rewritten = applyForkMetadata(skillMdContent, {
       name: resolved.newSkillFullName,
       author: resolved.author,

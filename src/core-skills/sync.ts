@@ -2,6 +2,7 @@
 // Core Skills Sync — copy sw:* skills to all detected agents during init
 // ---------------------------------------------------------------------------
 
+import { strictText } from "../shared/strict-text.js";
 import {
   readdirSync,
   readFileSync,
@@ -96,17 +97,14 @@ function readSkillFiles(
   const skillMdPath = join(skillDir, "SKILL.md");
   if (!existsSync(skillMdPath)) return null;
 
-  const content = readFileSync(skillMdPath, "utf-8");
+  const content = strictText(readFileSync(skillMdPath), skillMdPath);
   const agentFiles: Record<string, string> = {};
 
   const agentsDir = join(skillDir, "agents");
   if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
     for (const file of readdirSync(agentsDir)) {
       if (file.endsWith(".md")) {
-        agentFiles[`agents/${file}`] = readFileSync(
-          join(agentsDir, file),
-          "utf-8",
-        );
+        agentFiles[`agents/${file}`] = strictText(readFileSync(join(agentsDir, file)), file);
       }
     }
   }
@@ -146,11 +144,10 @@ export function syncCoreSkills(
   let synced = 0;
 
   for (const skillName of skillNames) {
-    const skill = readSkillFiles(join(coreSkillsDir, skillName));
-    if (!skill) continue;
-
     const namespacedName = `sw/${skillName}`; // "/" on every platform: installSymlink refuses a backslash
     try {
+      const skill = readSkillFiles(join(coreSkillsDir, skillName));
+      if (!skill) continue;
       installSymlink(
         namespacedName,
         skill.content,

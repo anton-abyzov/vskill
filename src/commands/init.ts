@@ -100,11 +100,11 @@ export async function initCommand(opts: InitOptions = {}): Promise<void> {
           global: false,
           projectRoot: process.cwd(),
         });
-        const result = migrateStaleSkillFiles(agentSkillsDir);
+        const result = migrateStaleSkillFiles(agentSkillsDir, { root: process.cwd() });
         totalMigrated += result.migratedCount;
         totalRemoved += result.removedCount;
         // Post-migration enforcement: ensure every skill subdir has SKILL.md
-        const naming = ensureSkillMdNaming(agentSkillsDir);
+        const naming = ensureSkillMdNaming(agentSkillsDir, { root: process.cwd() });
         totalMigrated += naming.renamedCount;
       } catch {
         // Non-fatal — skip migration for this agent

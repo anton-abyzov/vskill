@@ -9,11 +9,12 @@ import { lstatSync, mkdirSync, unlinkSync, writeFileSync, type WriteFileOptions 
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { assertInside, UnsafePathError } from "./safe-segment.js";
 
-function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
+/** lstat, or null when nothing is at `p`. */
+export function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
   try {
     return lstatSync(p);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
     throw error;
   }
 }
@@ -76,10 +77,20 @@ export function ensureRealDirs(root: string, dir: string): void {
  * is removed first, never written through. A folder at `file` is refused.
  */
 export function writeFileInside(root: string, file: string, content: string | Uint8Array, options?: WriteFileOptions): void {
+  assertInside(root, file, "file");
   if (resolve(root) === resolve(file)) throw new UnsafePathError(`Refusing to replace ${root} with a file.`);
   ensureRealDirs(root, dirname(file));
   const st = lstatOrNull(file);
   if (st?.isDirectory()) throw new UnsafePathError(`Refusing to write ${file}: a folder is there.`);
   if (st?.isSymbolicLink() || (st?.isFile() && st.nlink > 1)) unlinkSync(file);
   writeFileSync(file, content, options);
+}
+
+/** Throws UnsafePathError when `file` exists and is a link (symbolic or hard) or not a regular file. */
+export function assertPlainFile(file: string): void {
+  const st = lstatOrNull(file);
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1) {
+    throw new UnsafePathError(`Refusing to change ${file}: it is ${st.isFile() || st.isSymbolicLink() ? "a link" : "not a file"}.`);
+  }
 }

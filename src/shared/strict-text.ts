@@ -18,7 +18,7 @@ export function decodeStrictUtf8(bytes: Uint8Array): string | null {
   }
 }
 
-/** A fetched text file that is not strict UTF-8 (decodeStrictUtf8). */
+/** A fetched or local text file that is not strict UTF-8 (decodeStrictUtf8). */
 export class NotTextError extends Error {
   constructor(url: string) {
     super(`Refusing ${url || "a fetched file"}: it is not valid UTF-8 text.`);
@@ -26,12 +26,17 @@ export class NotTextError extends Error {
   }
 }
 
+/** `bytes` decoded by decodeStrictUtf8; throws NotTextError naming `what` otherwise. */
+export function strictText(bytes: Uint8Array, what: string): string {
+  const text = decodeStrictUtf8(bytes);
+  if (text === null) throw new NotTextError(what);
+  return text;
+}
+
 /**
  * The body of a fetched text file (SKILL.md, a command or agent file),
  * decoded from its bytes by decodeStrictUtf8. Throws NotTextError otherwise.
  */
 export async function responseText(res: Response): Promise<string> {
-  const text = decodeStrictUtf8(new Uint8Array(await res.arrayBuffer()));
-  if (text === null) throw new NotTextError(res.url);
-  return text;
+  return strictText(new Uint8Array(await res.arrayBuffer()), res.url);
 }

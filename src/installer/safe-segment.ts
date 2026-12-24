@@ -88,6 +88,15 @@ export function safeSkillName(raw: unknown, what = "skill name"): string {
 }
 
 /**
+ * True when a name used as a relative folder path could leave its base:
+ * absolute, or with an empty, `.` or `..` step or a NUL. Laxer than
+ * safeSkillName: `owner/repo/skill` is no folder name, but leaves nothing.
+ */
+export function escapesFolder(raw: string): boolean {
+  return raw.includes("\0") || /^[a-z]:/i.test(raw) || raw.split(/[/\\]/).some((s) => s === "" || s === "." || s === "..");
+}
+
+/**
  * The folder of skill `name` (safeSkillName) inside the skills root `base`,
  * checked to stay strictly inside it. Touches nothing on disk.
  */

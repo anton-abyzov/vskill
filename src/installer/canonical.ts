@@ -1,5 +1,5 @@
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
-import { mkdirSync, writeFileSync, symlinkSync, lstatSync, rmSync, existsSync, unlinkSync, chmodSync, readdirSync, rmdirSync } from "node:fs";
+import { mkdirSync, writeFileSync, symlinkSync, lstatSync, rmSync, existsSync, unlinkSync, chmodSync } from "node:fs";
 // 0706 T-004: `relative` + `sep` (as pathSep) power the cross-platform
 // path-traversal guard. `path.relative` handles Windows backslash correctly.
 import { join, relative, dirname, resolve, sep as pathSep } from "node:path";
@@ -9,7 +9,8 @@ import { resolveTilde } from "../utils/paths.js";
 import { ensureFrontmatter, stripClaudeFields } from "./frontmatter.js";
 import { resolveBundleTarget, type BundleContent } from "./bundle-files.js";
 import { assertInside, safeSkillName, skillDirIn, UnsafePathError } from "./safe-segment.js";
-import { assertRealDirs, ensureRealDirs } from "./real-dirs.js";
+import { removeStaleFiles } from "./installed-files.js";
+import { assertRealDirs, ensureRealDirs, lstatOrNull } from "./real-dirs.js";
 
 export interface InstallOptions {
   global: boolean;
@@ -210,15 +211,6 @@ export interface BundleWriteOptions {
   root?: string;
 }
 
-function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
-  try {
-    return lstatSync(p);
-  } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
-    throw error;
-  }
-}
-
 /** Parent configuration folders are shared with other skills: reject links
  * rather than replacing them. The selected project/home is the trust root. */
 function assertSafeInstallParent(dir: string, opts: InstallOptions): void {
@@ -290,21 +282,6 @@ function bundleOptionsForAgents(opts: BundleWriteOptions | undefined, agentIds: 
   return { ...opts, previousFiles: [...new Set(agentIds.flatMap((id) => opts.previousFilesByAgent?.[id] ?? opts.previousFiles ?? []))] };
 }
 
-/** Remove now-empty folders from `dir` up to (not including) `root`. */
-function pruneEmptyDirs(dir: string, root: string): void {
-  let cur = dir;
-  while (cur !== root && relative(root, cur) && !relative(root, cur).startsWith("..")) {
-    try {
-      const st = lstatOrNull(cur);
-      if (!st?.isDirectory() || st.isSymbolicLink() || readdirSync(cur).length > 0) return;
-      rmdirSync(cur);
-    } catch {
-      return;
-    }
-    cur = dirname(cur);
-  }
-}
-
 /**
  * Make `fullPath` writable as a regular file inside `root`: an ancestor that
  * is a file or a symlink (which could also point outside the skill folder) is
@@ -340,32 +317,7 @@ export function writeAgentFiles(
   if (!lstatOrNull(targetDir)?.isDirectory()) throw new Error("Skill directory must be a real directory before writing files");
   const files = agentFiles ?? {};
   if (bundleOpts?.previousFiles) {
-    const keep = new Set(Object.keys(files));
-    for (const rel of bundleOpts.previousFiles) {
-      if (rel === "SKILL.md" || keep.has(rel)) continue;
-      let target: string;
-      try {
-        target = resolveBundleTarget(targetDir, rel, { anyPath: true });
-      } catch {
-        continue; // never act on an unsafe recorded path
-      }
-      // Never lstat/unlink a stale leaf through a symlinked ancestor. Drop
-      // only the in-skill link; its destination belongs to someone else.
-      let parent = targetDir;
-      let safe = true;
-      for (const part of relative(targetDir, dirname(target)).split(pathSep).filter(Boolean)) {
-        parent = join(parent, part);
-        const parentStat = lstatOrNull(parent);
-        if (parentStat?.isSymbolicLink()) { unlinkSync(parent); safe = false; break; }
-        if (!parentStat?.isDirectory()) { safe = false; break; }
-      }
-      if (!safe) continue;
-      const st = lstatOrNull(target);
-      if (st && !st.isDirectory()) {
-        unlinkSync(target);
-        pruneEmptyDirs(dirname(target), targetDir);
-      }
-    }
+    removeStaleFiles(targetDir, bundleOpts.previousFiles, new Set(Object.keys(files)));
   }
   const anyPath = bundleOpts?.anyPath === true;
   const executables = bundleOpts?.executables;

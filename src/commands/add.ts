@@ -1305,9 +1305,9 @@ function releasePartial(opts: AddOptions, agents: readonly AgentDefinition[], ke
   console.log(yellow(`  ${key} failed after it changed skill folders of ${released.join(", ")}, recorded as UNSCANNED now. Install again to go back.`));
 }
 
-/** No agent folder could be written: refuse, and leave the lockfile alone. */
+/** No agent folder could be written: refuse, and record no install. */
 function notInstalledAnywhere(name: string): InstallRefusal {
-  return new InstallRefusal(`Could not install ${name} to any agent; the lockfile was not changed.`, 1);
+  return new InstallRefusal(`Could not install ${name} to any agent; the lockfile does not record this install.`, 1);
 }
 
 /** The detected agents `--agent` selects, or null after saying why there is none to install to. */
@@ -2665,7 +2665,10 @@ async function installRepoPlugin(
     ...(pluginBundleSha(skills) ? { bundleSha: pluginBundleSha(skills) } : {}),
   }, agentIds(installedAgents), lock.skills[pluginName], opts);
   // Another agent's copy of an earlier install was left half replaced.
-  if (unfinished.size > 0 && previousPlugin) lock.skills[pluginName].tier = "UNSCANNED";
+  if (unfinished.size > 0 && previousPlugin) {
+    lock.skills[pluginName].tier = "UNSCANNED";
+    console.log(yellow(`  ${pluginName}: a copy above was left half replaced, so it is recorded as UNSCANNED. Install it again for every agent.`));
+  }
   releaseFolders(pluginName, lock, owners, unfinished.size > 0 ? "UNSCANNED" : tierDecision.tier);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);

@@ -7,6 +7,7 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { decodeStrictUtf8 } from "./strict-text.js";
 
 export type LocalBundleFiles = Record<string, string | Uint8Array>;
 
@@ -17,12 +18,7 @@ const LOCAL_SKIP_NAMES = new Set([".vskill-source.json", ".vskill-meta.json"]);
 const VCS_DIR_NAMES = new Set([".git", ".hg", ".svn"]);
 
 function decodeLocal(bytes: Buffer): string | Uint8Array {
-  if (bytes.includes(0)) return new Uint8Array(bytes);
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return new Uint8Array(bytes);
-  }
+  return decodeStrictUtf8(bytes) ?? new Uint8Array(bytes);
 }
 
 export interface LocalBundle {

@@ -79,7 +79,12 @@ program
       failUsage("--version needs owner/repo/skill, or a hosted private skill with --tenant.");
     }
     const { addCommand } = await import("./commands/add.js");
-    await addCommand(source, opts);
+    const { NotTextError } = await import("./shared/strict-text.js");
+    await addCommand(source, opts).catch((err: unknown) => {
+      if (!(err instanceof NotTextError)) throw err;
+      console.error(err.message);
+      process.exit(1);
+    });
   });
 
 // 0724 T-002: enable a previously-installed skill (flip enabledPlugins back on).

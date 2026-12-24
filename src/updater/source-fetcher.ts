@@ -15,6 +15,7 @@ import type { SkillLockEntry } from "../lockfile/types.js";
 import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
 import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
+import { responseText } from "../shared/strict-text.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 
 export interface FetchResult {
@@ -81,7 +82,7 @@ async function fetchRaw(url: string): Promise<string | null> {
   try {
     const res = await githubFetch(url);
     if (!res.ok) return null;
-    return await res.text();
+    return await responseText(res);
   } catch {
     return null;
   }

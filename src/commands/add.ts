@@ -59,6 +59,7 @@ import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
 import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
 import { writeFileInside } from "../installer/real-dirs.js";
+import { responseText } from "../shared/strict-text.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
@@ -684,7 +685,7 @@ async function installMarketplaceRepo(
           const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
           const contentRes = await githubFetch(rawUrl);
           if (!contentRes.ok) continue;
-          const content = await contentRes.text();
+          const content = await responseText(contentRes);
           const dir = `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}`;
           const bundle = await fetchPluginSkillBundle(owner, repo, readRef, `${dir}/SKILL.md`, !!opts.force, content);
           fetched.push({ name: sd.name, content, bundle, dir });
@@ -695,7 +696,7 @@ async function installMarketplaceRepo(
         const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/SKILL.md`;
         const contentRes = await githubFetch(rawUrl);
         if (contentRes.ok) {
-          const content = await contentRes.text();
+          const content = await responseText(contentRes);
           const bundle = await fetchPluginSkillBundle(
             owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}SKILL.md`, !!opts.force, content,
           );
@@ -1358,7 +1359,7 @@ async function fetchSkillContent(url: string): Promise<string> {
       }
       return process.exit(1);
     }
-    const content = await res.text();
+    const content = await responseText(res);
     spin.stop(green("Fetched SKILL.md"));
     return content;
   } catch (err) {
@@ -1802,7 +1803,7 @@ async function installOneGitHubSkill(
     try {
       const res = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${pin.approved.gitSha}/${sourceSkillPath}`);
       if (res.ok) {
-        content = await res.text();
+        content = await responseText(res);
         pinnedCommit = pin.approved.gitSha!;
         ref = pinnedCommit;
         printDefaultPin(skillName, pin.approved);
@@ -1825,7 +1826,7 @@ async function installOneGitHubSkill(
       if (!res.ok) {
         return { skillName, installed: false, verdict: "FETCH_FAILED" };
       }
-      content = await res.text();
+      content = await responseText(res);
     } catch {
       return { skillName, installed: false, verdict: "FETCH_FAILED" };
     }
@@ -1905,7 +1906,7 @@ async function installOneGitHubSkill(
     const fetches = Object.entries(agentRawUrls).map(async ([relPath, url]) => {
       try {
         const res = await githubFetch(url);
-        if (res.ok) agentFiles![relPath] = await res.text();
+        if (res.ok) agentFiles![relPath] = await responseText(res);
       } catch { /* skip failed agent file fetches */ }
     });
     await Promise.allSettled(fetches);
@@ -1999,7 +2000,7 @@ async function prepareSiblingSkills(
     try {
       const res = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${skill.path}`);
       if (!res.ok) continue;
-      const content = await res.text();
+      const content = await responseText(res);
       const prepared = await prepareGitHubSkillBundle({ owner, repo, ref, skillMdPath: skill.path, force, skillMd: content, label: skill.name });
       if (prepared.ok) out.set(skill.name, { content, prepared });
     } catch { /* its own install reports it */ }
@@ -2339,7 +2340,7 @@ async function installRepoPlugin(
     let content: string | null = null;
     try {
       const res = await githubFetch(rawUrl);
-      if (res.ok) content = await res.text();
+      if (res.ok) content = await responseText(res);
     } catch { /* skip unavailable skills */ }
     if (content === null) continue;
     // Throws on a failed download or a blocking finding in a bundled file.
@@ -2354,7 +2355,7 @@ async function installRepoPlugin(
     try {
       const res = await githubFetch(rawUrl);
       if (res.ok) {
-        const content = await res.text();
+        const content = await responseText(res);
         commands.push({ name: entry.name, content });
         allContent.push(content);
       }
@@ -3531,7 +3532,7 @@ async function installSingleSkillLegacy(
     for (const candidate of subpathCandidates) {
       const probe = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${approved.gitSha}/${candidate}`);
       if (probe.ok) {
-        content = await probe.text();
+        content = await responseText(probe);
         skillSubpath = candidate;
         pinnedCommit = approved.gitSha!;
         printDefaultPin(skillName, approved);
@@ -3561,7 +3562,7 @@ async function installSingleSkillLegacy(
     }
     const probe = await githubFetch(candidateUrl);
     if (probe.ok) {
-      content = await probe.text();
+      content = await responseText(probe);
       skillSubpath = candidate;
       break;
     }

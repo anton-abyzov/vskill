@@ -30,6 +30,7 @@
 import { createHash } from "node:crypto";
 import { githubFetch } from "../lib/github-fetch.js";
 import { gitBlobSha, isFullSha, toGitTreeHash } from "../lib/git-object-hash.js";
+import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 export type SkillBundleContent = string | Uint8Array;
 
@@ -208,16 +209,8 @@ async function listStandardFoldersViaContents(
   return out;
 }
 
-/** True for content that is valid UTF-8 without NUL bytes. */
-function decodeText(bytes: Uint8Array): string | null {
-  if (bytes.includes(0)) return null;
-  try {
-    // ignoreBOM keeps a leading BOM so the string round-trips byte for byte.
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
+/** Content that is valid UTF-8 without NUL bytes, BOM kept (decodeStrictUtf8). */
+const decodeText = decodeStrictUtf8;
 
 interface LfsPointer {
   oid: string;

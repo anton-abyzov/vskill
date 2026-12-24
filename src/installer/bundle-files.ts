@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { isAbsolute, join, relative, sep as pathSep } from "node:path";
 import { unsafeFileSegment } from "./safe-segment.js";
+import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 const STANDARD_BUNDLE_PREFIXES = [
   "agents/",
@@ -160,14 +161,7 @@ export interface LocalSkillBundle {
   executables: string[];
 }
 
-function decodeUtf8(bytes: Uint8Array): string | null {
-  if (bytes.includes(0)) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
+const decodeUtf8 = decodeStrictUtf8;
 
 export async function collectSkillBundle(skillDir: string): Promise<LocalSkillBundle> {
   const out: LocalSkillBundle = { files: {}, binaryFiles: {}, executables: [] };

@@ -82,8 +82,10 @@ export function writePluginFiltered(files: Readonly<Record<string, string | Uint
     const dest = join(dir, entry);
     if (!resolve(dest).startsWith(root + sep)) continue;
     mkdirSync(dir, { recursive: true });
-    if (entry === "SKILL.md" && typeof content === "string") {
-      writeFileSync(dest, ensureFrontmatter(content, dirs.length > 0 ? dirs[dirs.length - 1] : opts.sourceName), "utf-8");
+    if (entry === "SKILL.md") {
+      // As read for the gate; a SKILL.md that is not UTF-8 text is decoded as the copy always did.
+      const text = typeof content === "string" ? content : new TextDecoder().decode(content);
+      writeFileSync(dest, ensureFrontmatter(text, dirs.length > 0 ? dirs[dirs.length - 1] : opts.sourceName), "utf-8");
     } else {
       writeFileSync(dest, content);
     }

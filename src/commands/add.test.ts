@@ -353,6 +353,11 @@ beforeEach(() => {
 });
 
 describe("addCommand with --plugin option (plugin directory support)", () => {
+  // The copy writes what readLocalBundle returned: read the mocked tree for real.
+  beforeEach(async () => {
+    const real = await vi.importActual<typeof import("../shared/local-bundle.js")>("../shared/local-bundle.js");
+    mockReadLocalBundle.mockImplementation((root: string) => real.readLocalBundle(root));
+  });
   // 1996: plugin, local and registry installs settle even without review
   // findings; these tests are about copying, so the bundle is inert.
   beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));
@@ -675,7 +680,7 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
           depth++;
           return ["skills", "hooks"];
         }
-        return ["SKILL.md"];
+        return ["SKILL.md", "setup.sh"];
       });
 
       mockStatSync.mockImplementation((p: string) => ({
@@ -1676,15 +1681,20 @@ describe("addCommand source format routing", () => {
   });
 
   // TC-019: 4+ parts falls through to registry lookup (not 3-part)
-  it("4-part source falls through to registry lookup", async () => {
+  it("4-part source is not a 3-part source, and is not a registry folder name", async () => {
     mockGetSkill.mockResolvedValue({ content: "# Skill" });
 
-    await addCommand("a/b/c/d", {});
+    const mockExit = vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("process.exit");
+    });
+    await expect(addCommand("a/b/c/d", {})).rejects.toThrow("process.exit");
 
     // Not treated as 3-part (parts.length === 4, not 3)
     expect(mockDiscoverSkills).not.toHaveBeenCalled();
-    // Falls to registry because parts.length !== 2
-    expect(mockGetSkill).toHaveBeenCalledWith("a/b/c/d");
+    // 1996: the registry install refuses a name that is not one folder name.
+    expect(mockGetSkill).not.toHaveBeenCalled();
+    expect(mockExit).toHaveBeenCalledWith(1);
+    mockExit.mockRestore();
   });
 
   // TC-020: Full GitHub URL normalized to 2-part before routing
@@ -4584,6 +4594,11 @@ describe("private repos never reach verified-skill.com", () => {
   });
 
   describe("--plugin-dir install telemetry", () => {
+    // The copy writes what readLocalBundle returned: read the mocked tree for real.
+    beforeEach(async () => {
+      const real = await vi.importActual<typeof import("../shared/local-bundle.js")>("../shared/local-bundle.js");
+      mockReadLocalBundle.mockImplementation((root: string) => real.readLocalBundle(root));
+    });
     // 1996: plugin, local and registry installs settle even without review
     // findings; these tests are about copying, so the bundle is inert.
     beforeEach(() => mockBundleFacts.mockReturnValue(INERT_FACTS));

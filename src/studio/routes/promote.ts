@@ -91,7 +91,7 @@ export function registerPromoteRoute(
           sourcePath,
           promotedAt: Date.now(),
         };
-        await writeProvenance(result.destPath, provenance);
+        await writeProvenance(result.destPath, provenance, root);
 
         // Indexed event — scanner refresh hook (250ms debounce per ADR; for now
         // we just signal the milestone; the actual scanner runs out-of-band in

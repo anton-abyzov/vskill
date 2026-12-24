@@ -58,6 +58,7 @@ import { getDefaultKeychain } from "../lib/keychain.js";
 import { ensureLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { withAgents } from "../lockfile/entry-agents.js";
 import { resolveLockVersion, withVersionDeclared } from "../utils/version.js";
+import { NotTextError, responseText, strictText } from "../shared/strict-text.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 
 type InstallScope = "project" | "user" | "global";
@@ -304,8 +305,9 @@ async function fetchSkillMdFromGitHub(opts: {
     if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
     try {
       const res = await opts.fetchImpl(url.toString(), { headers });
-      if (res.ok) return await res.text();
-    } catch {
+      if (res.ok) return await responseText(res);
+    } catch (err) {
+      if (err instanceof NotTextError) throw err;
       // Try the next ref.
     }
   }
@@ -389,14 +391,15 @@ export async function resolveParsedSkillFromIdentifier(
     const source = matches[0];
     const skillMdPath = pathJoin(source.skillDir, "SKILL.md");
     try {
-      const raw = await fsPromises.readFile(skillMdPath, "utf-8");
+      const raw = strictText(await fsPromises.readFile(skillMdPath), "SKILL.md");
       const parsed = parseRawSkillMd(raw, basename(source.skillDir));
       // 0894: binaries as bytes and exec bits travel too (in-process only).
       const bundle = await collectSkillBundle(source.skillDir);
       const result: ParsedSkill = { ...parsed, files: bundle.files, executables: bundle.executables };
       if (Object.keys(bundle.binaryFiles).length > 0) result.binaryFiles = bundle.binaryFiles;
       return result;
-    } catch {
+    } catch (err) {
+      if (err instanceof NotTextError) throw err;
       return null;
     }
   }

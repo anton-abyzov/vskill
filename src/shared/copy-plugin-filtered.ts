@@ -6,13 +6,13 @@
 // implementation without creating a commands/ → studio/ dependency.
 // ---------------------------------------------------------------------------
 
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { chmodSync, rmSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { readLocalBundle } from "./local-bundle.js";
-import { ensureRealDirs, writeFileInside } from "../installer/real-dirs.js";
-import { UnsafePathError } from "../installer/safe-segment.js";
+import { assertRealDirs, ensureRealDirs, writeFileInside } from "../installer/real-dirs.js";
+import { NotTextError } from "./strict-text.js";
 
 /**
  * Returns true for .md files that should NOT be installed into an agent's
@@ -53,22 +53,59 @@ export interface PluginWriteOptions {
   /** Source-relative paths written with an exec bit; every other file gets 0644. */
   executables?: readonly string[];
   /**
-   * The skills folder targetDir sits in: every folder between the two must
-   * be real. Without it, targetDir itself must not be a link.
+   * The project root, or the skills folder targetDir sits in: every folder
+   * between the two must be real. Without it, targetDir itself must not be a link.
    */
   root?: string;
+  /** Delete what is at targetDir first, once every check passed. A link there is unlinked, never followed. */
+  replace?: boolean;
 }
 
-/** Make targetDir a real folder; a link or file there is refused. */
-function prepareTarget(targetDir: string, root: string | undefined): void {
-  if (root !== undefined) {
-    ensureRealDirs(root, targetDir);
-    return;
+/** One file of a plugin copy: where it comes from and where it lands. */
+interface PlannedFile {
+  /** Path in the source plugin. */
+  source: string;
+  /** Path relative to targetDir. */
+  rel: string;
+  content: string | Uint8Array;
+}
+
+/**
+ * What writePluginFiltered writes for `files`, touching nothing. Throws
+ * NotTextError when a SKILL.md or a commands/*.md is not UTF-8 text: the
+ * gate cannot read it as the text an agent would.
+ */
+export function planPluginFiles(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string): PlannedFile[] {
+  const root = resolve(targetDir);
+  const plan: PlannedFile[] = [];
+  for (const [relPath, content] of Object.entries(files)) {
+    const parts = relPath.split("/");
+    const entry = parts[parts.length - 1];
+    const dirs = parts.slice(0, -1);
+    if (parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\"))) continue;
+    if (entry === ".vskill-source.json" || entry === ".vskill-meta.json") continue;
+    if (shouldSkipFromCommands(relPath) || isAgentRulesFile(relPath)) continue;
+    if (typeof content !== "string" && (entry === "SKILL.md" || isCommandFile(relPath))) throw new NotTextError(relPath);
+    // Flatten: root-level commands/ and skills/ merge into the target dir. A
+    // skill folder under skills/ named like the target merges too (no
+    // plugin/plugin/SKILL.md for a single-skill plugin).
+    const out = dirs.filter((d, i) =>
+      !(i === 0 && (d === "commands" || d === "skills")) &&
+      !(i === 1 && dirs[0] === "skills" && d === basename(targetDir)));
+    const rel = [...out, entry].join("/");
+    if (!resolve(targetDir, rel).startsWith(root + sep)) continue;
+    plan.push({ source: relPath, rel, content });
   }
-  let st: ReturnType<typeof lstatSync> | null = null;
-  try { st = lstatSync(targetDir); } catch { /* not there yet */ }
-  if (!st) mkdirSync(targetDir, { recursive: true });
-  else if (st.isSymbolicLink() || !st.isDirectory()) throw new UnsafePathError(`Refusing to install into ${targetDir}: it is not a real folder.`);
+  return plan;
+}
+
+function isCommandFile(relPath: string): boolean {
+  return relPath.startsWith("commands/") && relPath.endsWith(".md");
+}
+
+/** True when a plan holds at least one SKILL.md or commands/*.md: something an agent loads. */
+export function hasSkillOrCommand(plan: readonly PlannedFile[]): boolean {
+  return plan.some((f) => f.source === "SKILL.md" || f.source.endsWith("/SKILL.md") || isCommandFile(f.source));
 }
 
 /**
@@ -78,38 +115,30 @@ function prepareTarget(targetDir: string, root: string | undefined): void {
  * land on disk. Root commands/ and skills/ merge into targetDir. Only a file
  * named SKILL.md becomes SKILL.md (with front matter ensured); no other
  * markdown file is ever promoted. Agent rules files and plugin-internal
- * markdown are never written.
+ * markdown are never written. Everything is checked before the first
+ * change. Returns the paths written, relative to targetDir, sorted.
  */
-export function writePluginFiltered(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string, opts: PluginWriteOptions): void {
-  prepareTarget(targetDir, opts.root);
+export function writePluginFiltered(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string, opts: PluginWriteOptions): string[] {
+  const plan = planPluginFiles(files, targetDir);
+  const root = opts.root ?? dirname(targetDir);
+  if (opts.replace) {
+    assertRealDirs(root, dirname(targetDir));
+    rmSync(targetDir, { recursive: true, force: true });
+  }
+  ensureRealDirs(root, targetDir);
   const exec = new Set(opts.executables ?? []);
-  const root = resolve(targetDir);
-  for (const [relPath, content] of Object.entries(files)) {
-    const parts = relPath.split("/");
-    const entry = parts[parts.length - 1];
-    const dirs = parts.slice(0, -1);
-    if (parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\"))) continue;
-    if (entry === ".vskill-source.json" || entry === ".vskill-meta.json") continue;
-    if (shouldSkipFromCommands(relPath) || isAgentRulesFile(relPath)) continue;
-    // Flatten: root-level commands/ and skills/ merge into the target dir. A
-    // skill folder under skills/ named like the target merges too (no
-    // plugin/plugin/SKILL.md for a single-skill plugin).
-    const out = dirs.filter((d, i) =>
-      !(i === 0 && (d === "commands" || d === "skills")) &&
-      !(i === 1 && dirs[0] === "skills" && d === basename(targetDir)));
-    const dir = join(targetDir, ...out);
-    const dest = join(dir, entry);
-    if (!resolve(dest).startsWith(root + sep)) continue;
+  for (const { source, rel, content } of plan) {
+    const dest = join(targetDir, rel);
     // No linked folder between targetDir and the file; a link at the file is replaced.
-    if (entry === "SKILL.md") {
-      // As read for the gate; a SKILL.md that is not UTF-8 text is decoded as the copy always did.
-      const text = typeof content === "string" ? content : new TextDecoder().decode(content);
-      writeFileInside(targetDir, dest, ensureFrontmatter(text, dirs.length > 0 ? dirs[dirs.length - 1] : opts.sourceName), "utf-8");
+    if (typeof content === "string" && basename(rel) === "SKILL.md") {
+      const dirs = source.split("/").slice(0, -1);
+      writeFileInside(targetDir, dest, ensureFrontmatter(content, dirs[dirs.length - 1] ?? opts.sourceName), "utf-8");
     } else {
       writeFileInside(targetDir, dest, content);
     }
-    chmodSync(dest, exec.has(relPath) ? 0o755 : 0o644);
+    chmodSync(dest, exec.has(source) ? 0o755 : 0o644);
   }
+  return [...new Set(plan.map((f) => f.rel))].sort();
 }
 
 /**
@@ -117,7 +146,7 @@ export function writePluginFiltered(files: Readonly<Record<string, string | Uint
  * (readLocalBundle: no symbolic links, no version control folders) and
  * write that map (writePluginFiltered).
  */
-export function copyPluginFiltered(sourceDir: string, targetDir: string): void {
+export function copyPluginFiltered(sourceDir: string, targetDir: string, opts: Pick<PluginWriteOptions, "root" | "replace"> = {}): void {
   const bundle = readLocalBundle(sourceDir);
-  writePluginFiltered(bundle.files, targetDir, { sourceName: basename(sourceDir), executables: bundle.executables });
+  writePluginFiltered(bundle.files, targetDir, { sourceName: basename(sourceDir), executables: bundle.executables, ...opts });
 }

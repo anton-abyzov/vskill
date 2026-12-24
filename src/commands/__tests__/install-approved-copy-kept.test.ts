@@ -228,6 +228,31 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a plu
       expect(await readOnly(at(...folder.split("/")), install)).toBe(1);
       expect(entry("tools").tier).toBe("UNSCANNED");
     });
+
+  it("takes VERIFIED when one agent's copy is left half replaced (--repo --plugin)", async () => {
+    const both = { agent: ["claude-code", "cursor"] };
+    pluginOnline(PLUGIN);
+    expect(await run(() => addPlugin(both)), out()).toBe(0);
+    pluginOnline(PLUGIN);
+    expect(await run(() => addPlugin(both)), out()).toBe(0);
+    expect(entry("tools").tier).toBe("VERIFIED");
+    pluginOnline({ "skills/kit/SKILL.md": named("kit", "Newer."), "skills/two/SKILL.md": named("two", "Newer.") });
+    const two = join(p.project, ".agents", "skills", "tools", "two");
+    chmodSync(join(two, "SKILL.md"), 0o444);
+    expect(await readOnly(two, () => addPlugin(both))).toBe(1);
+    expect(read(at("tools", "two", "SKILL.md"))).toContain("Newer.");
+    expect(read(join(two, "SKILL.md"))).not.toContain("Newer.");
+    expect(entry("tools").tier).toBe("UNSCANNED");
+  });
+
+  it("takes VERIFIED from the entry a local plugin folder half replaced", async () => {
+    pluginOnline(PLUGIN);
+    expect(await run(() => addPlugin()), out()).toBe(0);
+    expect(entry("tools").tier).toBe("VERIFIED");
+    p.write(join(p.work, "local", "plugins", "tools"), { "SKILL.md": named("tools", "Local.") });
+    expect(await readOnly(at("tools", "two"), () => add("", { pluginDir: join(p.work, "local"), plugin: "tools" }))).toBe(1);
+    expect(entry("tools").tier).toBe("UNSCANNED");
+  });
 });
 
 describe("removing a skill whose folder another entry names", () => {

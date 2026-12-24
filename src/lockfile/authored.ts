@@ -12,8 +12,9 @@
  * Increment 0794 — US-006 / T-006.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeStateFile } from "./lockfile.js";
 import { nameMap } from "./migration.js";
 
 const FILE_NAME = "vskill.authored.json";
@@ -60,9 +61,7 @@ function readFile(projectRoot: string): AuthoredFile {
 }
 
 function writeFile(projectRoot: string, file: AuthoredFile): void {
-  const filePath = authoredPath(projectRoot);
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, JSON.stringify(file, null, 2) + "\n");
+  writeStateFile(authoredPath(projectRoot), JSON.stringify(file, null, 2) + "\n");
 }
 
 /**

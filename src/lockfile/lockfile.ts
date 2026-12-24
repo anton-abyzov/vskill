@@ -3,10 +3,12 @@
 // ---------------------------------------------------------------------------
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { join, dirname } from "node:path";
+import os from "node:os";
+import { join, dirname, resolve } from "node:path";
 import type { VskillLock, SkillLockEntry } from "./types.js";
 import { getProjectRoot } from "./project-root.js";
 import { migrateLock, nameMap } from "./migration.js";
+import { writeFileInside } from "../installer/real-dirs.js";
 import { isKnownPrivateRepo } from "../lib/repo-visibility.js";
 
 const LOCKFILE_NAME = "vskill.lock";
@@ -39,6 +41,19 @@ export function sourceRepoRef(entry: SkillLockEntry): string | null {
 }
 
 /**
+ * Write a file vskill keeps at the top of a project or lock folder. A link a
+ * project carries there is replaced, never written through; in ~ and
+ * ~/.agents it is the user's own (dotfiles) and is followed.
+ */
+export function writeStateFile(file: string, text: string): void {
+  const dir = resolve(dirname(file));
+  const home = resolve(os.homedir());
+  if (dir !== home && dir !== join(home, ".agents")) return writeFileInside(dir, file, text, "utf-8");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, text, "utf-8");
+}
+
+/**
  * Write a VskillLock object to disk.
  */
 export function writeLockfile(lock: VskillLock, dir?: string): void {
@@ -48,9 +63,7 @@ export function writeLockfile(lock: VskillLock, dir?: string): void {
       entry.sourcePrivate = true;
     }
   }
-  const p = lockPath(dir);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(lock, null, 2) + "\n", "utf-8");
+  writeStateFile(lockPath(dir), JSON.stringify(lock, null, 2) + "\n");
 }
 
 /**

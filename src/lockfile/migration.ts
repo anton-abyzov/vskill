@@ -2,6 +2,7 @@
 // Lockfile migration — normalize legacy entries on read
 // ---------------------------------------------------------------------------
 
+import { escapesFolder } from "../installer/safe-segment.js";
 import type { SkillLockEntry, VskillLock } from "./types.js";
 
 /**
@@ -28,13 +29,22 @@ export function nameMap<T>(): Record<string, T> {
   return Object.create(null) as Record<string, T>;
 }
 
+const warnedNames = new Set<string>();
+
 /**
  * Migrate an entire lockfile, applying migrateLockEntry to every skill.
+ * 1996: a skill name is joined to folders that are rewritten and deleted, so
+ * an entry whose name would leave its folder (`../x`) is dropped.
  * Returns a new VskillLock (no mutation).
  */
 export function migrateLock(lock: VskillLock): VskillLock {
   const skills = nameMap<SkillLockEntry>();
   for (const [name, entry] of Object.entries(lock.skills)) {
+    if (escapesFolder(name)) {
+      if (!warnedNames.has(name)) console.warn(`[vskill] Ignoring lockfile entry ${JSON.stringify(name).slice(0, 80)}: not a skill name.`);
+      warnedNames.add(name);
+      continue;
+    }
     skills[name] = migrateLockEntry(entry);
   }
   return { ...lock, skills };

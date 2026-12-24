@@ -167,7 +167,7 @@ export function installSkillForAgent(
  * through the canonical Tier-1 path instead of its format transformer —
  * otherwise the skill would load twice (once as a skill, once as a rule).
  */
-function usesTransformer(agent: AgentDefinition, scope: "project" | "user"): boolean {
+export function usesTransformer(agent: AgentDefinition, scope: "project" | "user"): boolean {
   const readsShared = agent.readsSharedSkills?.[scope === "user" ? "global" : "project"] === true;
   return !!agent.formatTransformer && !readsShared;
 }

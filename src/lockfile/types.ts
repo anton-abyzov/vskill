@@ -51,6 +51,12 @@ export interface SkillLockEntry {
    */
   agents?: string[];
   /**
+   * 1996: copies this entry covers that are not the version it records: the
+   * agents that hold them ("*": any of them) and the files they may have
+   * beyond `files`. The next `update` writes them again.
+   */
+  stale?: { agents: string[]; files: string[] };
+  /**
    * 1792: `false` when the source declared no version and `version` is the
    * "1.0.0" placeholder. Absent when the source declared one.
    */

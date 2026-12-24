@@ -14,6 +14,11 @@
 // filtered inside transfer before invoking copy.
 // ---------------------------------------------------------------------------
 
+import { getAgent } from "../../agents/agents-registry.js";
+import { filesBeside } from "../../commands/plugin-source.js";
+import { resolveEffectiveSkillsDir } from "../../installer/canonical.js";
+import { folderOwners, releaseOwners } from "../../lockfile/folder-owners.js";
+import { readLockfile, writeLockfile } from "../../lockfile/lockfile.js";
 import { existsSync, rmSync, readdirSync, copyFileSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -159,6 +164,27 @@ export function validatePaths(
   if (lstatOrNull(destPath) && !overwrite) throw new CollisionError(destPath);
 }
 
+/** 1996: a lock entry whose folder this copy replaced is not VERIFIED for it. */
+function releaseTransferred(req: TransferRequest, destPath: string): void {
+  if (req.toScope === "own") return;
+  const global = req.toScope === "global";
+  const lockDir = global ? join(req.home, ".agents") : req.root;
+  const lock = readLockfile(lockDir);
+  if (!lock?.skills) return;
+  const skillsDir = join(global ? req.home : req.root, ".claude", "skills");
+  const at = { global, projectRoot: req.root };
+  const owners = folderOwners(lock.skills, "", [{ name: req.skill, files: filesBeside(destPath, new Set()) }], {
+    bases: () => [skillsDir],
+    baseOf: (id) => {
+      if (id === "claude-code") return skillsDir;
+      const agent = getAgent(id);
+      return agent ? resolveEffectiveSkillsDir(agent, at) : null;
+    },
+    shared: join(global ? req.home : req.root, ".agents", "skills"),
+  });
+  if (releaseOwners(lock.skills, owners).length > 0) writeLockfile(lock, lockDir);
+}
+
 export async function transfer(req: TransferRequest, emit: SSEEmit): Promise<TransferResult> {
   const sourcePath = resolveScopePath(req.fromScope, req.root, req.skill, req.home);
   const destPath = resolveScopePath(req.toScope, req.root, req.skill, req.home);
@@ -180,6 +206,8 @@ export async function transfer(req: TransferRequest, emit: SSEEmit): Promise<Tra
   } else {
     copyPluginFiltered(sourcePath, destPath, { root: destRoot, replace: req.overwrite });
   }
+
+  releaseTransferred(req, destPath);
 
   // 0809 — Snapshot the SOURCE skill's source-link provenance into a
   // `.vskill-source.json` sidecar in the destination so that downstream

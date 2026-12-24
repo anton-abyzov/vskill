@@ -66,6 +66,7 @@ import {
   assertManifest, commandFiles, filesBeside, filesBesideNote, readListedCommand, readListedSkillMd, removeDroppedFiles,
 } from "./plugin-source.js";
 import { installForAgents, installPerBase } from "./agent-installs.js";
+import { usesTransformer } from "../installer/multi-install.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { clashMessage, pluginFolderClashes, splitSharedFolders } from "./name-collisions.js";
 import { getTrustLabel } from "../lib/trust-label.js";
@@ -99,8 +100,11 @@ import { getMarketplaceName } from "../marketplace/index.js";
 import { rankSearchResults, formatSkillId, getSkillUrl, getTrustBadge, formatResultLine } from "../utils/skill-display.js";
 import { computeSha } from "../updater/source-fetcher.js";
 import { extractFrontmatterVersion, setFrontmatterVersion, resolveLockVersion } from "../utils/version.js";
-import { withAgents, agentIds, earlierCopiesNote } from "../lockfile/entry-agents.js";
-import { splitVersionSuffix, resolveRegistryVersionOrExit } from "../lib/registry-version.js";
+import { withAgents, agentIds, earlierCopiesNote, recordedFiles } from "../lockfile/entry-agents.js";
+import {
+  earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releasedNote, releaseOwners, sameOrigin, type FolderOwner, type WrittenFolder,
+} from "../lockfile/folder-owners.js";
+import { splitVersionSuffix, resolveRegistryVersionOrExit, versionCommit } from "../lib/registry-version.js";
 // 0724 T-006: enable-after-install path. We delegate every enabledPlugins
 // mutation to the claude CLI (ADR 0724-01), and we honour the --no-enable
 // flag to skip it. Uninstall is imported for F-003 rollback of earlier
@@ -277,12 +281,12 @@ async function installMarketplaceRepo(
   console.log(headerParts.join(""));
 
   // Check lockfile for already-installed plugins
-  const lockDir = lockfileRoot(opts);
-  const lock = readLockfile(lockDir);
+  let lockDir = lockfileRoot(opts);
+  let lock = readLockfile(lockDir);
   const installedSet = new Set<string>();
   if (lock) {
     for (const [name, entry] of Object.entries(lock.skills)) {
-      if (entry.source?.includes(`${owner}/${repo}`)) {
+      if (sameOrigin(entry.source, `github:${owner}/${repo}`)) {
         installedSet.add(name);
       }
     }
@@ -436,6 +440,7 @@ async function installMarketplaceRepo(
   // 1996: --agent limits a marketplace install like any other, and an agent
   // that is not here is refused before anything is removed, sent or written.
   const detectedAgents = await detectInstalledAgents();
+  opts._detected = detectedAgents;
   const requested = requestedAgents(detectedAgents, opts);
   if (!requested) return process.exit(1);
   // Enabling a plugin installs it for Claude Code, so not when --agent leaves it out.
@@ -606,6 +611,9 @@ async function installMarketplaceRepo(
   const agents = selections.agents;
   if (selections.global) opts.global = true;
   if (!selections.symlink) opts.copy = true;
+  // 1996: the prompt may have moved the install to the user level, and entries may be gone since.
+  lockDir = lockfileRoot(opts);
+  lock = readLockfile(lockDir);
 
   // Combine all selected plugins (registered + unregistered) for skill file install
   // 0932: a null source (object-typed, another repo) is skipped below.
@@ -632,10 +640,12 @@ async function installMarketplaceRepo(
   // exact Git tree. --force overrides hard-fail findings only.
   const marketplacePrivate = await isPrivateOrUnknownRepo(owner, repo);
   const pluginVerified = new Map<string, boolean>();
+  const approvedSkills = new Map<string, Set<string>>();
   const settlePlugin = async (name: string, entries: Array<{ name: string; bundle: PluginSkillBundle }>): Promise<void> => {
     const approved = await settlePluginReview(owner, repo, marketplacePrivate, opts, entries.map(({ name: skill, bundle }) => ({
       name: skill, gate: bundle.gate, executables: bundle.executables, treeHash: bundle.treeHash, treeHashGap: bundle.treeHashGap,
     })), [], undefined, readRef);
+    approvedSkills.set(name, approved);
     pluginVerified.set(name, entries.length > 0 && entries.every((e) => approved.has(e.name)));
   };
   // Fetch and scan every selected plugin before writing any, so the skills
@@ -716,6 +726,17 @@ async function installMarketplaceRepo(
     failPlugin(name, new Error(why));
   }
 
+  // 1996: a skill folder an entry of another source installed is not written over.
+  const ownersOf = new Map<string, FolderOwner[]>();
+  for (const f of [...fetchedPlugins]) {
+    const { owners, refusal } = ownedFolders(opts, agents, lock, f.plugin.name, `marketplace:${owner}/${repo}#${f.plugin.name}`,
+      f.skills.map((s) => ({ name: s.name, bundleSha: s.bundle.bundleSha, files: s.bundle.fileList })));
+    ownersOf.set(f.plugin.name, owners);
+    if (!refusal) continue;
+    fetchedPlugins.splice(fetchedPlugins.indexOf(f), 1);
+    failPlugin(f.plugin.name, new Error(refusal));
+  }
+
   // 1996: one gate across every skill written by this install.
   const siblings = gateSiblings(
     fetchedPlugins.flatMap((f) => f.skills.map((s) => ({
@@ -735,12 +756,15 @@ async function installMarketplaceRepo(
   const pluginFiles = new Map<string, string[]>();
   const stalePluginFiles = (name: string, files: readonly string[]): string[] => {
     const prior = lock?.skills[name];
-    if (!prior?.source?.startsWith("marketplace:")) return [];
+    // A skill folder taken over from a single skill keeps none of its other files.
+    const taken = fetchedPlugins.find((f) => f.plugin.name === name)!.skills.flatMap((s) =>
+      (earlierFiles(lock?.skills, name, s.name, ownersOf.get(name) ?? []) ?? []).map((f) => `${s.name}/${f}`).filter((f) => !files.includes(f)));
+    if (!prior?.source?.startsWith("marketplace:")) return taken;
     const others = new Set([
       ...Object.entries(lock?.skills ?? {}).flatMap(([key, e]) => (key === name ? [] : e.pluginDir ? e.skills ?? [] : [key])),
       ...fetchedPlugins.flatMap((f) => (f.plugin.name === name ? [] : f.skills.map((s) => s.name))),
     ]);
-    return (prior.files ?? []).filter((f) => !files.includes(f) && !others.has(f.split("/")[0]));
+    return [...taken, ...(recordedFiles(prior) ?? []).filter((f) => !files.includes(f) && !others.has(f.split("/")[0]))];
   };
   for (const { plugin, flat, skills: fetched } of fetchedPlugins) {
     try {
@@ -748,7 +772,7 @@ async function installMarketplaceRepo(
       if (fetched.length > 0) await settlePlugin(plugin.name, fetched);
       const files = fetched.flatMap((s) => (s.bundle.fileList?.length ? s.bundle.fileList : ["SKILL.md"]).map((f) => `${s.name}/${f}`)).sort();
       const bases = uniqueInstallBases(opts, agents);
-      if (fetched.length > 0) for (const baseDir of bases) removeDroppedFiles(baseDir, stalePluginFiles(plugin.name, files));
+      if (fetched.length > 0) for (const baseDir of bases) removeDroppedFiles(baseDir, stalePluginFiles(plugin.name, files), !!opts.global);
       for (const { name, content, bundle } of fetched) {
         // `name:` must equal the folder: Codex and the Agent Skills spec
         // ignore a namespaced `plugin/skill` name. A matching name is left
@@ -821,7 +845,8 @@ async function installMarketplaceRepo(
         // "SKILL.md" (correct for flat-layout plugins) and the per-skill
         // case is covered by the explicit-field path documented in 0737.
         sourceRepoUrl: `https://github.com/${owner}/${repo}`,
-      }, agentIds(agents), lockForWrite.skills[r.name]);
+      }, agentIds(agents), lockForWrite.skills[r.name], opts);
+      releaseFolders(r.name, lockForWrite, ownersOf.get(r.name), approvedSkills.get(r.name) ?? new Set());
     }
   }
   if (anyInstalled) writeLockfile(lockForWrite, lockDir);
@@ -994,6 +1019,8 @@ interface AddOptions {
   tenant?: string;
   /** 0932: exact registry version to install (`owner/repo/skill@x` or --version x). */
   version?: string;
+  /** @internal 1996: the agents detected on this machine, for the lock entry (withAgents). */
+  _detected?: AgentDefinition[];
   /** @internal 0932: registry version resolved from `version`, written to the lock as the pin. */
   _pinnedVersion?: string;
 }
@@ -1147,7 +1174,7 @@ export function rollbackInstall(
     }
   }
   try {
-    removeSkillFromLock(skillName);
+    removeSkillFromLock(skillName, lockfileRoot(opts));
   } catch {
     // best-effort
   }
@@ -1228,10 +1255,40 @@ function uniqueInstallBases(opts: AddOptions, agents: InstallBaseAgent[]): strin
 }
 
 /** The lock entry with the agents it was installed for (withAgents); says so when earlier copies stay as they were. */
-function lockEntryFor(name: string, entry: SkillLockEntry, ids: string[], previous: SkillLockEntry | undefined): SkillLockEntry {
-  const note = earlierCopiesNote(name, entry, ids, previous);
+function lockEntryFor(name: string, entry: SkillLockEntry, ids: string[], previous: SkillLockEntry | undefined, opts: AddOptions): SkillLockEntry {
+  const note = earlierCopiesNote(name, entry, ids, previous, opts._detected);
   if (note) console.log(yellow(`  ${note}`));
-  return withAgents(entry, ids, previous);
+  return withAgents(entry, ids, previous, opts._detected);
+}
+
+/** 1996: the other lock entries that hold the folders `key` is about to write, and why it may not when one is of another source. */
+function ownedFolders(
+  opts: AddOptions, agents: readonly AgentDefinition[], lock: { skills: Record<string, SkillLockEntry> } | null, key: string, source: string, folders: readonly WrittenFolder[],
+  /** Set for installForAgents: a linked install also writes the shared copy, and some agents get rules files instead of a folder. */
+  viaInstaller = false,
+): { owners: FolderOwner[]; refusal: string | null } {
+  const shared = installBaseOf(opts, { globalSkillsDir: "", localSkillsDir: "", readsSharedSkills: { project: true, global: true } });
+  const owners = folderOwners(lock?.skills, key, folders, {
+    bases: () => {
+      const inFolders = viaInstaller ? agents.filter((a) => a.installMode !== "clipboard" && !usesTransformer(a, opts.global ? "user" : "project")) : agents;
+      const linked = viaInstaller && !opts.copy && inFolders.some((a) => a.id !== "claude-code");
+      return [...inFolders.map((a) => installBaseOf(opts, a)), ...(linked ? [shared] : [])];
+    },
+    baseOf: (id) => {
+      const agent = [...agents, ...(opts._detected ?? [])].find((a) => a.id === id) ?? AGENTS_REGISTRY.find((a) => a.id === id);
+      return agent ? installBaseOf(opts, agent) : null;
+    },
+    shared,
+  });
+  const foreign = foreignOwner(owners, source);
+  return { owners, refusal: foreign && foreignOwnerMessage(key, foreign) };
+}
+
+/** 1996: entries that shared the folders `key` just wrote are not VERIFIED for a copy nobody approved. */
+function releaseFolders(key: string, lock: { skills: Record<string, SkillLockEntry> }, owners: readonly FolderOwner[] = [], tier: string | ReadonlySet<string>): void {
+  const approved = (folder: string): boolean => (typeof tier === "string" ? isApprovedTier(tier) : tier.has(folder));
+  const note = releasedNote(key, releaseOwners(lock.skills, owners.map((o) => ({ ...o, written: { ...o.written, approved: approved(o.written.name) } }))));
+  if (note) console.log(yellow(`  ${note}`));
 }
 
 /** No agent folder could be written: refuse, and leave the lockfile alone. */
@@ -1241,6 +1298,7 @@ function notInstalledAnywhere(name: string): InstallRefusal {
 
 /** The detected agents `--agent` selects, or null after saying why there is none to install to. */
 function requestedAgents(detected: AgentDefinition[], opts: AddOptions): AgentDefinition[] | null {
+  opts._detected = detected;
   if (detected.length === 0) {
     console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
     return null;
@@ -1677,6 +1735,8 @@ async function installPluginDir(
   // Install: recursively copy plugin directory to each agent
   const sha = computeSha(content);
   let writtenFiles: string[] = [];
+  const { owners, refusal: owned } = ownedFolders(opts, selectedAgents, readLockfile(lockfileRoot(opts)), pluginName, `local:${resolve(basePath)}`, [{ name: pluginName }]);
+  if (owned) throw new InstallRefusal(owned, 1);
 
   uniqueInstallBases(opts, selectedAgents); // refuses before any write
   const { installed: installedAgents, locations } = installPerBase(selectedAgents, (a) => resolveInstallBase(opts, a), (base) => {
@@ -1713,7 +1773,8 @@ async function installPluginDir(
     scope: opts.global ? "user" : "project",
     files: writtenFiles,
     bundleSha: gate.bundleSha,
-  }, agentIds(installedAgents), lock.skills[pluginName]);
+  }, agentIds(installedAgents), lock.skills[pluginName], opts);
+  releaseFolders(pluginName, lock, owners, tierDecision.tier);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
   printPluginDirDeprecations(pluginDir, pluginName); // 1486: name the replacement
@@ -1786,6 +1847,8 @@ interface SkillInstallResult {
   commitSha?: string;
   /** 1996: the selected agents that were installed (a refused one is left out). */
   agentIds?: string[];
+  /** 1996: other lock entries whose folder this install wrote over. */
+  owners?: FolderOwner[];
 }
 
 async function installOneGitHubSkill(
@@ -1835,7 +1898,7 @@ async function installOneGitHubSkill(
   // Default pin: the approved version's commit, when the registry has one.
   const privateRepo = await isPrivateOrUnknownRepo(owner, repo);
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
-  const overVerified = refuseOverVerified(approvedVersionUnknown(owner, repo, skillName, privateRepo, pin), owner, repo, previous);
+  const overVerified = refuseOverVerified(approvedVersionUnknown(owner, repo, skillName, privateRepo, pin, previous), owner, repo, previous);
   if (overVerified) return refuseRead(skillName, new Error(overVerified));
   let pinnedCommit: string | undefined;
   let content: string | undefined;
@@ -1976,6 +2039,10 @@ async function installOneGitHubSkill(
   // agents keep the canonical symlink/copy batch behaviour.
   const sha = computeSha(content);
 
+  const lockedSkills = readLockfile(lockfileRoot(opts));
+  const { owners, refusal: owned } = ownedFolders(opts, agents as AgentDefinition[], lockedSkills, skillName, `github:${owner}/${repo}`, [{ name: skillName, bundleSha, files: installedFiles }], true);
+  if (owned) return refuseRead(skillName, new Error(owned));
+
   let installedAgents: AgentDefinition[];
   try {
     ({ installed: installedAgents } = installForAgents({
@@ -1987,7 +2054,7 @@ async function installOneGitHubSkill(
       copy: !!opts.copy,
       bundleFiles: bundleFiles ?? agentFiles,
       bundleExecutables,
-      previousFiles: previous?.files,
+      previousFiles: earlierFiles(lockedSkills?.skills, skillName, skillName, owners),
     }));
   } catch (err) {
     console.error(red(`  Failed to install skill "${skillName}": ${(err as Error).message}`));
@@ -2005,7 +2072,7 @@ async function installOneGitHubSkill(
   return {
     skillName, installed: true, verdict: scanResult.verdict, score: scanResult.score, sha,
     version: skillVersion, versionDeclared, sourceSkillPath, files: installedFiles, tier: tierDecision.tier, bundleSha,
-    ...(pinnedCommit ? { commitSha: pinnedCommit } : {}), agentIds: agentIds(installedAgents),
+    ...(pinnedCommit ? { commitSha: pinnedCommit } : {}), agentIds: agentIds(installedAgents), owners,
   };
 }
 
@@ -2358,6 +2425,7 @@ async function installRepoPlugin(
   // Fetch all skill and command content
   const allContent: string[] = [];
   const skills: Array<{ name: string; content: string; bundle?: PluginSkillBundle }> = [];
+  const withoutSkillMd = new Set<string>();
   for (const entry of skillEntries) {
     const skillMdPath = flatLayout
       ? `${pathPrefix}SKILL.md`
@@ -2365,7 +2433,10 @@ async function installRepoPlugin(
     const content = flatLayout
       ? await readTextOrAbsent(rawFileUrl(owner, repo, readRef, skillMdPath), skillMdPath)
       : await readListedSkillMd(owner, repo, readRef, `${pathPrefix}skills/${entry.name}`);
-    if (content === null) continue; // a folder that is not a skill
+    if (content === null) { // a folder that is not a skill (any more)
+      withoutSkillMd.add(entry.name);
+      continue;
+    }
     // Throws on a failed download or a blocking finding in a bundled file.
     const bundle = await fetchPluginSkillBundle(owner, repo, readRef, skillMdPath, !!opts.force, content);
     skills.push({ name: entry.name, content, bundle });
@@ -2446,6 +2517,7 @@ async function installRepoPlugin(
 
   // Detect agents
   let agents = await detectInstalledAgents();
+  opts._detected = agents;
   if (agents.length === 0) {
     throw new Error("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again.");
   }
@@ -2481,16 +2553,21 @@ async function installRepoPlugin(
 
   // This plugin's files from the last install, to drop what upstream removed.
   // readLockfile, not ensureLockfile: nothing is written before the install succeeds.
-  // A marketplace install keeps its files beside the plugin folder, not in it.
-  const previousPlugin = readLockfile(lockfileRoot(opts))?.skills?.[pluginName];
-  const previousPluginFiles: string[] = previousPlugin?.source?.startsWith("marketplace:") ? [] : previousPlugin?.files ?? [];
+  // A marketplace install keeps its files beside the plugin folder; only those in it count (earlierFiles).
+  const lockBefore = readLockfile(lockfileRoot(opts));
+  const previousPlugin = lockBefore?.skills?.[pluginName];
+  const { owners, refusal: owned } = ownedFolders(opts, selectedAgents, lockBefore, pluginName, `github:${owner}/${repo}#plugin:${pluginName}`,
+    // A plugin named like the skills folder puts its skills straight into it.
+    [pluginName, ...(uniqueInstallBases(opts, selectedAgents).some((b) => basename(b) === pluginName) ? skills.map((s) => s.name) : [])].map((name) => ({ name })));
+  if (owned) throw new InstallRefusal(owned, 1);
+  const previousPluginFiles: string[] = earlierFiles(lockBefore?.skills, pluginName, pluginName, owners) ?? [];
   const installedFiles = [...skillFileNames, ...commandGate.installable.map((c) => c.name)].sort();
   // Skills the plugin still has but --only-skills leaves out stay. A
   // plugin-named skill sits in the plugin folder itself, beside the others.
   const skillDirOf = (file: string): string | undefined =>
     discoveredSkillNames.find((n) => n !== pluginName && file.startsWith(`${n}/`)) ??
     (previousPluginFiles.includes(`${file.split("/")[0]}/SKILL.md`) ? undefined : pluginName);
-  const leftOut = new Set(discoveredSkillNames.filter((n) => !skills.some((s) => s.name === n)));
+  const leftOut = new Set(discoveredSkillNames.filter((n) => !withoutSkillMd.has(n) && !skills.some((s) => s.name === n)));
   const stalePluginFiles = previousPluginFiles.filter((f) => !installedFiles.includes(f) && !leftOut.has(skillDirOf(f) ?? ""));
   // They stay on record too, so a later install can remove them; copies no approved entry names keep the plugin from being VERIFIED.
   const keptFiles = previousPluginFiles.filter((f) => !installedFiles.includes(f) && !stalePluginFiles.includes(f));
@@ -2552,7 +2629,8 @@ async function installRepoPlugin(
     scope: opts.global ? "user" : "project",
     files: [...installedFiles, ...keptFiles].sort(),
     ...(pluginBundleSha(skills) ? { bundleSha: pluginBundleSha(skills) } : {}),
-  }, agentIds(installedAgents), lock.skills[pluginName]);
+  }, agentIds(installedAgents), lock.skills[pluginName], opts);
+  releaseFolders(pluginName, lock, owners, tierDecision.tier);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
@@ -2796,7 +2874,7 @@ async function addCommandInner(
     let pinnedRef: string | undefined;
     if (opts.version) {
       const pinned = await resolveRegistryVersionOrExit(threeOwner, threeRepo, threeSkill, opts.version);
-      pinnedRef = pinned.gitSha ?? undefined;
+      pinnedRef = await versionCommit(threeOwner, threeRepo, pinned);
       opts._pinnedVersion = pinned.version;
       console.log(dim(`Resolved ${threeOwner}/${threeRepo}/${threeSkill}@${pinned.version} to commit ${pinnedRef?.slice(0, 12)}`));
     }
@@ -2990,7 +3068,8 @@ async function addCommandInner(
         files: r.files,
         tier: r.tier ?? "UNSCANNED",
         bundleSha: r.bundleSha,
-      }), r.agentIds ?? [], lock.skills[r.skillName]);
+      }), r.agentIds ?? [], lock.skills[r.skillName], opts);
+      releaseFolders(r.skillName, lock, r.owners, r.tier ?? "UNSCANNED");
     }
   }
   lock.agents = [...new Set([...(lock.agents || []), ...results.flatMap((r) => r.agentIds ?? [])])];
@@ -3427,6 +3506,8 @@ async function installFromRegistry(
 
   const processedContent = ensureFrontmatter(content, skillName);
   uniqueInstallBases(opts, selectedAgents); // refuses before any write
+  const { owners, refusal: owned } = ownedFolders(opts, selectedAgents, readLockfile(lockfileRoot(opts)), skillName, `registry:${skillName}`, [{ name: skillName }]);
+  if (owned) throw new InstallRefusal(owned, 1);
   const { installed: installedAgents, locations } = installPerBase(selectedAgents, (a) => resolveInstallBase(opts, a), (baseDir) => {
     const skillDir = join(baseDir, skillName);
     writePluginSkill(baseDir, skillDir, processedContent);
@@ -3450,7 +3531,8 @@ async function installFromRegistry(
     scope: opts.global ? "user" : "project",
     files: ["SKILL.md"],
     bundleSha: computeBundleSha({ "SKILL.md": content }),
-  }, agentIds(installedAgents), lock.skills[skillName]);
+  }, agentIds(installedAgents), lock.skills[skillName], opts);
+  releaseFolders(skillName, lock, owners, tierDecision.tier);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
@@ -3535,10 +3617,14 @@ async function installSingleSkillLegacy(
   const privateRepo = await isPrivateOrUnknownRepo(owner, repo);
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
   const approved = refOverride ? null : pin.approved;
-  const unknown = refOverride ? null : approvedVersionUnknown(owner, repo, skillName, privateRepo, pin);
-  const overVerified = refuseOverVerified(unknown, owner, repo, readLockfile(lockfileRoot(opts))?.skills?.[skillName]);
-  if (overVerified) {
-    console.error(red(overVerified));
+  const overVerified = (): string | null => {
+    if (refOverride) return null;
+    const installed = readLockfile(lockfileRoot(opts))?.skills?.[skillName];
+    return refuseOverVerified(approvedVersionUnknown(owner, repo, skillName, privateRepo, pin, installed), owner, repo, installed);
+  };
+  const refusedOver = overVerified();
+  if (refusedOver) {
+    console.error(red(refusedOver));
     return process.exit(1);
   }
   let skillSubpath = subpathCandidates[0];
@@ -3647,7 +3733,15 @@ async function installSingleSkillLegacy(
   // Interactive agent/scope selection
   const selections = await promptInstallOptions(agents, opts);
   const selectedAgents = selections.agents;
-  if (selections.global) opts.global = true;
+  if (selections.global && !opts.global) {
+    // 1996: the prompt moved the install to the user level, which has its own lockfile.
+    opts.global = true;
+    const refusedGlobal = overVerified();
+    if (refusedGlobal) {
+      console.error(red(refusedGlobal));
+      return process.exit(1);
+    }
+  }
   if (!selections.symlink) opts.copy = true;
 
   if (opts.dryRun) {
@@ -3683,7 +3777,15 @@ async function installSingleSkillLegacy(
   });
   if (settled === "blocked") return process.exit(UNVERIFIED_EXIT_CODE);
   const bundle = prepared.bundle;
-  const previousFiles = readLockfile(lockfileRoot(opts))?.skills[skillName]?.files;
+  const lockBefore = readLockfile(lockfileRoot(opts));
+  const { owners, refusal: owned } = ownedFolders(opts, selectedAgents, lockBefore, skillName, `github:${owner}/${repo}`, [
+    { name: skillName, bundleSha: prepared.bundleSha, files: bundle.fileList },
+  ], true);
+  if (owned) {
+    console.error(red(owned));
+    return process.exit(1);
+  }
+  const previousFiles = earlierFiles(lockBefore?.skills, skillName, skillName, owners);
 
   // Install to each agent using canonical installer (flat directory). A
   // plugin skill keeps `name:` equal to its folder: Codex and the Agent Skills
@@ -3752,7 +3854,8 @@ async function installSingleSkillLegacy(
     files: bundle.fileList,
     tier: tierDecision.tier,
     bundleSha: prepared.bundleSha,
-  }), agentIds(installedAgents), lock.skills[skillName]);
+  }), agentIds(installedAgents), lock.skills[skillName], opts);
+  releaseFolders(skillName, lock, owners, tierDecision.tier);
   if (opts._pinnedVersion) lock.skills[skillName].pinnedVersion = opts._pinnedVersion;
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);

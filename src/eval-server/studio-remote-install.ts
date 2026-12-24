@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 1996: the Studio's install of `owner/repo/skill[@version]`. It reads one
 // commit (the requested or newest approved version's; the default branch's
-// head only when verified-skill.com lists no version with a commit), takes
+// head only when verified-skill.com lists no version at all), takes
 // the whole skill folder there, and goes through the CLI's own steps:
 // blocklist, security verdict, bundle scan, the exact-tree or inert rule
 // (install-trust.ts settleBundle), the shared writers and the lock entry of
@@ -16,13 +16,14 @@ import { getAgent } from "../agents/agents-registry.js";
 import { checkInstallSafety } from "../blocklist/blocklist.js";
 import { prepareGitHubSkillBundle } from "../commands/add-github-bundle.js";
 import { buildGitHubInstallLockEntry } from "../commands/add-lockfile.js";
-import { approvedCommitMissing, approvedVersionUnknown, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
+import { approvedCommitMissing, approvedVersionUnknown, isApprovedTier, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
 import { getBranchHeadSha, getDefaultBranch } from "../discovery/github-tree.js";
 import { textOnlyStandardBundle } from "../installer/bundle-files.js";
 import {
   installSkillForAgent,
   installSkillToAgents,
   parseSkillForInstall,
+  usesTransformer,
   type AgentInstallResult,
   type MultiInstallResult,
 } from "../installer/multi-install.js";
@@ -34,6 +35,11 @@ import { decideRegistryTier } from "../lib/registry-tier.js";
 import type { RegistryVersion } from "../lib/registry-version.js";
 import { ensureLockfile, readLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { withAgents } from "../lockfile/entry-agents.js";
+import {
+  earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releaseOwners, type FolderOwner, type WrittenFolder,
+} from "../lockfile/folder-owners.js";
+import type { SkillLockEntry } from "../lockfile/types.js";
+import { resolveCanonicalSkillsDir, resolveEffectiveSkillsDir } from "../installer/canonical.js";
 import { computeSha } from "../updater/source-fetcher.js";
 import { extractFrontmatterVersion, resolveLockVersion, setFrontmatterVersion } from "../utils/version.js";
 
@@ -70,6 +76,29 @@ function selectVersion(name: string, wanted: string | undefined, versions: reado
   return match;
 }
 
+/** 1996: other lock entries that hold the folder a Studio install writes for `agentIds`. */
+export function studioFolderOwners(
+  skills: Record<string, SkillLockEntry> | undefined, folder: WrittenFolder, to: { agentIds: readonly string[]; scope: "project" | "user"; projectRoot: string },
+): FolderOwner[] {
+  const at = { global: to.scope === "user", projectRoot: to.projectRoot };
+  const baseOf = (id: string): string | null => {
+    const agent = getAgent(id);
+    return agent ? resolveEffectiveSkillsDir(agent, at) : null;
+  };
+  const shared = resolveCanonicalSkillsDir(at);
+  return folderOwners(skills, folder.name, [folder], {
+    bases: () => {
+      const inFolders = to.agentIds.filter((id) => {
+        const agent = getAgent(id);
+        return !!agent && agent.installMode !== "clipboard" && !usesTransformer(agent, to.scope);
+      });
+      return [...inFolders.flatMap((id) => baseOf(id) ?? []), ...(inFolders.some((id) => id !== "claude-code") ? [shared] : [])];
+    },
+    baseOf,
+    shared,
+  });
+}
+
 /** Read, check and install one remote skill. Throws, with nothing written, when any step refuses. */
 export async function installRemoteSkill(req: RemoteInstallRequest): Promise<MultiInstallResult> {
   const { name, version: wanted } = splitIdentifier(req.identifier);
@@ -96,7 +125,8 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
 
   // One commit for SKILL.md, the bundle and the lock.
   const pin = await resolveDefaultPin(owner, repo, skillName, false);
-  const unknown = approvedVersionUnknown(owner, repo, skillName, false, pin);
+  // A version the user named needs the list, not the newest one.
+  const unknown = wanted !== undefined && pin.lookup?.ok ? null : approvedVersionUnknown(owner, repo, skillName, false, pin);
   if (unknown) throw new Error(`${unknown}. Nothing was installed; try again later.`);
   const selected = selectVersion(name, wanted, pin.lookup?.ok ? pin.lookup.versions : [], pin.approved);
   const branch = await getDefaultBranch(owner, repo);
@@ -159,7 +189,11 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
       // A frontmatter the narrow writer will not edit keeps its own version.
     }
   }
-  const previousFiles = readLockfile(req.lockDir)?.skills?.[s.skillName]?.files;
+  const lockBefore = readLockfile(req.lockDir);
+  const owners = studioFolderOwners(lockBefore?.skills, { name: s.skillName, bundleSha: s.prepared.bundleSha, files: bundle.fileList }, req);
+  const foreign = foreignOwner(owners, `github:${s.owner}/${s.repo}`);
+  if (foreign) throw new Error(foreignOwnerMessage(s.skillName, foreign));
+  const previousFiles = earlierFiles(lockBefore?.skills, s.skillName, s.skillName, owners);
   const agents = req.agentIds.map((agentId): AgentInstallResult => {
     const agent = getAgent(agentId);
     if (!agent) return { agentId, status: "error", detail: `unknown agent: ${agentId}` };
@@ -206,6 +240,7 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
     });
     if (s.pinned && s.selected) entry.pinnedVersion = s.selected.version;
     lock.skills[s.skillName] = withAgents(entry, installed, lock.skills[s.skillName]);
+    releaseOwners(lock.skills, owners.map((o) => ({ ...o, written: { ...o.written, approved: isApprovedTier(tier.tier) } })));
     lock.agents = [...new Set([...(lock.agents || []), ...installed])];
     writeLockfile(lock, req.lockDir);
   }

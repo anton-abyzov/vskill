@@ -27,7 +27,8 @@
 //
 // 1996: a lookup that failed is not "no approved version". `update` then
 // fails the entry, and `add` refuses to replace a copy recorded VERIFIED. A
-// first `add` reads the branch, as unverified content (settleBundle).
+// first `add` reads the branch, as unverified content (settleBundle). The same
+// holds when versions are listed but the newest names no full commit.
 // ---------------------------------------------------------------------------
 
 import {
@@ -44,6 +45,7 @@ import {
 import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, type RegistryVersion } from "../lib/registry-version.js";
 import { getDefaultBranch } from "../discovery/github-tree.js";
 import { GitHubReadError } from "../lib/github-read.js";
+import { getRepoVisibility } from "../lib/repo-visibility.js";
 import { repoUnansweredReason } from "../lib/private-source.js";
 import { isGitTreeHash } from "../lib/git-object-hash.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
@@ -70,21 +72,39 @@ export async function resolveDefaultPin(
   return { lookup, approved: lookup.ok ? latestApprovedVersion(lookup.versions) : null };
 }
 
+type InstalledCopy = Pick<SkillLockEntry, "tier" | "source">;
+
+/** True when `installed` is this repository's copy, recorded as approved. */
+function approvedCopy(owner: string, repo: string, installed: InstalledCopy | undefined): boolean {
+  return isApprovedTier(installed?.tier) && installed!.source?.toLowerCase() === `github:${owner}/${repo}`.toLowerCase();
+}
+
 /**
  * Why the approved version of a skill is not known: verified-skill.com did
- * not answer (a 404 is an answer), or GitHub did not say whether the
- * repository is public, so nobody was asked. Null when it is known, or when
- * the repository is private.
+ * not answer (a 404 is an answer), its newest version names no full commit,
+ * or GitHub did not say whether the repository is public, so nobody was
+ * asked. Null when it is known, or when the repository is private. A
+ * repository that is private or gone now, but whose installed copy was
+ * approved, is unknown too: that copy was public when it was installed.
  */
 export function approvedVersionUnknown(
-  owner: string, repo: string, skillName: string, privateRepo: boolean, pin: DefaultPin,
+  owner: string, repo: string, skillName: string, privateRepo: boolean, pin: DefaultPin, installed?: InstalledCopy,
 ): string | null {
+  if (pin.lookup?.ok && pin.lookup.versions.length > 0 && !pin.approved) {
+    return (
+      `verified-skill.com lists ${pin.lookup.versions[0].version} as the newest version of ${owner}/${repo}/${skillName} ` +
+      "without an approved full commit, so its approved version is unknown"
+    );
+  }
   if (pin.lookup && !pin.lookup.ok && pin.lookup.status !== 404) {
     const status = pin.lookup.status ? ` (HTTP ${pin.lookup.status})` : "";
     return `Could not list the versions of ${owner}/${repo}/${skillName} on verified-skill.com${status}, so its approved version is unknown`;
   }
   const unanswered = privateRepo ? repoUnansweredReason(owner, repo) : null;
-  return unanswered && `${unanswered} and did not confirm that ${owner}/${repo} is public, so the approved version of ${skillName} is unknown`;
+  if (unanswered) return `${unanswered} and did not confirm that ${owner}/${repo} is public, so the approved version of ${skillName} is unknown`;
+  return privateRepo && approvedCopy(owner, repo, installed)
+    ? `GitHub no longer shows ${owner}/${repo} as a public repository, so the approved version of ${skillName} is unknown`
+    : null;
 }
 
 /**
@@ -93,11 +113,10 @@ export function approvedVersionUnknown(
  * the branch is read.
  */
 export function refuseOverVerified(
-  unknown: string | null, owner: string, repo: string, installed: Pick<SkillLockEntry, "tier" | "source"> | undefined,
+  unknown: string | null, owner: string, repo: string, installed: InstalledCopy | undefined,
 ): string | null {
   if (!unknown) return null;
-  const same = installed?.source?.toLowerCase() === `github:${owner}/${repo}`.toLowerCase();
-  if (same && APPROVED_TIERS.has(installed!.tier)) {
+  if (approvedCopy(owner, repo, installed)) {
     return `${unknown}. The installed copy is an approved one and was left as it is. Try again later, or give the GitHub URL of the skill's folder on a branch to take that branch as it is.`;
   }
   console.log(yellow(`  ${unknown}. Reading the branch as unverified content.`));
@@ -140,12 +159,16 @@ export async function resolveEntryPin(
   owner: string,
   repo: string,
   skillName: string,
-  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch" | "sourcePrivate">,
+  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch" | "sourcePrivate" | "tier" | "source" | "bundleSha">,
   privateRepo: boolean,
 ): Promise<EntryPin> {
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
   const explicit = privateRepo ? entry.sourceRefExplicit === true : await entryHasExplicitRef(owner, repo, entry);
-  const unknown = explicit || entry.sourcePrivate ? null : approvedVersionUnknown(owner, repo, skillName, privateRepo, pin);
+  // Never approved, so its own repository is the only source. Older versions
+  // recorded VERIFIED for a private skill too, but no bundle hash.
+  const own = !isApprovedTier(entry.tier) ? entry.sourcePrivate === true
+    : !entry.bundleSha && (entry.sourcePrivate === true || getRepoVisibility(`${owner}/${repo}`) === "private");
+  const unknown = explicit || own ? null : approvedVersionUnknown(owner, repo, skillName, privateRepo, pin, entry);
   if (unknown) throw new GitHubReadError(unknown);
   return { ...pin, approved: explicit ? null : pin.approved, explicit };
 }

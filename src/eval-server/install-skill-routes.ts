@@ -56,9 +56,10 @@ import {
 } from "../installer/bundle-files.js";
 import { ensureLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { withAgents } from "../lockfile/entry-agents.js";
+import { releaseOwners } from "../lockfile/folder-owners.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 import { gateBundle, reportBundleGate } from "../commands/bundle-gate.js";
-import { installRemoteSkill, isRemoteSkillIdentifier } from "./studio-remote-install.js";
+import { installRemoteSkill, isRemoteSkillIdentifier, studioFolderOwners } from "./studio-remote-install.js";
 import { resolveLockVersion, withVersionDeclared } from "../utils/version.js";
 import { NotTextError, strictText } from "../shared/strict-text.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
@@ -302,6 +303,8 @@ function writeMultiInstallLockfile(opts: {
   const lockDir = opts.scope === "user" ? userLockDir() : opts.projectRoot;
   const lock = ensureLockfile(lockDir);
   const previous = lock.skills[opts.skill.name];
+  // 1996: a plugin whose skill folder this copy replaced is not VERIFIED for it.
+  releaseOwners(lock.skills, studioFolderOwners(lock.skills, { name: opts.skill.name }, { agentIds: installedAgentIds, scope: opts.scope, projectRoot: opts.projectRoot }));
   // 1792: record the agents written, merged with an earlier list.
   lock.skills[opts.skill.name] = withAgents(localLockEntry(opts.skill, opts.scope, previous), installedAgentIds, previous);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgentIds])];

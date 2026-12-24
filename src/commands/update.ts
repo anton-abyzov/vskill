@@ -36,9 +36,11 @@ import {
   setFrontmatterVersion,
   withVersionDeclared,
 } from "../utils/version.js";
-import { entryAgents } from "../lockfile/entry-agents.js";
+import { agentIds, earlierCopiesNote, entryAgents, hasStaleCopy, recordedFiles, withAgents } from "../lockfile/entry-agents.js";
+import { earlierFiles, foreignOwner, folderOwners, releasedNote, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
 import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
 import {
+  isApprovedTier,
   printDefaultPin,
   resolveEntryPin,
   settleBundle,
@@ -270,6 +272,10 @@ interface BundleUpdateArgs {
   parsed: ReturnType<typeof parseSource>;
   privateSource: boolean;
   entryTargets: AgentDefinition[];
+  /** Every detected agent. */
+  known: AgentDefinition[];
+  /** Files other entries recorded in the same folder (lockfile/folder-owners.ts). */
+  otherFiles: string[] | undefined;
   projectRoot: string;
   global: boolean;
   usesShared: boolean;
@@ -348,14 +354,18 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   const unchanged = entry.bundleSha
     ? entry.bundleSha === bundle.bundleSha
     : skillMdSame && onlySkillMd;
-  if (unchanged) {
+  const refresh = unchanged && hasStaleCopy(entry, args.entryTargets);
+  if (refresh) console.log(`${bold(name)}: ${dim("writing the recorded version over an earlier or replaced copy")}`);
+  if (unchanged && !refresh) {
     const commitMoved = !!args.sourceCommitSha && args.sourceCommitSha !== entry.sourceCommitSha;
     console.log(dim(`${name}: already up to date`));
     if (entry.bundleSha === bundle.bundleSha && entry.sha === args.sha && !commitMoved) return null;
     return { entry: { ...entry, sha: args.sha, bundleSha: bundle.bundleSha, ...commitField(args.sourceCommitSha) }, updated: false };
   }
 
-  if (!entry.bundleSha && skillMdSame) {
+  if (refresh) {
+    // Said above.
+  } else if (!entry.bundleSha && skillMdSame) {
     console.log(`${bold(name)}: ${dim("recording the whole skill folder (one-time rescan of every bundled file)")}`);
   } else {
     console.log(
@@ -392,7 +402,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
       {
         executables: new Set(bundle.executables.filter((p) => !isAgentRulesFile(p))),
         anyPath: true,
-        previousFiles: entry.files,
+        previousFiles: args.otherFiles ?? recordedFiles(entry),
       },
     );
   } catch (err) {
@@ -406,7 +416,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     currentVersion: entry.version,
     // A changed bundle is a new version even when SKILL.md is the same; the
     // one-time rescan of an entry without a bundle hash is not.
-    hashChanged: args.sha !== entry.sha || !!entry.bundleSha,
+    hashChanged: !refresh && (args.sha !== entry.sha || !!entry.bundleSha),
     isFirstInstall: false,
   });
   syncFrontmatterVersionAfterUpdate(args.entryTargets, args.projectRoot, name, newVersion, args.global, args.usesShared);
@@ -420,7 +430,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   printTierDecision(name, tier);
   const versionDeclared = entry.versionDeclared !== false || !!extractFrontmatterVersion(content);
   return {
-    entry: withVersionDeclared({
+    entry: recordTargets(name, entry, args.entryTargets, args.known, withVersionDeclared({
       ...entry,
       version: newVersion,
       sha: args.sha,
@@ -429,9 +439,16 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
       installedAt: new Date().toISOString(),
       files: newFileKeys,
       ...commitField(args.sourceCommitSha),
-    }, versionDeclared),
+    }, versionDeclared)),
     updated: true,
   };
+}
+
+/** The updated entry; agents this run did not write keep an earlier copy, and it says so (withAgents). */
+function recordTargets(name: string, entry: SkillLockEntry, targets: AgentDefinition[], known: AgentDefinition[], next: SkillLockEntry): SkillLockEntry {
+  const note = earlierCopiesNote(name, next, agentIds(targets), entry, known);
+  if (note) console.log(yellow(`  ${note}`));
+  return withAgents(next, agentIds(targets), entry, known);
 }
 
 /** Why an entry's source gave nothing; the installed copy stays as it is. */
@@ -584,7 +601,7 @@ async function updateTarget(
   // Project scope installs where the lock lives; global scope ignores the root.
   const projectRoot = global ? os.homedir() : target.dir;
   // Entries as read, to tell which ones this run rewrote (see lockToWrite).
-  const before = new Map(toUpdate.map((n) => [n, lock.skills[n]]));
+  const before = new Map(Object.entries(lock.skills));
   let updated = 0;
 
   for (const name of toUpdate) {
@@ -649,6 +666,33 @@ async function updateTarget(
     // its agents reads it; a Claude Code only entry leaves it alone.
     const usesShared = entryUsesSharedSkills(entry, entryTargets, global);
 
+    // 1996: a folder an entry of another source also names holds one of the
+    // two; neither is written over the other.
+    const owners: FolderOwner[] = folderOwners(lock.skills, name, [{ name }], {
+      bases: () => skillsDirs(entryTargets, projectRoot, global, usesShared),
+      baseOf: (id) => {
+        const agent = detectedAgents.find((a) => a.id === id);
+        return agent ? skillsDirs([agent], projectRoot, global, agent.readsSharedSkills?.[global ? "global" : "project"] === true).at(-1) ?? null : null;
+      },
+      shared: join(projectRoot, ".agents", "skills"),
+    });
+    const foreign = foreignOwner(owners, entry.source);
+    if (foreign) {
+      console.log(
+        yellow(`  ${name}: `) +
+          dim(`${foreign.path} also belongs to ${foreign.key}, installed from ${foreign.entry.source}, so it was left as it is. Remove one of the two with vskill remove, then install the other again.`),
+      );
+      raiseExitCode(1);
+      continue;
+    }
+    const otherFiles = owners.length > 0 ? earlierFiles(lock.skills, name, name, owners) : undefined;
+    const release = (next: SkillLockEntry): void => {
+      const note = releasedNote(name, releaseOwners(lock.skills, owners.map((o) => ({
+        ...o, written: { name, bundleSha: next.bundleSha, files: next.files, approved: isApprovedTier(next.tier) },
+      }))));
+      if (note) console.log(yellow(`  ${note}`));
+    };
+
     const parsed = parseSource(entry.source ?? "");
     const spin = spinner(`Checking ${name}`);
 
@@ -707,12 +751,15 @@ async function updateTarget(
         const next = await updateFromBundle({
           name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
           legacySha: result.files ? computeSha(result.files) : null,
-          bundle, parsed, privateSource, entryTargets, projectRoot, global, usesShared,
+          bundle, parsed, privateSource, entryTargets, known: detectedAgents, otherFiles, projectRoot, global, usesShared,
           pin, allowUnverified: opts.allowUnverified, yes: opts.yes,
         });
         if (next) {
           lock.skills[name] = next.entry;
-          if (next.updated) updated++;
+          if (next.updated) {
+            updated++;
+            release(next.entry);
+          }
         }
         continue;
       }
@@ -732,7 +779,8 @@ async function updateTarget(
       // the legacy map-mode sha on compare (and heal it to canonical below)
       // so unchanged skills don't phantom-update.
       const legacySha = result.files ? computeSha(result.files) : null;
-      if (result.sha === entry.sha || legacySha === entry.sha) {
+      const sameSkillMd = result.sha === entry.sha || legacySha === entry.sha;
+      if (sameSkillMd && !hasStaleCopy(entry, entryTargets)) {
         const canonical = privateSource ? null : canonicalNameFromParsedSource(parsed, name);
         let platformResult: Awaited<ReturnType<typeof getSkill>> | null = null;
         if (canonical) {
@@ -832,7 +880,7 @@ async function updateTarget(
         serverVersion: parsed.type === "registry" ? result.version : undefined,
         frontmatterVersion: extractFrontmatterVersion(result.content),
         currentVersion: entry.version,
-        hashChanged: true,
+        hashChanged: !sameSkillMd,
         isFirstInstall: false,
       });
 
@@ -880,11 +928,12 @@ async function updateTarget(
       // Files the old version recorded and the new one no longer has, in every
       // agent folder plus the canonical .agents/skills copy. After the
       // install, so a refused write loses nothing.
-      if (entry.files) {
+      const recorded = otherFiles ?? recordedFiles(entry);
+      if (recorded) {
         const keep = new Set(newFileKeys);
         for (const dir of installedSkillDirs(skillsDirs(entryTargets, projectRoot, global, usesShared), name, { global, projectRoot })) {
           try {
-            removeStaleFiles(dir, entry.files, keep);
+            removeStaleFiles(dir, recorded, keep);
           } catch {
             // Non-fatal: the new version is installed.
           }
@@ -914,7 +963,7 @@ async function updateTarget(
       const versionDeclared = entry.versionDeclared !== false ||
         !!extractFrontmatterVersion(result.content) || (parsed.type === "registry" && !!result.version);
       const { bundleSha: _staleBundleSha, ...entryWithoutBundle } = entry;
-      lock.skills[name] = withVersionDeclared({
+      lock.skills[name] = recordTargets(name, entry, entryTargets, detectedAgents, withVersionDeclared({
         // The bundle hash, if any, described the old files; only a fetcher
         // that returned the whole bundle may record a new one.
         ...entryWithoutBundle,
@@ -926,7 +975,8 @@ async function updateTarget(
         files: newFileKeys,
         // 0932: the commit the new content came from (was left stale).
         ...commitField(result.sourceCommitSha),
-      }, versionDeclared);
+      }, versionDeclared));
+      release(lock.skills[name]);
 
       updated++;
     } catch (err) {

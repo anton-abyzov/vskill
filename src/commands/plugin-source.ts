@@ -5,7 +5,7 @@
 // longer has does not stay behind a VERIFIED label.
 // ---------------------------------------------------------------------------
 
-import { readdirSync, unlinkSync } from "node:fs";
+import { readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { removeStaleFiles } from "../installer/installed-files.js";
 import { lstatOrNull } from "../installer/real-dirs.js";
@@ -64,10 +64,19 @@ export async function readListedCommand(owner: string, repo: string, ref: string
 /**
  * Remove `stale`, files the last install recorded under `dir` that the new
  * version does not have, and the folders this empties. Call it before the new
- * files are written. A first-level folder that is a link is left alone.
+ * files are written. A first-level folder that is a link is left alone; `dir`
+ * itself may be one only at user level, where the skills folder is the user's.
  */
-export function removeDroppedFiles(dir: string, stale: readonly string[]): void {
-  if (stale.length === 0 || !lstatOrNull(dir)?.isDirectory()) return;
+export function removeDroppedFiles(dir: string, stale: readonly string[], userLevel = false): void {
+  if (stale.length === 0) return;
+  if (userLevel && lstatOrNull(dir)?.isSymbolicLink()) {
+    try {
+      dir = realpathSync(dir);
+    } catch {
+      return; // a link to nothing holds nothing
+    }
+  }
+  if (!lstatOrNull(dir)?.isDirectory()) return;
   const own = stale.filter((f) => !lstatOrNull(join(dir, f.split("/")[0]))?.isSymbolicLink());
   removeStaleFiles(dir, own, new Set());
   // removeStaleFiles keeps the SKILL.md of the folder it is given.

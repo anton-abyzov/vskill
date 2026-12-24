@@ -31,8 +31,18 @@ export interface RejectionInfo {
   repoUrl?: string;
 }
 
+/**
+ * How a blocklist question was answered: by verified-skill.com in this call,
+ * from the copy on disk, or not at all. With "none", `blocked: false` says
+ * nothing about the skill.
+ */
+export type BlocklistChecked = "live" | "cache" | "none";
+
 export interface InstallSafetyResult {
   blocked: boolean;
+  checked: BlocklistChecked;
+  /** When the cached copy was fetched; set only when it is out of date and could not be refreshed. */
+  staleCacheFrom?: string;
   entry?: BlocklistEntry;
   rejected: boolean;
   rejection?: RejectionInfo;

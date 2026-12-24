@@ -46,8 +46,14 @@ export interface FakeNetworkOptions {
    * HEAD commit stay unconfirmed while folder listings still answer.
    */
   metadataRateLimited?: boolean;
-  /** "owner/repo/skill" -> blocklist check answer (`/api/v1/blocklist/check`). */
+  /**
+   * "owner/repo/skill" -> blocklist entry, served by the check
+   * (`/api/v1/blocklist/check`) and in the whole list (`/api/v1/blocklist`).
+   * "owner/repo/*" blocks the repository.
+   */
   blocked?: Record<string, { reason: string; threatType?: string; severity?: string }>;
+  /** Both blocklist routes fail with a network error; the rest of the registry answers. */
+  blocklistDown?: boolean;
   /** Registry unreachable (network error for verified-skill.com). */
   registryDown?: boolean;
   /** query -> search results (`/api/v1/skills/search?q=`) */
@@ -77,6 +83,21 @@ const rateLimit = () =>
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+/** The blocklist entry of one `blocked` key. */
+function blocklistEntry(key: string, hit: { reason: string; threatType?: string; severity?: string }) {
+  const [owner, repo, skill] = key.split("/");
+  return {
+    skillName: skill === "*" ? `repo:${owner}/${repo}` : skill,
+    sourceUrl: `https://github.com/${owner}/${repo}`,
+    ...(skill === "*" ? { sourceRegistry: "repo-block" } : {}),
+    threatType: hit.threatType ?? "malware",
+    severity: hit.severity ?? "critical",
+    reason: hit.reason,
+    evidenceUrls: [],
+    discoveredAt: "2026-12-21T00:00:00Z",
+  };
 }
 
 export function createFakeNetwork(opts: FakeNetworkOptions) {
@@ -183,25 +204,18 @@ export function createFakeNetwork(opts: FakeNetworkOptions) {
           count: list.length,
         });
       }
+      if (opts.blocklistDown && u.pathname.startsWith("/api/v1/blocklist")) throw new TypeError("fetch failed");
+      if (u.pathname === "/api/v1/blocklist") {
+        const entries = Object.entries(opts.blocked ?? {}).map(([key, hit]) => blocklistEntry(key, hit));
+        return json({ entries, count: entries.length, lastUpdated: "2026-12-21T00:00:00Z" });
+      }
       if (u.pathname === "/api/v1/blocklist/check") {
         const name = u.searchParams.get("name") ?? "";
         const repoUrl = u.searchParams.get("repoUrl") ?? "";
         const repoKey = repoUrl.replace(/^https:\/\/github\.com\//, "");
-        const hit = opts.blocked?.[`${repoKey}/${name}`];
-        if (!hit) return json({ blocked: false, rejected: false });
-        return json({
-          blocked: true,
-          rejected: false,
-          entry: {
-            skillName: name,
-            sourceUrl: repoUrl,
-            threatType: hit.threatType ?? "malware",
-            severity: hit.severity ?? "critical",
-            reason: hit.reason,
-            evidenceUrls: [],
-            discoveredAt: "2026-12-21T00:00:00Z",
-          },
-        });
+        const key = [`${repoKey}/${name}`, `${repoKey}/*`].find((k) => opts.blocked?.[k]);
+        if (!key) return json({ blocked: false, rejected: false });
+        return json({ blocked: true, rejected: false, entry: blocklistEntry(key, opts.blocked![key]) });
       }
       if (u.pathname === "/api/v1/skills/search") {
         const results = opts.search?.[u.searchParams.get("q") ?? ""] ?? [];

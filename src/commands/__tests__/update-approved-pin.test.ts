@@ -21,8 +21,8 @@ vi.mock("../../agents/agents-registry.js", () => ({
   AGENTS_REGISTRY: [],
 }));
 vi.mock("../../blocklist/blocklist.js", () => ({
-  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
-  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
 }));
 vi.mock("../../api/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/client.js")>()),

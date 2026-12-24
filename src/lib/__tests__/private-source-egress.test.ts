@@ -14,6 +14,18 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 const PLATFORM = "https://platform.test";
 const GITHUB_TOKEN = "gho_repo_scoped_token_1234567890";
 const projectDir = vi.hoisted(() => ({ path: "" }));
+// The blocklist cache path is fixed when its module loads: keep it out of the
+// developer's home folder, and its requests on the recorded platform.
+const blocklistHome = await vi.hoisted(async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const saved = { HOME: process.env.HOME, VSKILL_API_URL: process.env.VSKILL_API_URL };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vskill-egress-blocklist-"));
+  process.env.HOME = dir;
+  process.env.VSKILL_API_URL = "https://platform.test";
+  return { dir, saved };
+});
 
 vi.mock("../../lockfile/project-root.js", () => ({
   getProjectRoot: () => projectDir.path,
@@ -84,6 +96,12 @@ function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   }
   if (url.startsWith("https://api.github.com/") || url.startsWith("https://raw.githubusercontent.com/")) {
     return Promise.resolve(jsonResponse(404, { message: "Not Found" }));
+  }
+  if (url.startsWith(`${PLATFORM}/api/v1/blocklist/check`)) {
+    return Promise.resolve(jsonResponse(200, { blocked: false, rejected: false }));
+  }
+  if (url === `${PLATFORM}/api/v1/blocklist`) {
+    return Promise.resolve(jsonResponse(200, { entries: [], count: 0, lastUpdated: "" }));
   }
   if (url.startsWith(PLATFORM)) {
     return Promise.resolve(jsonResponse(200, { results: [], versions: [], files: [] }));
@@ -193,6 +211,11 @@ afterAll(() => {
   else process.env.VSKILL_API_BASE = originalBase;
   if (originalGhToken === undefined) delete process.env.VSKILL_GITHUB_TOKEN;
   else process.env.VSKILL_GITHUB_TOKEN = originalGhToken;
+  for (const [key, value] of Object.entries(blocklistHome.saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(blocklistHome.dir, { recursive: true, force: true });
 });
 
 describe("private skills never reach verified-skill.com", () => {
@@ -224,6 +247,10 @@ describe("private skills never reach verified-skill.com", () => {
       || c.url.includes("api.github.com/repos/acme/secret-skills/contents"))).toBe(true);
     // 1996: a GitHub skill is never looked up in the registry by its bare name.
     expect(platformCalls().some((c) => c.url.endsWith("/api/v1/skills/open-skill"))).toBe(false);
+    // The blocklist check names public skills only; private ones use the whole list.
+    const checks = platformCalls().filter((c) => c.url.includes("/blocklist/check"));
+    expect(checks.map((c) => new URL(c.url).searchParams.get("name"))).toEqual(["open-skill", "reg-skill"]);
+    expect(platformCalls().some((c) => c.url === `${PLATFORM}/api/v1/blocklist`)).toBe(true);
     expectNoPrivateDataSent();
   });
 

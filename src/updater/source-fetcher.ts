@@ -44,6 +44,12 @@ export interface FetchResult {
   skillMdPath?: string;
   /** Set when a pin commit was asked for: SKILL.md was read at it. */
   pinned?: true;
+  /** The skill's name in the registry, often `owner/repo/skill` (registry sources). */
+  name?: string;
+  /** The repository the registry records for the skill (registry sources). */
+  repoUrl?: string;
+  /** The registry's trust tier for the skill; "T0" is blocked (registry sources). */
+  trustTier?: string;
 }
 
 /** Options for a GitHub fetch. */
@@ -151,6 +157,9 @@ async function fetchRegistry(skillName: string, entry: SkillLockEntry): Promise<
       sha,
       tier: remote.tier || entry.tier,
       files,
+      ...(remote.name ? { name: remote.name } : {}),
+      ...(remote.repoUrl ? { repoUrl: remote.repoUrl } : {}),
+      ...(remote.trustTier ? { trustTier: remote.trustTier } : {}),
     };
   } catch {
     return null;

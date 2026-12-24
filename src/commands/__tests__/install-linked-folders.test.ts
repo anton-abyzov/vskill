@@ -34,8 +34,8 @@ vi.mock("../../agents/agents-registry.js", async () => {
   return { detectInstalledAgents: async () => list, AGENTS_REGISTRY: [] };
 });
 vi.mock("../../blocklist/blocklist.js", () => ({
-  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
-  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
 }));
 
 let p: LinkedProject;

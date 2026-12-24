@@ -3,6 +3,14 @@
 // ---------------------------------------------------------------------------
 
 import { raiseExitCode } from "./exit-code.js";
+import {
+  blockedUpdateMessage,
+  blocklistAnswered,
+  checkEntrySafety,
+  checkRegistryRecord,
+  staleListNote,
+  UNCHECKED,
+} from "../blocklist/entry-safety.js";
 import { readFileSync, existsSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import os from "node:os";
@@ -39,6 +47,7 @@ import {
 import { agentIds, earlierCopiesNote, entryAgents, hasStaleCopy, recordedFiles, withAgents } from "../lockfile/entry-agents.js";
 import { approvedHolder, earlierFiles, foreignOwner, folderOwners, releasedNote, releaseHalfWritten, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
 import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
+import { checkPlatformSecurity } from "../security/index.js";
 import { halfWrittenNote, watchWrite } from "./partial-write.js";
 import {
   isApprovedTier,
@@ -280,6 +289,8 @@ interface BundleUpdateArgs {
   projectRoot: string;
   global: boolean;
   usesShared: boolean;
+  /** Another entry also names this folder, so what is on disk may be its copy. */
+  sharedFolder: boolean;
   /** The pin the fetch followed (see install-trust.ts resolveEntryPin). */
   pin: EntryPin;
   allowUnverified?: boolean;
@@ -341,6 +352,36 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
 }
 
 /**
+ * The lock tier of an unchanged skill, from the version list the pin already
+ * read: a folder approved since the install becomes VERIFIED, and one no
+ * listed version approves any more becomes UNSCANNED. Without a list, or
+ * without a Git tree to compare, the recorded tier stays. The tier is never
+ * raised while the copy on disk may be another one (a stale copy, a folder
+ * shared with another entry, a recorded file the approved folder does not
+ * have), while the local scan blocks the bundle, or without a security answer
+ * free of CRITICAL findings.
+ */
+async function unchangedTier(args: BundleUpdateArgs): Promise<string> {
+  const { entry, bundle, pin } = args;
+  if (args.privateSource || !pin.lookup?.ok || !bundle.treeHash) return entry.tier;
+  const canonical = canonicalNameFromParsedSource(args.parsed, args.name);
+  const decided = await decideRegistryTier(canonical, args.content, { treeHash: bundle.treeHash, lookup: pin.lookup });
+  if (isApprovedTier(decided.tier) === isApprovedTier(entry.tier)) return entry.tier;
+  if (isApprovedTier(decided.tier)) {
+    if (entry.stale || args.sharedFolder) return entry.tier;
+    // An entry without a bundle hash is unchanged by SKILL.md alone; it may
+    // record scripts from an older version that no approval covers.
+    if (!entry.files || entry.files.some((f) => !bundle.fileList.includes(f))) return entry.tier;
+    const gate = gateBundle({ "SKILL.md": args.content, ...bundle.files }, { executables: bundle.executables });
+    if (gate.blocking.length > 0) return entry.tier;
+    const security = canonical ? await checkPlatformSecurity(canonical) : null;
+    if (!security || security.hasCritical) return entry.tier;
+  }
+  printTierDecision(args.name, decided);
+  return decided.tier;
+}
+
+/**
  * Update one entry from its whole fetched bundle. Unchanged means the bundle
  * hash equals the lock's `bundleSha` (an entry written before bundle hashes
  * existed is unchanged only when SKILL.md matches and the folder holds
@@ -362,8 +403,9 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   if (unchanged && !refresh) {
     const commitMoved = !!args.sourceCommitSha && args.sourceCommitSha !== entry.sourceCommitSha;
     console.log(dim(`${name}: already up to date`));
-    if (entry.bundleSha === bundle.bundleSha && entry.sha === args.sha && !commitMoved) return null;
-    return { entry: { ...entry, sha: args.sha, bundleSha: bundle.bundleSha, ...commitField(args.sourceCommitSha) }, updated: false };
+    const tier = await unchangedTier(args);
+    if (entry.bundleSha === bundle.bundleSha && entry.sha === args.sha && !commitMoved && tier === entry.tier) return null;
+    return { entry: { ...entry, sha: args.sha, bundleSha: bundle.bundleSha, tier, ...commitField(args.sourceCommitSha) }, updated: false };
   }
 
   if (refresh) {
@@ -606,6 +648,7 @@ async function updateTarget(
   // Entries as read, to tell which ones this run rewrote (see lockToWrite).
   const before = new Map(Object.entries(lock.skills));
   let updated = 0;
+  let staleListSaid = false;
 
   for (const name of toUpdate) {
     const entry = lock.skills[name];
@@ -620,6 +663,29 @@ async function updateTarget(
       continue;
     }
 
+    // The check install makes before it fetches, ahead of every skip: a pin,
+    // a plugin or an unchanged copy does not make a blocked skill safe, and
+    // neither --force nor --allow-unverified lifts it. The files and the lock
+    // entry stay. A hosted-private skill is not named to the public API.
+    const hostedPrivate = entry.sourceType === "hosted-private" || entry.source?.startsWith("hosted-private:") || !!entry.hostedPrivate;
+    const safety = hostedPrivate ? null : await checkEntrySafety(name, entry);
+    if (safety?.blocked) {
+      console.log(red(blockedUpdateMessage(name, safety, global)));
+      raiseExitCode(1);
+      continue;
+    }
+    const unchecked = !!safety && !blocklistAnswered(safety);
+    if (unchecked && (safety?.ownSource || (entry.pinnedVersion && !opts.force) || pluginReinstallCommand(name, entry, global))) {
+      // Nothing is written for a pin or a plugin; a private or local source
+      // does not depend on the platform.
+      console.log(yellow(`${name}: ${UNCHECKED}`));
+    }
+    const staleList = safety && !staleListSaid ? staleListNote(safety) : null;
+    if (staleList) {
+      staleListSaid = true;
+      console.log(yellow(staleList));
+    }
+
     // Skip pinned skills unless --force is used
     if (entry.pinnedVersion && !opts.force) {
       console.log(dim(`${name}: pinned at ${entry.pinnedVersion} — skipping`));
@@ -627,7 +693,7 @@ async function updateTarget(
       continue;
     }
 
-    if (entry.sourceType === "hosted-private" || entry.source?.startsWith("hosted-private:") || entry.hostedPrivate) {
+    if (hostedPrivate) {
       try {
         const { updateHostedPrivateSkill } = await import("./install-private.js");
         const next = await updateHostedPrivateSkill(name, entry, agents, projectRoot);
@@ -663,6 +729,13 @@ async function updateTarget(
     const entryTargets = entryAgents(entry, agents);
     if (entryTargets.length === 0) {
       console.log(dim(`${name}: installed for ${(entry.agents ?? []).join(", ")}; none of them is selected here, skipping`));
+      continue;
+    }
+    // An unanswered blocklist is not "not blocked": nothing new is written
+    // over a working copy from a public source until it can be read.
+    if (unchecked && !safety?.ownSource) {
+      console.log(red(`Refusing to update ${name}: ${UNCHECKED}. The installed copy was left as it is; try again later.`));
+      raiseExitCode(1);
       continue;
     }
     // 1792: the shared .agents/skills copy is the entry's only when one of
@@ -741,6 +814,19 @@ async function updateTarget(
         continue;
       }
 
+      // The record names the skill's repository, which the check above did
+      // not know, and its trust tier: install refuses T0 too.
+      if (parsed.type === "registry") {
+        const record = await checkRegistryRecord(parsed.skillName, result);
+        if (record.blocked || !blocklistAnswered(record)) {
+          console.log(red(record.blocked
+            ? blockedUpdateMessage(name, record, global)
+            : `Refusing to update ${name}: ${UNCHECKED}. The installed copy was left as it is; try again later.`));
+          raiseExitCode(1);
+          continue;
+        }
+      }
+
       await printUpdateDeprecations(name, entry, result.content);
 
       // The whole skill folder (GitHub single-skill entries): its hash says
@@ -764,6 +850,7 @@ async function updateTarget(
           name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
           legacySha: result.files ? computeSha(result.files) : null,
           bundle, parsed, privateSource, entryTargets, known: detectedAgents, otherFiles, projectRoot, global, usesShared,
+          sharedFolder: owners.length > 0,
           pin, allowUnverified: opts.allowUnverified, yes: opts.yes, onHalfWritten,
         });
         if (next) {

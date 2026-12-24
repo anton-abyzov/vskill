@@ -38,6 +38,7 @@ import { isBinary } from "../scanner/repo-scanner.js";
 import { getAvailablePlugins, getPluginSource, getPluginVersion, hasPlugin, discoverUnregisteredPlugins } from "../marketplace/index.js";
 import type { UnregisteredPlugin } from "../marketplace/index.js";
 import { checkInstallSafety, checkLocalInstallSafety } from "../blocklist/blocklist.js";
+import { checkRepoInstallSafety } from "../blocklist/entry-safety.js";
 import type { BlocklistEntry, RejectionInfo } from "../blocklist/types.js";
 import { getSkill, searchSkills } from "../api/client.js";
 import type { SkillSearchResult } from "../api/client.js";
@@ -3594,24 +3595,6 @@ async function installFromRegistry(
   }
   console.log(dim(`\nSHA: ${sha} | Version: ${detail.version || "0.0.0"}`));
   await reportInstall(detail.name || skillName, detail.repoUrl).catch(() => {});
-}
-
-/**
- * Blocklist + rejection check for a GitHub repo that never sends a private
- * repo to verified-skill.com. Resolves visibility first through the cached
- * `GET /repos/{owner}/{repo}` call the install makes anyway, so
- * checkInstallSafety can fall back to the local blocklist for private repos
- * instead of querying the platform with the skill name and repo URL.
- */
-async function checkRepoInstallSafety(
-  skillName: string,
-  owner: string,
-  repo: string,
-): Promise<Awaited<ReturnType<typeof checkInstallSafety>>> {
-  // Fail closed: a repo GitHub does not confirm is public gets the local
-  // blocklist only, so neither the skill name nor the repo leaves the machine.
-  if (await isPrivateOrUnknownRepo(owner, repo)) return checkLocalInstallSafety(skillName, undefined, `https://github.com/${owner}/${repo}`);
-  return checkInstallSafety(skillName, undefined, `https://github.com/${owner}/${repo}`);
 }
 
 // ---------------------------------------------------------------------------

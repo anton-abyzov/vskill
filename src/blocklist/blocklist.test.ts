@@ -221,6 +221,33 @@ describe("syncBlocklist", () => {
 
     await expect(syncBlocklist()).rejects.toThrow("Blocklist API error: 500");
   });
+
+  it("gives up on an API that never answers", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new Error("timed out")));
+    try {
+      mocks.fetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+        init?.signal?.throwIfAborted();
+        return new Promise(() => {});
+      });
+      await expect(syncBlocklist()).rejects.toThrow("timed out");
+      expect(timeout.mock.calls[0][0]).toBeLessThanOrEqual(60_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it.each([null, {}, { entries: "none" }])("throws and keeps the cache for an answer without a list (%j)", async (body) => {
+    mocks.fetch.mockResolvedValue({ ok: true, headers: { get: () => null }, json: async () => body });
+    await expect(syncBlocklist()).rejects.toThrow("holds no list");
+    expect(mocks.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it("returns the list even when it cannot be cached", async () => {
+    mocks.existsSync.mockReturnValue(true);
+    mocks.writeFileSync.mockImplementationOnce(() => { throw new Error("EROFS"); });
+    mocks.fetch.mockResolvedValue({ ok: true, headers: { get: () => null }, json: async () => ({ entries: [makeEntry()], count: 1, lastUpdated: "" }) });
+    expect((await syncBlocklist()).entries).toHaveLength(1);
+  });
 });
 
 describe("checkBlocklist", () => {
@@ -338,6 +365,35 @@ describe("checkBlocklist", () => {
   });
 });
 
+describe("checkInstallSafety — how it was answered", () => {
+  const STALE = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+
+  it("live: the check answered", async () => {
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ blocked: true, entry: makeEntry(), rejected: false }) });
+    expect(await checkInstallSafety("evil-skill")).toMatchObject({ blocked: true, checked: "live" });
+  });
+
+  it("cache: the API is down and an old list exists", async () => {
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readFileSync.mockReturnValue(JSON.stringify(makeCache({ fetchedAt: STALE })));
+    mocks.fetch.mockRejectedValue(new Error("Network error"));
+    expect(await checkInstallSafety("evil-skill")).toMatchObject({ blocked: true, checked: "cache", staleCacheFrom: STALE });
+    expect(await checkInstallSafety("safe-skill")).toMatchObject({ blocked: false, checked: "cache", staleCacheFrom: STALE });
+  });
+
+  it("none: the API is down and there is no list", async () => {
+    mocks.existsSync.mockReturnValue(false);
+    mocks.fetch.mockRejectedValue(new Error("Network error"));
+    expect(await checkInstallSafety("evil-skill")).toMatchObject({ blocked: false, checked: "none" });
+  });
+
+  it.each([null, {}, { ok: true }, { blocked: "no" }])("an answer that does not say whether it is blocked is none (%j)", async (body) => {
+    mocks.existsSync.mockReturnValue(false);
+    mocks.fetch.mockResolvedValue({ ok: true, headers: { get: () => null }, json: async () => body });
+    expect((await checkInstallSafety("evil-skill")).checked).toBe("none");
+  });
+});
+
 describe("checkInstallSafety — private repos", () => {
   afterEach(() => {
     _resetRepoVisibilityForTests();
@@ -357,7 +413,7 @@ describe("checkInstallSafety — private repos", () => {
     );
 
     expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(result).toEqual({ blocked: false, entry: undefined, rejected: false });
+    expect(result).toEqual({ blocked: false, entry: undefined, rejected: false, checked: "cache" });
   });
 
   it("still honours the local blocklist for a private repo", async () => {

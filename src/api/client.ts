@@ -635,6 +635,10 @@ export interface CheckUpdateResult {
    * back to the lockfile pin. UI surfaces this as a soft hint without
    * breaking the update flow. */
   warning?: string;
+  /** The skill is blocked on verified-skill.com, so no update is offered. */
+  blocked?: true;
+  /** Why it is blocked. */
+  blockedReason?: string;
   /** 0932: the GitHub source's SKILL.md differs from the installed one. */
   sourceChanged?: boolean;
   /** 1486: deprecated skills under this entry, read from the source's current SKILL.md. */

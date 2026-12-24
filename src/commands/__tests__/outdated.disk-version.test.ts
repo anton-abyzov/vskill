@@ -32,6 +32,11 @@ vi.mock("../../discovery/github-tree.js", async () => {
   };
 });
 
+// The blocklist has its own tests (update-blocklist.test.ts); here it answers "not blocked", off the network.
+vi.mock("../../blocklist/blocklist.js", () => ({
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+}));
 vi.mock("../../api/client.js", () => ({
   checkUpdates: checkUpdatesMock,
 }));

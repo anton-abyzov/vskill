@@ -38,6 +38,11 @@ vi.mock("node:fs", () => ({
 // ---------------------------------------------------------------------------
 const mockReadLockfile = vi.hoisted(() => vi.fn());
 const mockWriteLockfile = vi.hoisted(() => vi.fn());
+// The blocklist has its own tests (update-blocklist.test.ts); here it answers "not blocked", off the network.
+vi.mock("../blocklist/blocklist.js", () => ({
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+}));
 vi.mock("../lockfile/index.js", () => ({
   readLockfile: (...args: unknown[]) => mockReadLockfile(...args),
   writeLockfile: (...args: unknown[]) => mockWriteLockfile(...args),

@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import type { BlocklistEntry, BlocklistCache, InstallSafetyResult } from "./types.js";
+import type { BlocklistEntry, BlocklistCache, BlocklistChecked, InstallSafetyResult } from "./types.js";
 import { isKnownPrivateRepo } from "../lib/repo-visibility.js";
 
 // ---------------------------------------------------------------------------
@@ -15,6 +15,7 @@ import { isKnownPrivateRepo } from "../lib/repo-visibility.js";
 const CACHE_DIR = join(homedir(), ".vskill");
 const CACHE_FILE = join(CACHE_DIR, "blocklist.json");
 const STALE_THRESHOLD_MS = 60 * 60 * 1000; // 1 hour
+const SYNC_TIMEOUT_MS = 30_000; // the whole list, about 5 MB
 const DEFAULT_API_URL = "https://verified-skill.com";
 
 function getApiBaseUrl(): string {
@@ -27,14 +28,15 @@ function getApiBaseUrl(): string {
 
 /**
  * Read the cached blocklist from disk.
- * Returns null if the cache file does not exist or is corrupted.
+ * Returns null if the cache file does not exist, is corrupted or holds no list.
  */
 export function getCachedBlocklist(): BlocklistCache | null {
   if (!existsSync(CACHE_FILE)) return null;
 
   try {
     const raw = readFileSync(CACHE_FILE, "utf-8");
-    return JSON.parse(raw) as BlocklistCache;
+    const cache = JSON.parse(raw) as BlocklistCache | null;
+    return Array.isArray(cache?.entries) ? cache : null;
   } catch {
     return null;
   }
@@ -55,12 +57,15 @@ export function isBlocklistStale(cache: BlocklistCache): boolean {
 
 /**
  * Fetch the full blocklist from the API and write it to the local cache.
+ * Throws when the API does not answer in time or answers without a list; the
+ * cached copy is then left as it is.
  */
 export async function syncBlocklist(): Promise<BlocklistCache> {
   const url = `${getApiBaseUrl()}/api/v1/blocklist`;
 
   const res = await fetch(url, {
     headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -71,7 +76,10 @@ export async function syncBlocklist(): Promise<BlocklistCache> {
     entries: BlocklistEntry[];
     count: number;
     lastUpdated: string;
-  };
+  } | null;
+  if (!data || !Array.isArray(data.entries)) {
+    throw new Error("Blocklist API error: the answer holds no list");
+  }
 
   const etag = res.headers.get("etag") || undefined;
 
@@ -83,12 +91,15 @@ export async function syncBlocklist(): Promise<BlocklistCache> {
     etag,
   };
 
-  // Ensure cache directory exists
-  if (!existsSync(CACHE_DIR)) {
-    mkdirSync(CACHE_DIR, { recursive: true });
+  try {
+    // Ensure cache directory exists
+    if (!existsSync(CACHE_DIR)) {
+      mkdirSync(CACHE_DIR, { recursive: true });
+    }
+    writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), "utf-8");
+  } catch {
+    // A read-only home directory: the list just fetched still answers this run.
   }
-
-  writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), "utf-8");
 
   return cache;
 }
@@ -225,24 +236,36 @@ export async function checkBlocklist(
   contentHash?: string,
   repoUrl?: string,
 ): Promise<BlocklistEntry | null> {
-  let cache = getCachedBlocklist();
+  return (await lookUpBlocklist(skillName, contentHash, repoUrl)).entry;
+}
+
+/** checkBlocklist, saying also where the answer came from ("none": there was no list to look in). */
+async function lookUpBlocklist(
+  skillName: string,
+  contentHash?: string,
+  repoUrl?: string,
+): Promise<{ entry: BlocklistEntry | null; checked: BlocklistChecked; staleCacheFrom?: string }> {
+  const cache = getCachedBlocklist();
 
   if (cache && !isBlocklistStale(cache)) {
-    return findEntry(cache.entries, skillName, contentHash, repoUrl);
+    return { entry: findEntry(cache.entries, skillName, contentHash, repoUrl), checked: "cache" };
   }
 
   // Cache is stale or missing — try to refresh
+  let fresh: BlocklistCache;
   try {
-    cache = await syncBlocklist();
+    fresh = await syncBlocklist();
   } catch {
     // API unreachable — fall back to stale cache if available
-    if (cache) {
-      return findEntry(cache.entries, skillName, contentHash, repoUrl);
-    }
-    return null;
+    if (!cache) return { entry: null, checked: "none" };
+    return {
+      entry: findEntry(cache.entries, skillName, contentHash, repoUrl),
+      checked: "cache",
+      staleCacheFrom: String(cache.fetchedAt),
+    };
   }
 
-  return findEntry(cache.entries, skillName, contentHash, repoUrl);
+  return { entry: findEntry(fresh.entries, skillName, contentHash, repoUrl), checked: "live" };
 }
 
 /**
@@ -256,8 +279,8 @@ export async function checkLocalInstallSafety(
   contentHash?: string,
   repoUrl?: string,
 ): Promise<InstallSafetyResult> {
-  const entry = await checkBlocklist(skillName, contentHash, repoUrl);
-  return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
+  const { entry, ...how } = await lookUpBlocklist(skillName, contentHash, repoUrl);
+  return { blocked: !!entry, entry: entry ?? undefined, rejected: false, ...how };
 }
 
 /**
@@ -274,7 +297,7 @@ export async function checkLocalInstallSafety(
  * A repo already seen as private is never sent to the platform: the check
  * uses the local blocklist cache only, so neither the skill name nor the
  * repo URL leaves the machine. Callers resolve visibility first (see
- * checkRepoInstallSafety in commands/add.ts).
+ * checkRepoInstallSafety in entry-safety.ts).
  */
 export async function checkInstallSafety(
   skillName: string,
@@ -296,11 +319,15 @@ export async function checkInstallSafety(
 
     if (!res.ok) {
       // API error — fall back to local blocklist check
-      const entry = await checkBlocklist(skillName, contentHash, repoUrl);
-      return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
+      return checkLocalInstallSafety(skillName, contentHash, repoUrl);
     }
 
-    const data = (await res.json()) as InstallSafetyResult;
+    const answer = (await res.json()) as Omit<InstallSafetyResult, "checked"> | null;
+    // An answer that does not say whether the skill is blocked is no answer.
+    if (typeof answer?.blocked !== "boolean") {
+      return checkLocalInstallSafety(skillName, contentHash, repoUrl);
+    }
+    const data: InstallSafetyResult = { ...answer, checked: "live" };
 
     // Ignore rejections from a different repo (API matches by name only,
     // so a rejection of "skills" from repo A should not block repo B).
@@ -315,7 +342,6 @@ export async function checkInstallSafety(
     return data;
   } catch {
     // Network error — fall back to local blocklist check
-    const entry = await checkBlocklist(skillName, contentHash, repoUrl);
-    return { blocked: !!entry, entry: entry ?? undefined, rejected: false };
+    return checkLocalInstallSafety(skillName, contentHash, repoUrl);
   }
 }

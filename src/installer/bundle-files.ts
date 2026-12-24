@@ -109,7 +109,8 @@ export function sanitizeInstallBundleFiles(
   for (const [rawPath, content] of Object.entries(files)) {
     const relPath = assertSafeBundlePath(rawPath, { anyPath: true });
     // Two paths differing only in case overwrite each other on macOS/Windows.
-    const key = relPath.toLowerCase();
+    // 1996: NFC first, so composed and decomposed forms of one name collide too (APFS, HFS+).
+    const key = relPath.normalize("NFC").toLowerCase();
     const prior = seen.get(key);
     if (prior !== undefined) {
       throw new Error(`Bundled skill files ${prior} and ${relPath} collide on a case-insensitive filesystem`);

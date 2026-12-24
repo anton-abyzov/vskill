@@ -275,12 +275,14 @@ function collectBlobs(
 /**
  * 0894: a bundled `skill.md` / `SKILL.MD`, or two paths differing only in
  * case, would overwrite the verified SKILL.md (or each other) on a
- * case-insensitive filesystem (macOS, Windows). Refuse the skill outright.
+ * case-insensitive filesystem (macOS, Windows), as would two paths that
+ * differ only in Unicode normal form. Refuse the skill outright.
  */
 export function assertNoCaseCollisions(paths: string[]): void {
   const seen = new Map<string, string>([["skill.md", "SKILL.md"]]);
   for (const p of paths) {
-    const key = p.toLowerCase();
+    // 1996: NFC first, so composed and decomposed forms of one name collide too (APFS, HFS+).
+    const key = p.normalize("NFC").toLowerCase();
     const prior = seen.get(key);
     if (prior !== undefined) {
       throw new SkillBundleError(

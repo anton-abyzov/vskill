@@ -2101,7 +2101,7 @@ describe("addCommand registry install (no slash in source)", () => {
     expect(mockInstallSymlink).toHaveBeenCalled();
   });
 
-  it("falls back to GitHub install via author/skillName when repoUrl is absent", async () => {
+  it("never guesses a repository when the registry names none", async () => {
     mockGetSkill.mockResolvedValue({
       name: "some-skill",
       author: "bob",
@@ -2114,19 +2114,14 @@ describe("addCommand registry install (no slash in source)", () => {
       installs: 0,
       updatedAt: "2026-01-01T00:00:00Z",
     });
-
-    // Fallback uses author/skillName → discoverSkills("bob", "some-skill")
-    mockDiscoverSkills.mockResolvedValue([]);
-    // Discovery empty → falls back to root SKILL.md fetch
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: async () => "# Some skill",
-    }) as unknown as typeof fetch;
+    mockDiscoverSkills.mockClear();
+    const mockExit = vi.spyOn(process, "exit").mockImplementation((() => {}) as () => never);
 
     await addCommand("some-skill", {});
 
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("bob", "some-skill", expect.objectContaining({ onRefused: expect.any(Function) }));
-    expect(mockRunTier1Scan).toHaveBeenCalled();
+    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(mockDiscoverSkills).not.toHaveBeenCalled();
+    mockExit.mockRestore();
   });
 
   it("exits when no content, no repoUrl, and no author", async () => {

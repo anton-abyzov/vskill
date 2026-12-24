@@ -39,7 +39,6 @@ import {
 import { entryAgents } from "../lockfile/entry-agents.js";
 import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
 import {
-  printApprovedCommitMissing,
   printDefaultPin,
   resolveEntryPin,
   settleBundle,
@@ -435,6 +434,19 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   };
 }
 
+/** Why an entry's source gave nothing; the installed copy stays as it is. */
+function missingFromSource(name: string, entry: SkillLockEntry, parsed: ReturnType<typeof parseSource>): string {
+  if (parsed.type === "github") {
+    const where = entry.sourceSkillPath ? `no longer at ${entry.sourceSkillPath}` : "not found";
+    return `${where} in ${parsed.owner}/${parsed.repo}; the installed copy was left as it is. ` +
+      `If it moved, reinstall it from its new folder with vskill install; if it was removed, vskill remove ${name}`;
+  }
+  if (parsed.type === "unknown") {
+    return `the lockfile names no usable source (${JSON.stringify(entry.source ?? "")}); reinstall it with vskill install <source>`;
+  }
+  return `could not be read from its source ${entry.source}; the installed copy was left as it is`;
+}
+
 /** 0932: `{ sourceCommitSha }` when the fetch named a commit, else nothing. */
 function commitField(sha: string | undefined): { sourceCommitSha?: string } {
   return sha ? { sourceCommitSha: sha } : {};
@@ -653,41 +665,20 @@ async function updateTarget(
         ? await resolveEntryPin(parsed.owner, parsed.repo, name, entry, privateSource)
         : { approved: null, explicit: false };
 
-      // 1. Try source-aware fetch first
-      let result = await fetchFromSource(parsed, name, entry, { pinCommit: pin.approved?.gitSha ?? undefined });
-
-      // 2. Fall back to registry for unknown/failed sources (never for a
-      // private source, see above).
-      if (result === null && !privateSource) {
-        try {
-          const remote = await getSkill(name);
-          if (remote.content) {
-            const files: Record<string, string> = { "SKILL.md": remote.content };
-            // String mode — install writes computeSha(content) to the lockfile.
-            const sha = computeSha(remote.content);
-            result = {
-              content: remote.content,
-              version: remote.version || entry.version,
-              sha,
-              tier: remote.tier || entry.tier,
-              files,
-            };
-          }
-        } catch {
-          // Registry also failed
-        }
-      }
+      // 1996: only the source the lock names. A skill that is gone there, or
+      // an entry that names none, is never replaced by a registry skill that
+      // happens to have the same name.
+      const result = await fetchFromSource(parsed, name, entry, { pinCommit: pin.approved?.gitSha ?? undefined });
 
       spin.stop();
-      if (pin.approved && result?.pinned === true && result.sourceCommitSha !== entry.sourceCommitSha) {
+      if (pin.approved && result?.pinned && result.sourceCommitSha !== entry.sourceCommitSha) {
         printDefaultPin(name, pin.approved);
       }
-      if (pin.approved && result?.pinned === false) printApprovedCommitMissing(pin.approved);
 
       if (!result) {
         console.log(
           yellow(`  ${name}: `) +
-            dim("could not fetch update from any source")
+            dim(missingFromSource(name, entry, parsed))
         );
         raiseExitCode(1);
         await printUpdateDeprecations(name, entry, undefined, target.dir);

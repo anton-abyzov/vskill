@@ -131,29 +131,16 @@ describe("default install pins to the approved version's commit", () => {
   const GONE = "d".repeat(40);
   const DOCS_HEAD = repo({ commits: { [SHA_V1]: V1, [SHA_V2]: V2, [SHA_HEAD]: { "skills/lint/SKILL.md": md("3.0.0", "Lint HEAD") } } });
 
-  it.each(["acme/tools/lint", "acme/tools"])(
-    "%s: reading HEAD instead of a missing approved commit is unverified, so scripts need the flag",
-    async (source) => {
-      useNetwork({ registry: { "acme/tools/lint": [version("2.0.0", GONE, V2, tree(V2))] } });
-      const failed = await install(source).then(() => null, (e: Error) => e.message);
-      expect(state.installed).toEqual([]);
-      if (source === "acme/tools/lint") expect(failed).toBe("exit:3");
-      expect(text()).toContain("has no SKILL.md at this path; reading the default branch instead");
-      expect(text()).toContain("is not a version verified-skill.com scanned for this skill");
-      expect(text()).toContain("scripts/check.sh (script)");
-    },
-  );
-
-  it.each(["acme/tools/lint", "acme/tools"])(
-    "%s: a docs-only HEAD read instead of a missing approved commit installs with the note",
-    async (source) => {
-      useNetwork({ repos: [DOCS_HEAD], registry: { "acme/tools/lint": [version("2.0.0", GONE, V2, tree(V2))] } });
-      await install(source);
-      expect(state.installed[0].rawContent).toContain("Lint HEAD");
-      expect(state.lock!.skills.lint.tier).toBe("UNSCANNED");
-      expect(text()).toContain("Not verified by the platform; local scan clean");
-    },
-  );
+  it.each(["acme/tools/lint", "acme/tools"])("%s: a missing approved commit fails; HEAD is never read in its place", async (source) => {
+    useNetwork({ repos: [DOCS_HEAD], registry: { "acme/tools/lint": [version("2.0.0", GONE, V2, tree(V2))] } });
+    const failed = await install(source, { allowUnverified: true }).then(() => null, (e: Error) => e.message);
+    expect(failed ?? `exit:${process.exitCode}`).toBe("exit:1");
+    process.exitCode = 0;
+    expect(state.installed).toEqual([]);
+    expect(state.lock?.skills?.lint).toBeUndefined();
+    expect(text()).toContain("has no skills/lint/SKILL.md, and no other commit was read");
+    expect(text()).toContain("https://github.com/acme/tools/tree/<branch>/skills/lint");
+  });
 
   it("never asks the registry for a private repository", async () => {
     useNetwork({

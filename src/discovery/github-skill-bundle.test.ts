@@ -185,15 +185,16 @@ describe("fetchGitHubSkillBundle — complete skill folder", () => {
     expect(total.degraded).toMatch(/over the 20-byte install limit/);
   });
 
-  it("a truncated listing degrades to the Contents API listing of the standard folders", async () => {
-    const { fetchImpl } = mockFetch({
+  it("a truncated listing, or a folder that is not at that ref, throws: nothing partial is installed", async () => {
+    const args = { owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md" };
+    const cut = mockFetch({
       trees: { "skills/recut": "truncated" },
-      contents: { "skills/recut/scripts": [{ name: "run.sh", type: "file", size: 5 }, { name: "lib", type: "dir", size: 0 }] },
+      contents: { "skills/recut/scripts": [{ name: "run.sh", type: "file", size: 5 }] },
       blobs: { "skills/recut/scripts/run.sh": "echo\n" },
     });
-    const b = await fetchGitHubSkillBundle({ owner: OWNER, repo: REPO, ref: REF, skillMdPath: "skills/recut/SKILL.md", fetchImpl });
-    expect(b.degraded).toMatch(/truncated/);
-    expect(b.fileList).toEqual(["SKILL.md", "scripts/run.sh"]);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: cut.fetchImpl })).rejects.toThrow(/truncated/);
+    expect(cut.calls.some((c) => c.includes("raw.githubusercontent.com"))).toBe(false);
+    await expect(fetchGitHubSkillBundle({ ...args, fetchImpl: mockFetch({ trees: {}, blobs: {} }).fetchImpl })).rejects.toThrow(/not found/);
   });
 
   it("a refused listing (403) throws: it never installs SKILL.md alone", async () => {

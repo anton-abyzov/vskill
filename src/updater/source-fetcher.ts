@@ -16,6 +16,7 @@ import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
 import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
 import { fetchOrAbsent, GitHubReadError, readTextOrAbsent } from "../lib/github-read.js";
+import { safeRepoPath, unsafeSegment } from "../installer/safe-segment.js";
 import { strictText } from "../shared/strict-text.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
 
@@ -41,11 +42,8 @@ export interface FetchResult {
   sourceCommitSha?: string;
   /** Repo-relative path of the SKILL.md that was read (GitHub sources). */
   skillMdPath?: string;
-  /**
-   * Set when a pin commit was asked for: true when SKILL.md was read at it,
-   * false when that commit has no SKILL.md at the path and the branch was read.
-   */
-  pinned?: boolean;
+  /** Set when a pin commit was asked for: SKILL.md was read at it. */
+  pinned?: true;
 }
 
 /** Options for a GitHub fetch. */
@@ -53,7 +51,7 @@ export interface SourceFetchOptions {
   /**
    * Full commit sha to read instead of the branch: the approved version's
    * commit (see commands/install-trust.ts resolveEntryPin). When SKILL.md is
-   * not at that commit, the branch is read and `pinned` is false.
+   * not at that commit the fetch throws; the branch is not read instead.
    */
   pinCommit?: string;
 }
@@ -162,6 +160,34 @@ async function fetchRegistry(skillName: string, entry: SkillLockEntry): Promise<
 // ---------------------------------------------------------------------------
 // GitHub flat: fetch SKILL.md from raw.githubusercontent.com
 // ---------------------------------------------------------------------------
+/** Owner, repo and branch of a lock entry as URL parts; a crafted one could name another repository. */
+function assertRepoRef(owner: string, repo: string, branch: string | undefined): void {
+  if (unsafeSegment(owner) !== null || unsafeSegment(repo) !== null) {
+    throw new GitHubReadError(`The lockfile names an unusable repository ${JSON.stringify(`${owner}/${repo}`).slice(0, 120)}.`);
+  }
+  if (branch && (!safeRepoPath(branch) || /[?#%\s]/.test(branch))) {
+    throw new GitHubReadError(`The lockfile names an unusable branch ${JSON.stringify(branch).slice(0, 120)}.`);
+  }
+}
+
+/**
+ * Where the SKILL.md of a lock entry may be read. The recorded path is the
+ * only one when there is one: a skill that moved or was removed upstream is
+ * not replaced by another of the same name. Older entries record no path;
+ * they were installed from `skills/<name>/`, or from the repository root when
+ * the skill has the repository's name.
+ */
+function sourcePaths(repo: string, skillName: string, entry: SkillLockEntry): string[] {
+  if (entry.sourceSkillPath) {
+    const path = safeRepoPath(entry.sourceSkillPath);
+    if (!path || path.split("/").pop() !== "SKILL.md") {
+      throw new GitHubReadError(`The lockfile records an unusable skill path ${JSON.stringify(entry.sourceSkillPath).slice(0, 120)}.`);
+    }
+    return [path];
+  }
+  return [`skills/${skillName}/SKILL.md`, ...(skillName.toLowerCase() === repo.toLowerCase() ? ["SKILL.md"] : [])];
+}
+
 async function fetchGitHubFlat(
   owner: string,
   repo: string,
@@ -169,56 +195,39 @@ async function fetchGitHubFlat(
   entry: SkillLockEntry,
   opts: { resolveCommit?: boolean } & SourceFetchOptions = {},
 ): Promise<FetchResult | null> {
-  // Honor the lockfile-recorded path first when present. Installs that record
-  // a non-conventional path (e.g. `plugins/skills/skills/<name>/SKILL.md`)
-  // would otherwise 404 on both fallback paths and the update would silently
-  // claim "could not fetch update from any source".
-  // 1996: the next path is tried only when GitHub says the file is not there
-  // (404); any other failure throws, so another skill never takes its place.
-  const candidates = [entry.sourceSkillPath, `skills/${skillName}/SKILL.md`, "SKILL.md"].filter((c): c is string => !!c);
+  assertRepoRef(owner, repo, entry.sourceBranch);
+  const candidates = sourcePaths(repo, skillName, entry);
   const readAt = async (ref: string): Promise<{ content: string; skillMdPath: string } | null> => {
     for (const candidate of candidates) {
-      const content = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${candidate}`, candidate);
+      const urlPath = candidate.split("/").map(encodeURIComponent).join("/");
+      const content = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${urlPath}`, candidate);
       if (content === "") throw new GitHubReadError(`Could not read ${candidate}: it is empty.`);
       if (content !== null) return { content, skillMdPath: candidate };
     }
     return null;
   };
 
+  // 1996: one ref only. When the approved commit has no such file, the
+  // branch is not read in its place.
   const pin = opts.pinCommit && /^[0-9a-f]{40}$/i.test(opts.pinCommit) ? opts.pinCommit.toLowerCase() : null;
-  if (pin) {
-    const atPin = await readAt(pin);
-    if (atPin) {
-      return {
-        content: atPin.content,
-        version: extractFrontmatterVersion(atPin.content) || entry.version,
-        sha: computeSha(atPin.content),
-        tier: entry.tier,
-        files: { "SKILL.md": atPin.content },
-        sourceCommitSha: pin,
-        skillMdPath: atPin.skillMdPath,
-        pinned: true,
-      };
-    }
+  const ref = pin ?? (entry.sourceBranch || await getDefaultBranch(owner, repo));
+  const read = await readAt(ref);
+  if (!read) {
+    if (pin) throw new GitHubReadError(`${candidates.join(" or ")} is not in the approved commit ${pin.slice(0, 12)} of ${owner}/${repo}; no other commit was read`);
+    return null;
   }
-
-  const branch = entry.sourceBranch || await getDefaultBranch(owner, repo);
-  const read = await readAt(branch);
-  if (!read) return null;
   const { content, skillMdPath } = read;
-
-  const files: Record<string, string> = { "SKILL.md": content };
-  const sourceCommitSha = opts.resolveCommit === false ? null : await resolveHeadCommit(owner, repo, branch);
+  const sourceCommitSha = pin ?? (opts.resolveCommit === false ? null : await resolveHeadCommit(owner, repo, ref));
   return {
     content,
     version: extractFrontmatterVersion(content) || entry.version,
     // String mode — must match the install-time lockfile sha (see FetchResult.sha).
     sha: computeSha(content),
     tier: entry.tier,
-    files,
+    files: { "SKILL.md": content },
+    skillMdPath,
     ...(sourceCommitSha ? { sourceCommitSha } : {}),
-    ...(skillMdPath ? { skillMdPath } : {}),
-    ...(pin ? { pinned: false } : {}),
+    ...(pin ? { pinned: true as const } : {}),
   };
 }
 
@@ -264,6 +273,7 @@ async function fetchPlugin(
   pluginName: string,
   entry: SkillLockEntry,
 ): Promise<FetchResult | null> {
+  assertRepoRef(owner, repo, entry.sourceBranch);
   const branch = entry.sourceBranch || await getDefaultBranch(owner, repo);
   const base = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}`;
   const apiBase = `https://api.github.com/repos/${owner}/${repo}`;
@@ -291,7 +301,8 @@ async function fetchPlugin(
   if (!treeRes) return null;
   const listing = (await treeRes.json()) as { tree?: unknown; truncated?: unknown };
   if (listing?.truncated === true) throw new GitHubReadError(`Could not read the file listing of ${owner}/${repo}: GitHub truncated it.`);
-  const tree = Array.isArray(listing?.tree) ? (listing.tree as Array<{ path: string; type: string }>) : [];
+  if (!Array.isArray(listing?.tree)) throw new GitHubReadError(`Could not read the file listing of ${owner}/${repo}: GitHub returned none.`);
+  const tree = listing.tree as Array<{ path: string; type: string }>;
 
   // 4. Collect paths matching plugins/{name}/skills/*/SKILL.md
   const prefix = normalizedPath
@@ -308,20 +319,18 @@ async function fetchPlugin(
   const fetched = await Promise.all(
     skillPaths.map(async (path) => {
       const content = await readTextOrAbsent(`${base}/${path}`, path);
+      if (content === null) throw new GitHubReadError(`Could not read ${path}: GitHub lists it but answered HTTP 404.`);
       return { path, content };
     }),
   );
 
-  const successful = fetched.filter((f) => f.content !== null) as Array<{ path: string; content: string }>;
-  if (successful.length === 0) return null;
-
   // 6. Build files map and combine content (sorted by path for deterministic SHA)
-  successful.sort((a, b) => a.path.localeCompare(b.path));
+  fetched.sort((a, b) => a.path.localeCompare(b.path));
   const files: Record<string, string> = {};
-  for (const f of successful) {
+  for (const f of fetched) {
     files[f.path] = f.content;
   }
-  const combined = successful.map((f) => f.content).join("\n");
+  const combined = fetched.map((f) => f.content).join("\n");
   const sourceCommitSha = await resolveHeadCommit(owner, repo, branch);
 
   return {

@@ -12,6 +12,7 @@ import { ensureFrontmatter } from "../installer/frontmatter.js";
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { readLocalBundle } from "./local-bundle.js";
 import { assertRealDirs, ensureRealDirs, writeFileInside } from "../installer/real-dirs.js";
+import { pathCollision, UnsafePathError } from "../installer/safe-segment.js";
 import { NotTextError } from "./strict-text.js";
 
 /**
@@ -96,6 +97,17 @@ export function planPluginFiles(files: Readonly<Record<string, string | Uint8Arr
     if (!resolve(targetDir, rel).startsWith(root + sep)) continue;
     plan.push({ source: relPath, rel, content });
   }
+  // 1996: merging commands/ and skills/ must not let one file replace another.
+  const byRel = new Map<string, PlannedFile>();
+  for (const f of plan) {
+    const same = byRel.get(f.rel);
+    if (same && !Buffer.from(same.content).equals(Buffer.from(f.content))) {
+      throw new UnsafePathError(`Refusing to write ${same.source} and ${f.source} to one file ${f.rel}.`);
+    }
+    byRel.set(f.rel, f);
+  }
+  const clash = pathCollision(byRel.keys());
+  if (clash) throw new UnsafePathError(`Refusing to write ${clash[0]} and ${clash[1]}: they collide on a case-insensitive filesystem.`);
   return plan;
 }
 

@@ -12,7 +12,8 @@
 // reports executable bits from the tree mode.
 //
 // A listing GitHub refuses (rate limit, outage, network) is a hard error, like
-// a failed download. When the listing is truncated or the folder breaks a
+// a failed download. 1996: so are a truncated listing and a folder that is not
+// at that ref: what the skill holds is then unknown. When the folder breaks a
 // size limit, it degrades to the pre-0894 shape — SKILL.md plus the
 // standard folders, capped — and says so in `degraded`. A download that fails
 // mid-bundle is a hard error: an install never proceeds half-copied.
@@ -22,8 +23,8 @@
 // when the files were read at a commit and every installed file matched a
 // blob id listed at that commit. It is the tree the platform hashes (its
 // bundle hash): the skill folder, or the commit's root tree for a skill at
-// the repository root. A degraded install (over a limit, or a truncated
-// listing) still reports the folder's tree, read from the Git trees API, not
+// the repository root. A degraded install (over a limit) still
+// reports the folder's tree, read from the Git trees API, not
 // from file contents: the installed files are then a subset of that tree.
 // When no tree SHA can be given, `treeShaGap` says why (see treeHashGap).
 // ---------------------------------------------------------------------------
@@ -32,6 +33,7 @@ import { createHash } from "node:crypto";
 import { githubFetch } from "../lib/github-fetch.js";
 import { gitBlobSha, isFullSha, toGitTreeHash } from "../lib/git-object-hash.js";
 import { fetchOrAbsent, GitHubReadError } from "../lib/github-read.js";
+import { pathCollision } from "../installer/safe-segment.js";
 import { decodeStrictUtf8 } from "../shared/strict-text.js";
 
 export type SkillBundleContent = string | Uint8Array;
@@ -77,8 +79,7 @@ export interface GitHubSkillBundle {
   /** Bytes downloaded (SKILL.md excluded). */
   totalBytes: number;
   /**
-   * Set when the complete folder could not be listed or broke a limit, and
-   * only SKILL.md plus the standard folders (capped) were fetched.
+   * Set when the complete folder broke a limit, and only SKILL.md plus the standard folders (capped) were fetched.
    */
   degraded?: string;
   /**
@@ -103,7 +104,7 @@ export class SkillBundleError extends Error {
   }
 }
 
-/** The complete folder is unavailable (listing or limits): degrade instead. */
+/** The complete folder is over an install limit: degrade instead. */
 class SkillBundleDegrade extends Error {}
 
 export interface FetchSkillBundleArgs {
@@ -175,45 +176,16 @@ async function listTree(
   if (!res) return null;
   const data = (await res.json()) as { sha?: unknown; tree?: TreeEntry[]; truncated?: boolean };
   if (!Array.isArray(data.tree)) {
-    throw new SkillBundleDegrade(`GitHub returned no file listing for ${dir || "the skill folder"}`);
+    throw new SkillBundleError(`GitHub returned no file listing for ${dir || "the skill folder"}. Nothing was installed.`);
   }
   if (data.truncated) {
-    throw new SkillBundleDegrade(`GitHub truncated the file listing for ${dir || "the skill folder"}`);
+    throw new SkillBundleError(`GitHub truncated the file listing for ${dir || "the skill folder"}, so it is not known in full. Nothing was installed.`);
   }
   return { entries: data.tree, sha: typeof data.sha === "string" ? data.sha : undefined };
 }
 
 function contentsUrl(owner: string, repo: string, path: string, ref: string): string {
   return `https://api.github.com/repos/${owner}/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`;
-}
-
-/** Pre-0894 listing: the top level of each standard folder via the Contents API. A folder that is not there (404) adds nothing. */
-async function listStandardFoldersViaContents(
-  fetchImpl: FetchImpl,
-  owner: string,
-  repo: string,
-  ref: string,
-  skillDir: string,
-  dirs: readonly string[],
-): Promise<TreeEntry[]> {
-  const out: TreeEntry[] = [];
-  for (const dir of dirs) {
-    const path = skillDir ? `${skillDir}/${dir}` : dir;
-    const res = await fetchOrAbsent(
-      contentsUrl(owner, repo, path, ref),
-      `the file listing of ${path}`,
-      { headers: { Accept: "application/vnd.github.v3+json" } },
-      fetchImpl,
-    );
-    if (!res) continue;
-    const entries = (await res.json()) as Array<{ name: string; type?: string; size?: number; sha?: string }>;
-    if (!Array.isArray(entries)) continue; // a file has that name
-    for (const e of entries) {
-      if (e.type !== "file") continue;
-      out.push({ path: `${dir}/${e.name}`, mode: "100644", type: "blob", size: e.size, sha: e.sha });
-    }
-  }
-  return out;
 }
 
 /** Content that is valid UTF-8 without NUL bytes, BOM kept (decodeStrictUtf8). */
@@ -279,20 +251,14 @@ function collectBlobs(
  * differ only in Unicode normal form. Refuse the skill outright.
  */
 export function assertNoCaseCollisions(paths: string[]): void {
-  const seen = new Map<string, string>([["skill.md", "SKILL.md"]]);
-  for (const p of paths) {
-    // 1996: NFC first, so composed and decomposed forms of one name collide too (APFS, HFS+).
-    const key = p.normalize("NFC").toLowerCase();
-    const prior = seen.get(key);
-    if (prior !== undefined) {
-      throw new SkillBundleError(
-        prior === "SKILL.md"
-          ? `Skill folder contains ${p}, which would overwrite SKILL.md on a case-insensitive filesystem. Nothing was installed.`
-          : `Skill folder contains ${prior} and ${p}, which collide on a case-insensitive filesystem. Nothing was installed.`,
-      );
-    }
-    seen.set(key, p);
-  }
+  // SKILL.md itself is not in `paths`: the caller fetched it.
+  const hit = pathCollision(["SKILL.md", ...paths]);
+  if (!hit) return;
+  throw new SkillBundleError(
+    hit[0] === "SKILL.md"
+      ? `Skill folder contains ${hit[1]}, which would overwrite SKILL.md on a case-insensitive filesystem. Nothing was installed.`
+      : `Skill folder contains ${hit[0]} and ${hit[1]}, which collide on a case-insensitive filesystem. Nothing was installed.`,
+  );
 }
 
 function checkLimits(blobs: TreeEntry[], limits: SkillBundleLimits, label: string): void {
@@ -315,9 +281,9 @@ function checkLimits(blobs: TreeEntry[], limits: SkillBundleLimits, label: strin
 
 /**
  * Fetch every file of the skill folder that holds `skillMdPath`.
- * Degrades (see `degraded`) when the listing is truncated or the folder breaks
- * a limit; throws GitHubReadError on a refused listing and SkillBundleError
- * on a case collision or a failed download.
+ * Degrades (see `degraded`) when the folder breaks a limit; throws
+ * GitHubReadError on a refused listing and SkillBundleError on a truncated
+ * listing, a missing folder, a case collision or a failed download.
  */
 export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promise<GitHubSkillBundle> {
   const { owner, repo, ref } = args;
@@ -329,15 +295,14 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
 
   // 1. Collect blob entries, relative to the skill folder.
   let blobs: TreeEntry[] = [];
-  let skipped: GitHubSkillBundle["skipped"] = [];
-  let listed: TreeEntry[] | null = null;
+  const skipped: GitHubSkillBundle["skipped"] = [];
   let degraded: string | undefined;
   let folderTreeSha: string | undefined;
   let skillMdBlobSha: string | undefined;
   try {
     if (skillDir) {
       const listing = await listTree(fetchImpl, owner, repo, ref, skillDir);
-      if (!listing) throw new SkillBundleDegrade(`folder ${skillDir} was not found at ${ref}`);
+      if (!listing) throw new SkillBundleError(`Folder ${skillDir} was not found at ${ref}. Nothing was installed.`);
       folderTreeSha = listing.sha;
       skillMdBlobSha = listing.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
       collectBlobs(listing.entries, "", blobs, skipped);
@@ -354,24 +319,13 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
         if (listing) collectBlobs(listing.entries, dir, blobs, skipped);
       }
     }
-    listed = blobs;
     checkLimits(blobs, limits, label);
   } catch (err) {
     if (!(err instanceof SkillBundleDegrade)) throw err;
     degraded = err.message;
-    // The folder's tree, read from the trees API when the recursive listing
-    // gave none (truncated or failed): one non-recursive listing.
-    if (!folderTreeSha && isFullSha(ref)) {
-      const top = await listTree(fetchImpl, owner, repo, ref, skillDir, false).catch(() => null);
-      folderTreeSha = top?.sha;
-      skillMdBlobSha = top?.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
-    }
     // 2. Degraded install: SKILL.md plus the standard folders, capped.
-    const candidates = listed
-      ? listed.filter((b) => standardDirs.some((d) => b.path.startsWith(`${d}/`)))
-      : await listStandardFoldersViaContents(fetchImpl, owner, repo, ref, skillDir, standardDirs);
-    if (!listed) skipped = [];
-    blobs = candidates
+    blobs = blobs
+      .filter((b) => standardDirs.some((d) => b.path.startsWith(`${d}/`)))
       .filter((b) => (b.size ?? 0) <= DEGRADED_MAX_FILE_BYTES)
       .sort((a, b) => a.path.localeCompare(b.path))
       .slice(0, DEGRADED_MAX_FILES);

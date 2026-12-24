@@ -42,6 +42,7 @@ import { getDefaultBranch } from "../discovery/github-tree.js";
 import { isGitTreeHash } from "../lib/git-object-hash.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { dim, green } from "../utils/output.js";
+import { skillFolderUrl } from "./name-collisions.js";
 import { bundleFacts, type BlockingFile, type BundleGateResult } from "./bundle-gate.js";
 
 export interface DefaultPin {
@@ -110,12 +111,11 @@ export function printDefaultPin(name: string, approved: RegistryVersion): void {
   console.log(dim(`  Reading verified-skill.com version ${approved.version} of ${name} (commit ${approved.gitSha!.slice(0, 12)}).`));
 }
 
-export function printApprovedCommitMissing(approved: RegistryVersion): void {
-  console.log(
-    dim(
-      `  The approved commit ${approved.gitSha!.slice(0, 12)} (version ${approved.version}) has no SKILL.md at this path; ` +
-        "reading the default branch instead.",
-    ),
+/** 1996: the approved commit lacks the skill; the branch is not read in its place. */
+export function approvedCommitMissing(owner: string, repo: string, approved: RegistryVersion, skillMdPath: string): string {
+  return (
+    `The approved commit ${approved.gitSha!.slice(0, 12)} (version ${approved.version}) has no ${skillMdPath}, and no other commit was read. ` +
+    `To install the skill as it is on a branch, give its folder: ${skillFolderUrl(owner, repo, "<branch>", skillMdPath)}`
   );
 }
 

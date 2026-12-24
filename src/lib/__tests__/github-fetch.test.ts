@@ -209,6 +209,9 @@ describe("github-fetch — private repositories", () => {
       return createGitHubFetch({ tokenProvider: () => "ghp_ok", fetchImpl })(RAW);
     };
     expect((await run(403, { "x-ratelimit-remaining": "0" })).status).toBe(403);
+    // No access (SSO, blocked repo) carries no rate-limit header at all.
+    expect((await run(403, {})).status).toBe(403);
+    expect((await run(451, {})).status).toBe(451);
     expect((await run(404, {})).status).toBe(404);
   });
 
@@ -220,6 +223,21 @@ describe("github-fetch — private repositories", () => {
     const gh = createGitHubFetch({ tokenProvider: () => "ghp_expired", fetchImpl });
 
     await expect(gh(RAW)).rejects.toMatchObject({ status: 401, message: expect.stringMatching(/vskill auth login/) });
+  });
+
+  it("a stale token on a private repo's API path is the refused token, not a missing folder", async () => {
+    const listing = "https://api.github.com/repos/acme/skills/contents/skills/demo/agents?ref=main";
+    const run = (repoStatus: number) => {
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        const auth = (init?.headers as Record<string, string>).Authorization;
+        if (auth) return new Response("Bad credentials", { status: 401 });
+        return new Response("{}", { status: url === listing ? 404 : repoStatus });
+      }) as unknown as typeof fetch;
+      return createGitHubFetch({ tokenProvider: () => "ghp_expired", fetchImpl })(listing);
+    };
+    await expect(run(404)).rejects.toMatchObject({ status: 401 });
+    // The repo is public, so the folder really is absent.
+    expect((await run(200)).status).toBe(404);
   });
 });
 

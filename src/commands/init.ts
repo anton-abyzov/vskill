@@ -14,6 +14,7 @@ import { uninstallStalePlugins, claudePluginInstall } from "../utils/claude-plug
 import { migrateStaleSkillFiles, ensureSkillMdNaming } from "../installer/migrate.js";
 import { resolveAgentSkillsDir } from "../installer/canonical.js";
 import { bold, green, dim, cyan, red, table } from "../utils/output.js";
+import { raiseExitCode } from "./exit-code.js";
 
 export interface InitOptions {
   agent?: string[];
@@ -137,7 +138,10 @@ export async function initCommand(opts: InitOptions = {}): Promise<void> {
     }
 
     if (coreDir) {
-      const synced = syncCoreSkills(agents, process.cwd(), coreDir);
+      const synced = syncCoreSkills(agents, process.cwd(), coreDir, (skillName, reason) => {
+        console.error(red(`Core skill ${skillName} was not synced: ${reason}`));
+        raiseExitCode(1);
+      });
       if (synced > 0) {
         console.log(
           `\n${green(`${synced}`)} core skill${synced === 1 ? "" : "s"} synced to ${green(`${agents.length}`)} agent${agents.length === 1 ? "" : "s"}`,

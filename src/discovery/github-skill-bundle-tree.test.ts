@@ -2,7 +2,6 @@
 // makes, and is reported only when it describes exactly the installed files.
 import { describe, expect, it } from "vitest";
 import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap } from "./github-skill-bundle.js";
-import { gitBlobSha } from "../lib/git-object-hash.js";
 import { createFakeNetwork, folderTreeHash, type FakeRepo } from "../commands/__tests__/helpers/fake-network.js";
 
 const SHA = "f".repeat(40);
@@ -96,28 +95,6 @@ describe("bundle tree SHA", () => {
     expect(bundle.degraded).toMatch(/file install limit/);
     expect(bundle.fileList).toEqual(["SKILL.md", "scripts/a.sh"]);
     expect(bundleTreeHash(bundle, files["skills/big/SKILL.md"])).toBe(folderTreeHash(files, "skills/big"));
-  });
-
-  it("reads the folder's tree with a non-recursive listing when the recursive one is truncated", async () => {
-    const { fetchImpl } = fetchWith(async (url, res) => {
-      if (url.includes("/git/trees/") && url.includes("recursive=1")) {
-        const body = (await res.json()) as Record<string, unknown>;
-        return new Response(JSON.stringify({ ...body, truncated: true }), { status: 200 });
-      }
-      if (url.includes("/contents/")) {
-        // The contents API lists one folder with blob ids.
-        const dir = decodeURIComponent(new URL(url).pathname.split("/contents/")[1]);
-        const prefix = `${dir}/`;
-        const entries = Object.entries(FILES)
-          .filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/"))
-          .map(([p, c]) => ({ name: p.slice(prefix.length), path: p, type: "file", size: Buffer.byteLength(c), sha: gitBlobSha(c) }));
-        return entries.length ? new Response(JSON.stringify(entries), { status: 200 }) : new Response("{}", { status: 404 });
-      }
-      return res;
-    });
-    const bundle = await fetchGitHubSkillBundle({ owner: "acme", repo: "kit", ref: SHA, skillMdPath: "skills/tidy/SKILL.md", fetchImpl });
-    expect(bundle.degraded).toMatch(/truncated/);
-    expect(bundleTreeHash(bundle, FILES["skills/tidy/SKILL.md"])).toBe(folderTreeHash(FILES, "skills/tidy", repo.executables));
   });
 
   it("says why there is no tree hash when a file does not match its blob id", async () => {

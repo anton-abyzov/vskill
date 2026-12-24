@@ -30,6 +30,8 @@ export interface FakeNetworkOptions {
   repos: FakeRepo[];
   /** "owner/repo/skill" -> published versions, newest first */
   registry?: Record<string, FakeRegistryVersion[]>;
+  /** "owner/repo/skill" -> skill record (`/api/v1/skills/owner/repo/skill`); 404 for one that is not listed once this is set. */
+  skills?: Record<string, { repoUrl: string; skillPath: string }>;
   /** "owner/repo/skill" -> security report body */
   security?: Record<string, unknown>;
   /**
@@ -213,6 +215,11 @@ export function createFakeNetwork(opts: FakeNetworkOptions) {
           reportUrl: `/skills/${key}/security`,
           providers: [{ provider: "semgrep", status: "PASS", verdict: "PASS", criticalCount: 0 }],
         });
+      }
+      const record = u.pathname.match(/^\/api\/v1\/skills\/([^/]+)\/([^/]+)\/([^/]+)$/);
+      if (record && opts.skills) {
+        const key = [record[1], record[2], record[3]].map(decodeURIComponent).join("/");
+        return opts.skills[key] ? json({ skill: { name: key, ...opts.skills[key] } }) : json({ error: "Skill not found" }, 404);
       }
       return json({ ok: true });
     }

@@ -432,8 +432,19 @@ export async function discoverSkillsDetailed(
       warnRateLimitOnce(res);
       return { skills: [], error: classifyGitHubFailure(res) };
     }
-    const data = (await res.json()) as { tree?: unknown };
-    if (!Array.isArray(data?.tree)) return { skills: [] };
+    const data = (await res.json()) as { tree?: unknown; truncated?: unknown };
+    // 1996: a listing that is missing or cut short says nothing about which
+    // skills the repository holds.
+    if (!Array.isArray(data?.tree) || data.truncated === true) {
+      const why = data?.truncated === true ? "GitHub truncated it, the repository has too many files" : "GitHub returned no file listing";
+      return {
+        skills: [],
+        error: {
+          code: "transient",
+          message: `${why}. Install one skill by its folder: https://github.com/${owner}/${repo}/tree/<branch>/<path to the skill folder>`,
+        },
+      };
+    }
     tree = data.tree as Array<{ path: string; type: string }>;
   } catch {
     return {
@@ -445,7 +456,22 @@ export async function discoverSkillsDetailed(
     };
   }
 
-  const skills: DiscoveredSkill[] = [];
+  let skills: DiscoveredSkill[] = [];
+  // 1996: one name found in several layouts is the skill of the layout that
+  // ranks highest, whatever the listing order; the others are left out. Two
+  // plugins may each hold a skill of one name: both stay, and the installer
+  // refuses to put them in one folder.
+  const rankOf = (path: string): number =>
+    path === "SKILL.md" ? 3 : /^skills\/[^/]+\/SKILL\.md$/.test(path) ? 4 : path.startsWith("plugins/") ? 2 : 1;
+  const add = (skill: DiscoveredSkill): void => {
+    const rank = rankOf(skill.path);
+    const same = skills.filter((s) => s.name === skill.name);
+    if (same.some((s) => rankOf(s.path) > rank || (rank !== 2 && rankOf(s.path) === rank))) return;
+    const lower = same.filter((s) => rankOf(s.path) < rank);
+    const at = lower.length > 0 ? skills.indexOf(lower[0]) : skills.length;
+    skills.splice(at, lower.length > 0 ? 1 : 0, skill);
+    skills = skills.filter((s) => !lower.includes(s));
+  };
   // 1996: a folder name that is not one safe path segment is refused here,
   // before it can name a folder on disk or a lockfile key.
   const refused: Array<{ name: string; path: string }> = [];
@@ -463,7 +489,7 @@ export async function discoverSkillsDetailed(
     // Root SKILL.md
     if (entry.path === "SKILL.md") {
       if (unsafe(repo, entry.path)) continue;
-      skills.push({
+      add({
         name: repo,
         path: "SKILL.md",
         rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/SKILL.md`,
@@ -476,24 +502,17 @@ export async function discoverSkillsDetailed(
     if (match) {
       const skillName = match[1];
       if (unsafe(skillName, entry.path)) continue;
-      // If already discovered via plugins/, replace (skills/ takes priority)
-      const idx = skills.findIndex((s) => s.name === skillName);
-      const newSkill: DiscoveredSkill = {
+      add({
         name: skillName,
         path: entry.path,
         rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
-      };
-      if (idx >= 0) {
-        skills[idx] = newSkill;
-      } else {
-        skills.push(newSkill);
-      }
+      });
       continue;
     }
 
     // {name}/SKILL.md — root-level skill directories (e.g. higgsfield-ai/skills
-    // keeps each skill as a top-level folder). Lower priority than skills/{name}:
-    // never overwrites an existing entry, and skills/{name} replaces it later.
+    // keeps each skill as a top-level folder). The lowest rank: any other
+    // layout with that name replaces it.
     // Common non-skill directories are excluded so docs/examples layouts don't
     // produce phantom skills.
     const rootDirMatch = entry.path.match(/^([^/]+)\/SKILL\.md$/);
@@ -501,15 +520,11 @@ export async function discoverSkillsDetailed(
       const skillName = rootDirMatch[1];
       // A hidden top-level folder (.github, .claude, a tool's own .x) is not a skill.
       if (NON_SKILL_ROOT_DIRS.has(skillName.toLowerCase()) || skillName.startsWith(".") || unsafe(skillName, entry.path)) continue;
-      if (
-        !skills.some((s) => s.name === skillName)
-      ) {
-        skills.push({
-          name: skillName,
-          path: entry.path,
-          rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
-        });
-      }
+      add({
+        name: skillName,
+        path: entry.path,
+        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
+      });
       continue;
     }
 
@@ -520,7 +535,7 @@ export async function discoverSkillsDetailed(
     if (pluginMatch) {
       const skillName = pluginMatch[1];
       if (unsafe(skillName, entry.path)) continue;
-      skills.push({
+      add({
         name: skillName,
         path: entry.path,
         rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,

@@ -43,7 +43,7 @@ import type { SkillSearchResult } from "../api/client.js";
 import { platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE } from "../lib/platform-security.js";
 import { gateSiblings } from "./sibling-gate.js";
 import {
-  printApprovedCommitMissing,
+  approvedCommitMissing,
   printDefaultPin,
   resolveDefaultPin,
   InstallRefusal,
@@ -54,12 +54,13 @@ import {
 } from "./install-trust.js";
 import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
-import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
+import { childPath, pathCollision, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
 import { writeFileInside } from "../installer/real-dirs.js";
 import { assertSkillsRoot, removeSkillFolder } from "../installer/installed-files.js";
 import { fetchOrAbsent, listFolderOrAbsent, readTextOrAbsent } from "../lib/github-read.js";
 import { installForAgents, installPerBase } from "./agent-installs.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
+import { clashMessage, pluginFolderClashes, splitSharedFolders } from "./name-collisions.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
 import { decideRegistryTier, decideRegistryTierForSkills, printTierDecision, readPluginDirSkills } from "../lib/registry-tier.js";
@@ -424,13 +425,21 @@ async function installMarketplaceRepo(
     ? [...installedSet].filter((name) => !selectedNames.has(name))
     : [];
 
+  // 1996: --agent limits a marketplace install like any other, and an agent
+  // that is not here is refused before anything is removed, sent or written.
+  const detectedAgents = await detectInstalledAgents();
+  const requested = requestedAgents(detectedAgents, opts);
+  if (!requested) return process.exit(1);
+  // Enabling a plugin installs it for Claude Code, so not when --agent leaves it out.
+  const enableHere = !opts.agent?.length || requested.some((a) => a.id === "claude-code");
+
   // 0894: --dry-run stops here, before the deselected-plugin uninstall, the
   // registry submissions and every file or lockfile write below.
   if (opts.dryRun) {
-    const dry = await promptInstallOptions(await detectInstalledAgents(), opts);
+    const dry = await promptInstallOptions(requested, opts);
     if (dry.global) opts.global = true;
     printDryRunPlan([...selectedNames], dry.agents, opts, toUninstall);
-    for (const p of selectedPlugins) {
+    for (const p of enableHere ? selectedPlugins : []) {
       enableAfterInstall(p.name, { marketplace: marketplaceName || undefined }, opts);
     }
     return;
@@ -438,14 +447,13 @@ async function installMarketplaceRepo(
 
   if (toUninstall.length > 0) {
     console.log(dim(`\nUninstalling ${toUninstall.length} deselected plugin${toUninstall.length === 1 ? "" : "s"}...\n`));
-    const agents = await detectInstalledAgents();
 
     for (const skillName of toUninstall) {
       // Remove skill directories from all agents
       let removedCount = 0;
       let refused = false;
       const skillsDirs = new Map<string, boolean>(); // folder -> user level
-      for (const agent of agents) {
+      for (const agent of detectedAgents) {
         skillsDirs.set(join(process.cwd(), agent.localSkillsDir), false);
         // 0894: every global dir vskill may have installed into
         // (Antigravity's legacy ~/.gemini/antigravity/skills included).
@@ -586,9 +594,8 @@ async function installMarketplaceRepo(
   // 1996: read the plugins at the branch's commit, so each skill folder has
   // a Git tree a verified-skill.com verdict can match.
   const readRef = (await getBranchHeadSha(owner, repo, branch)) ?? branch;
-  let agents = await detectInstalledAgents();
-  const selections = await promptInstallOptions(agents, opts);
-  agents = selections.agents;
+  const selections = await promptInstallOptions(requested, opts);
+  const agents = selections.agents;
   if (selections.global) opts.global = true;
   if (!selections.symlink) opts.copy = true;
 
@@ -695,6 +702,14 @@ async function installMarketplaceRepo(
       installSpin.stop();
       failPlugin(plugin.name, err);
     }
+  }
+
+  const clashes = pluginFolderClashes(fetchedPlugins.map((f) => ({
+    name: f.plugin.name, skills: f.skills.map((s) => ({ name: s.name, bundleSha: s.bundle.bundleSha })),
+  })));
+  for (const [name, why] of clashes) {
+    fetchedPlugins.splice(fetchedPlugins.findIndex((f) => f.plugin.name === name), 1);
+    failPlugin(name, new Error(why));
   }
 
   // 1996: one gate across every skill written by this install.
@@ -809,7 +824,7 @@ async function installMarketplaceRepo(
     opts.scope !== undefined ||
     opts.global === true ||
     opts.enable === false;
-  if (userOptedIn) {
+  if (userOptedIn && enableHere) {
     const enabledSoFar: Array<{ name: string; pluginId: string; scope: "user" | "project" }> = [];
     for (const r of results) {
       if (!r.installed) continue;
@@ -1184,6 +1199,20 @@ function uniqueInstallBases(opts: AddOptions, agents: InstallBaseAgent[]): strin
 /** No agent folder could be written: refuse, and leave the lockfile alone. */
 function notInstalledAnywhere(name: string): InstallRefusal {
   return new InstallRefusal(`Could not install ${name} to any agent; the lockfile was not changed.`, 1);
+}
+
+/** The detected agents `--agent` selects, or null after saying why there is none to install to. */
+function requestedAgents(detected: AgentDefinition[], opts: AddOptions): AgentDefinition[] | null {
+  if (detected.length === 0) {
+    console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
+    return null;
+  }
+  try {
+    return filterAgents(detected, opts.agent);
+  } catch (e) {
+    console.error(red((e as Error).message));
+    return null;
+  }
 }
 
 /** A file that could not be read, or is not text: say so and fail this skill (exit 1), never read it from elsewhere. */
@@ -1587,18 +1616,8 @@ async function installPluginDir(
   }
 
   // Detect installed agents and apply --agent filter
-  let agents = await detectInstalledAgents();
-  if (agents.length === 0) {
-    console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
-    process.exit(1);
-  }
-  try {
-    agents = filterAgents(agents, opts.agent);
-  } catch (e) {
-    console.error(red((e as Error).message));
-    process.exit(1);
-    return;
-  }
+  const agents = requestedAgents(await detectInstalledAgents(), opts);
+  if (!agents) return process.exit(1);
 
   // Interactive agent/scope selection
   const selections = await promptInstallOptions(agents, opts);
@@ -1785,14 +1804,11 @@ async function installOneGitHubSkill(
       const approvedText = await readTextOrAbsent(
         `https://raw.githubusercontent.com/${owner}/${repo}/${pin.approved.gitSha}/${sourceSkillPath}`, sourceSkillPath,
       );
-      if (approvedText !== null) {
-        content = approvedText;
-        pinnedCommit = pin.approved.gitSha!;
-        ref = pinnedCommit;
-        printDefaultPin(skillName, pin.approved);
-      } else {
-        printApprovedCommitMissing(pin.approved);
-      }
+      if (approvedText === null) return refuseRead(skillName, new Error(approvedCommitMissing(owner, repo, pin.approved, sourceSkillPath)));
+      content = approvedText;
+      pinnedCommit = pin.approved.gitSha!;
+      ref = pinnedCommit;
+      printDefaultPin(skillName, pin.approved);
     } catch (err) {
       return refuseRead(skillName, err as Error);
     }
@@ -2374,6 +2390,16 @@ async function installRepoPlugin(
   if (skills.length === 0 && commandGate.installable.length === 0) {
     throw new InstallRefusal(`Nothing to install from plugin "${pluginName}": no skill or command could be read.`, 1);
   }
+  const skillFileNames = skills.flatMap((s) => {
+    const prefix = s.name === pluginName ? "" : `${s.name}/`;
+    const files = s.bundle?.fileList?.length ? s.bundle.fileList : ["SKILL.md"];
+    return files.map((f) => `${prefix}${f}`);
+  }).sort();
+  // 1996: skills and commands share the plugin's folder.
+  const clash = pathCollision([...skillFileNames, ...commandGate.installable.map((c) => c.name)]);
+  if (clash) {
+    throw new InstallRefusal(`Plugin "${pluginName}" would write ${clash[0]} and ${clash[1]} to one place. Nothing was installed.`, 1);
+  }
   if (!opts.dryRun) {
     await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, skills.filter((s) => s.bundle).map((s) => ({
       name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
@@ -2402,11 +2428,6 @@ async function installRepoPlugin(
 
   // Install skills and commands with namespace prefix
   const sha = computeSha(combined);
-  const skillFileNames = skills.flatMap((s) => {
-    const prefix = s.name === pluginName ? "" : `${s.name}/`;
-    const files = s.bundle?.fileList?.length ? s.bundle.fileList : ["SKILL.md"];
-    return files.map((f) => `${prefix}${f}`);
-  }).sort();
 
   if (opts.dryRun) {
     printDryRunPlan([pluginName], selectedAgents, opts);
@@ -2599,6 +2620,12 @@ export async function addCommand(
   }
 }
 
+/** 1996: a name that several folders of the repository answer to names none of them. */
+function refuseAmbiguous(owner: string, repo: string, skill: string, ref: string, paths: string[]): never {
+  console.error(red(clashMessage(owner, repo, ref, paths.map((path) => ({ name: skill, path })))));
+  return process.exit(1);
+}
+
 async function addCommandInner(
   source: string | undefined,
   opts: AddOptions
@@ -2734,22 +2761,30 @@ async function addCommandInner(
       // Skill-inside-plugin: search all plugins for a skill with this name
       const branch = pinnedRef ?? (await getDefaultBranch(threeOwner, threeRepo));
       const mktPlugins = getAvailablePlugins(detection.manifestContent);
+      const found = new Map<string, string>(); // SKILL.md path -> plugin
       for (const plugin of mktPlugins) {
         // "./" (repo root) normalizes to "" — no leading slash in the subpath.
         // 0932: an object source points at another repo: skip it.
         const pluginPath = localPluginPath(plugin.source);
         if (pluginPath === null) continue;
         const subpath = `${pluginPath ? `${pluginPath}/` : ""}skills/${threeSkill}/SKILL.md`;
+        if (found.has(subpath)) continue;
         const probeUrl = `https://raw.githubusercontent.com/${threeOwner}/${threeRepo}/${branch}/${subpath}`;
-        if (await fetchOrAbsent(probeUrl, subpath)) {
-          return installSingleSkillLegacy(threeOwner, threeRepo, threeSkill, opts, subpath, plugin.name, pinnedRef);
-        }
+        if (await fetchOrAbsent(probeUrl, subpath)) found.set(subpath, plugin.name);
+      }
+      if (found.size > 1) return refuseAmbiguous(threeOwner, threeRepo, threeSkill, branch, [...found.keys()]);
+      for (const [subpath, plugin] of found) {
+        return installSingleSkillLegacy(threeOwner, threeRepo, threeSkill, opts, subpath, plugin, pinnedRef);
       }
     }
 
     // Try discovery to find actual skill path before falling back to hardcoded pattern
     const discovered = await discoverSkills(threeOwner, threeRepo, { ref: pinnedRef, descriptions: false });
-    const discoveredMatch = discovered.find(s => s.name === threeSkill);
+    const matches = discovered.filter((s) => s.name === threeSkill);
+    if (matches.length > 1) {
+      return refuseAmbiguous(threeOwner, threeRepo, threeSkill, pinnedRef ?? (await getDefaultBranch(threeOwner, threeRepo)), matches.map((m) => m.path));
+    }
+    const discoveredMatch = matches[0];
     if (discoveredMatch) {
       return installSingleSkillLegacy(threeOwner, threeRepo, threeSkill, opts, discoveredMatch.path, undefined, pinnedRef);
     }
@@ -2779,6 +2814,8 @@ async function addCommandInner(
   if (!opts.plugin) {
     const detection = await detectMarketplaceRepo(owner, repo);
     if (detection.isMarketplace && detection.manifestContent) {
+      // 1996: the registry named one skill; the marketplace's other plugins are not it.
+      if (opts._targetSkill) return addCommandInner(`${owner}/${repo}/${opts._targetSkill}`, { ...opts, _targetSkill: undefined });
       return installMarketplaceRepo(owner, repo, detection.manifestContent, opts);
     }
   }
@@ -2786,24 +2823,34 @@ async function addCommandInner(
   // Discovery mode: find all skills in the repo
   const discovered: DiscoveredSkill[] = (await discoverSkills(owner, repo, { onRefused: refuseUnsafeName })) || [];
 
+  // Coming from the registry by name: only the skill of that name, or of the
+  // older `<owner>-<repo>-<name>` form. 1996: never another one in its place.
+  let candidates = discovered;
+  if (opts._targetSkill) {
+    const target = opts._targetSkill.toLowerCase();
+    const named = (n: string): boolean => n.toLowerCase() === target || `${owner}-${repo}-${n}`.toLowerCase() === target;
+    const exact = discovered.filter((s) => s.name === opts._targetSkill);
+    candidates = exact.length > 0 ? exact : discovered.filter((s) => named(s.name));
+    if (candidates.length === 0) {
+      console.error(
+        red(`Skill "${opts._targetSkill}" not found among ${discovered.length} skills in this repo.`) + "\n" +
+        dim(`Available: ${discovered.map((s) => s.name).join(", ")}`) + "\n" +
+        dim(`Use the exact name: vskill install ${owner}/${repo}/<skill-name>`)
+      );
+      return process.exit(1);
+    }
+    console.log(dim(`Auto-selected skill: ${candidates[0].name}`));
+    delete opts._targetSkill;
+  }
+
   if (discovered.length === 0) {
     // Fallback: discovery returned nothing — try root SKILL.md directly
     return installSingleSkillLegacy(owner, repo, undefined, opts);
   }
 
   // Detect agents
-  let agents = await detectInstalledAgents();
-  if (agents.length === 0) {
-    console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
-    process.exit(1);
-  }
-  try {
-    agents = filterAgents(agents, opts.agent);
-  } catch (e) {
-    console.error(red((e as Error).message));
-    process.exit(1);
-    return;
-  }
+  const agents = requestedAgents(await detectInstalledAgents(), opts);
+  if (!agents) return process.exit(1);
 
   // Interactive agent/scope/method selection
   const selections = await promptInstallOptions(agents, opts);
@@ -2815,27 +2862,7 @@ async function addCommandInner(
   const projectRoot = safeProjectRoot();
 
   // Skill selection (multi-skill repos, when interactive)
-  let selectedSkills = discovered;
-
-  // Auto-filter when coming from registry with a known target skill name
-  if (opts._targetSkill) {
-    const target = opts._targetSkill.toLowerCase();
-    const match = discovered.filter((s) => s.name.toLowerCase() === target);
-    if (match.length > 0) {
-      selectedSkills = match;
-      console.log(dim(`Auto-selected skill: ${match[0].name}`));
-    } else if (!isTTY() && discovered.length > 1) {
-      // Non-TTY + multi-skill repo: don't silently install all — the user asked for a specific skill
-      console.error(
-        red(`Skill "${opts._targetSkill}" not found among ${discovered.length} skills in this repo.`) + "\n" +
-        dim(`Available: ${discovered.map((s) => s.name).join(", ")}`) + "\n" +
-        dim(`Use the exact name: vskill install ${owner}/${repo}/<skill-name>`)
-      );
-      process.exit(1);
-    }
-    // TTY + no match: falls through to interactive prompt (correct)
-    delete opts._targetSkill;
-  }
+  let selectedSkills = candidates;
 
   if (selectedSkills.length > 1 && isTTY() && !opts.yes) {
     const prompter = createPrompter();
@@ -2851,13 +2878,21 @@ async function addCommandInner(
     }
   }
 
+  // 1996: skills that would share one folder are refused, never installed over each other.
+  const sourceBranch = await getDefaultBranch(owner, repo);
+  const { kept, clashes } = splitSharedFolders(selectedSkills);
+  selectedSkills = kept;
+  for (const clash of clashes) {
+    console.error(red(`  ${clashMessage(owner, repo, sourceBranch, clash)}`));
+    raiseExitCode(1);
+  }
+
   if (opts.dryRun) {
     printDryRunPlan(selectedSkills.map((s) => s.name), selectedAgents, opts);
     return;
   }
 
   // 0894: resolve the commit ONCE; SKILL.md, bundle and lockfile all use it.
-  const sourceBranch = await getDefaultBranch(owner, repo);
   const sourceCommitSha = await getBranchHeadSha(owner, repo, sourceBranch);
   const priorSkills = readLockfile(lockfileRoot(opts))?.skills ?? {};
 
@@ -2870,7 +2905,7 @@ async function addCommandInner(
   if (siblingBundles === null) return process.exit(1);
 
   // Install selected skills
-  const results: SkillInstallResult[] = [];
+  const results: SkillInstallResult[] = clashes.flat().map((s) => ({ skillName: s.name, installed: false, verdict: "NAME_COLLISION" }));
   for (const skill of selectedSkills) {
     console.log(dim(`\nInstalling skill: ${bold(skill.name)}...`));
     try {
@@ -3237,9 +3272,6 @@ async function installFromRegistry(
       const match = detail.repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?(?:\/|$)/);
       if (match) ownerRepo = match[1];
     }
-    if (!ownerRepo && detail.author) {
-      ownerRepo = `${detail.author}/${skillName}`;
-    }
     if (!ownerRepo) {
       console.error(
         red(`Skill found but content not available and no source repo.\n`) +
@@ -3265,7 +3297,7 @@ async function installFromRegistry(
       ? `vskill install ${ownerRepo} --plugin ${detail.pluginName}`
       : `vskill install ${ownerRepo}`;
     console.log(yellow(`Tip: Next time use: ${tipCmd}`));
-    return addCommand(ownerRepo, { ...opts, _targetSkill: detail.name });
+    return addCommand(ownerRepo, { ...opts, _targetSkill: detail.name.split("/").pop() || skillName });
   }
 
   const content = detail.content;
@@ -3326,18 +3358,8 @@ async function installFromRegistry(
   }
 
   // Detect installed agents and apply --agent filter
-  let agents = await detectInstalledAgents();
-  if (agents.length === 0) {
-    console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
-    process.exit(1);
-  }
-  try {
-    agents = filterAgents(agents, opts.agent);
-  } catch (e) {
-    console.error(red((e as Error).message));
-    process.exit(1);
-    return;
-  }
+  const agents = requestedAgents(await detectInstalledAgents(), opts);
+  if (!agents) return process.exit(1);
 
   // Interactive agent/scope selection
   const selections = await promptInstallOptions(agents, opts);
@@ -3479,7 +3501,10 @@ async function installSingleSkillLegacy(
         break;
       }
     }
-    if (!pinnedCommit) printApprovedCommitMissing(approved);
+    if (!pinnedCommit) {
+      console.error(red(approvedCommitMissing(owner, repo, approved, subpathCandidates[0])));
+      return process.exit(1);
+    }
   } else if (refOverride && !opts._pinnedVersion) {
     console.log(dim(`Reading ${refOverride} as given; it is VERIFIED only if its folder matches an approved bundle.`));
   }
@@ -3562,18 +3587,8 @@ async function installSingleSkillLegacy(
   }
 
   // Detect installed agents and apply --agent filter
-  let agents = await detectInstalledAgents();
-  if (agents.length === 0) {
-    console.error(red("No AI agents detected. Install Claude Code, Cursor, or another supported agent and try again."));
-    process.exit(1);
-  }
-  try {
-    agents = filterAgents(agents, opts.agent);
-  } catch (e) {
-    console.error(red((e as Error).message));
-    process.exit(1);
-    return;
-  }
+  const agents = requestedAgents(await detectInstalledAgents(), opts);
+  if (!agents) return process.exit(1);
 
   // Interactive agent/scope selection
   const selections = await promptInstallOptions(agents, opts);

@@ -131,12 +131,15 @@ export function listCoreSkills(sourceDir: string): string[] {
  * Claude Code is included because it reads project-local .claude/skills/ too,
  * and the plugin cache is only available when Claude Code CLI is installed.
  *
- * Returns the number of skills synced.
+ * Returns the number of skills synced. 1996: a skill that could not be read
+ * or written is reported to `onSkipped` with the reason, never dropped in silence.
  */
 export function syncCoreSkills(
   agents: AgentDefinition[],
   projectRoot: string,
   coreSkillsDir: string,
+  onSkipped: (skillName: string, reason: string) => void = (skillName, reason) =>
+    console.error(`Skipped core skill ${skillName}: ${reason}`),
 ): number {
   if (agents.length === 0) return 0;
 
@@ -158,8 +161,8 @@ export function syncCoreSkills(
           : undefined,
       );
       synced++;
-    } catch {
-      // Non-fatal — skip this skill and continue
+    } catch (err) {
+      onSkipped(skillName, err instanceof Error ? err.message : String(err));
     }
   }
 

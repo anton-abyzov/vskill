@@ -25,7 +25,6 @@
 //   POST /api/studio/install-skill        { skill, scope, agentIds?, parsedSkill? } → 202 + { jobId }
 //   GET  /api/studio/install-skill/:id/stream             SSE progress | done
 
-import { isTypedRepoPrivate } from "../lib/private-source.js";
 import * as http from "node:http";
 import * as os from "node:os";
 import { promises as fsPromises } from "node:fs";
@@ -45,6 +44,7 @@ import { initSSE, sendSSE, sendSSEDone } from "./sse-helpers.js";
 import {
   installSkillToMultipleAgents,
   type AgentInstallResult,
+  type MultiInstallResult,
 } from "../installer/multi-install.js";
 import { getAgent } from "../agents/agents-registry.js";
 import type { ParsedSkill } from "../installer/transformers/index.js";
@@ -54,11 +54,13 @@ import {
   collectSkillBundle,
   sanitizeSkillBundleFiles,
 } from "../installer/bundle-files.js";
-import { getDefaultKeychain } from "../lib/keychain.js";
 import { ensureLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { withAgents } from "../lockfile/entry-agents.js";
+import { computeBundleSha } from "../lockfile/bundle-hash.js";
+import { gateBundle, reportBundleGate } from "../commands/bundle-gate.js";
+import { installRemoteSkill, isRemoteSkillIdentifier } from "./studio-remote-install.js";
 import { resolveLockVersion, withVersionDeclared } from "../utils/version.js";
-import { NotTextError, responseText, strictText } from "../shared/strict-text.js";
+import { NotTextError, strictText } from "../shared/strict-text.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 
 type InstallScope = "project" | "user" | "global";
@@ -132,18 +134,10 @@ function isValidParsedSkill(s: unknown): s is ParsedSkill {
 
 const SERVER_FALLBACK_FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/;
 const SERVER_FALLBACK_VERSION_RE = /^version:\s*(.+?)\s*$/m;
-const DEFAULT_PLATFORM_URL = "https://verified-skill.com";
-
-type FetchLike = typeof fetch;
 
 interface ResolveSkillOptions {
   cwd?: string;
   home?: string;
-  fetchImpl?: FetchLike;
-  platformBaseUrl?: string;
-  githubTokenProvider?: () => string | null;
-  /** Visibility check before any platform lookup; defaults to GitHub (isTypedRepoPrivate). */
-  isRepoPrivate?: (owner: string, repo: string) => Promise<boolean>;
 }
 
 function unquoteYaml(value: string): string {
@@ -188,193 +182,15 @@ function parseRawSkillMd(
   };
 }
 
-function stripIdentifierVersion(identifier: string): string {
-  const slash = identifier.lastIndexOf("/");
-  const at = identifier.lastIndexOf("@");
-  return at > slash ? identifier.slice(0, at) : identifier;
-}
-
-function platformApiPath(identifier: string): string | null {
-  const base = stripIdentifierVersion(identifier);
-  const parts = base.split("/").filter(Boolean);
-  if (parts.length !== 3) return null;
-  return `/api/v1/skills/${parts.map(encodeURIComponent).join("/")}`;
-}
-
-function platformBaseUrl(opts?: ResolveSkillOptions): string {
-  const raw = opts?.platformBaseUrl || process.env.VSKILL_PLATFORM_URL || DEFAULT_PLATFORM_URL;
-  return raw.replace(/\/$/, "");
-}
-
-interface PlatformSkillRecord {
-  name?: string;
-  displayName?: string;
-  description?: string;
-  repoUrl?: string;
-  skillPath?: string;
-  ownerSlug?: string;
-  repoSlug?: string;
-  skillSlug?: string;
-}
-
-interface PlatformVersionRecord {
-  version?: string;
-  gitSha?: string | null;
-}
-
-function normalizePlatformSkill(body: unknown): PlatformSkillRecord | null {
-  if (!body || typeof body !== "object") return null;
-  const record = body as Record<string, unknown>;
-  const candidate = record.skill && typeof record.skill === "object"
-    ? record.skill as Record<string, unknown>
-    : record;
-  return {
-    name: typeof candidate.name === "string" ? candidate.name : undefined,
-    displayName: typeof candidate.displayName === "string" ? candidate.displayName : undefined,
-    description: typeof candidate.description === "string" ? candidate.description : undefined,
-    repoUrl: typeof candidate.repoUrl === "string" ? candidate.repoUrl : undefined,
-    skillPath: typeof candidate.skillPath === "string" ? candidate.skillPath : undefined,
-    ownerSlug: typeof candidate.ownerSlug === "string" ? candidate.ownerSlug : undefined,
-    repoSlug: typeof candidate.repoSlug === "string" ? candidate.repoSlug : undefined,
-    skillSlug: typeof candidate.skillSlug === "string" ? candidate.skillSlug : undefined,
-  };
-}
-
-function normalizePlatformVersions(body: unknown): PlatformVersionRecord[] {
-  if (!body || typeof body !== "object") return [];
-  const versions = (body as Record<string, unknown>).versions;
-  if (!Array.isArray(versions)) return [];
-  return versions
-    .filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === "object")
-    .map((v) => ({
-      version: typeof v.version === "string" ? v.version : undefined,
-      gitSha: typeof v.gitSha === "string" ? v.gitSha : null,
-    }));
-}
-
-function parseGitHubRepo(repoUrl: string | undefined): { owner: string; repo: string } | null {
-  if (!repoUrl) return null;
-  try {
-    const url = new URL(repoUrl);
-    if (url.hostname !== "github.com") return null;
-    const [owner, repoRaw] = url.pathname.replace(/^\/+/, "").split("/");
-    const repo = repoRaw?.replace(/\.git$/, "");
-    if (!owner || !repo) return null;
-    return { owner, repo };
-  } catch {
-    return null;
-  }
-}
-
-function isSafeSkillPath(skillPath: string | undefined): skillPath is string {
-  if (!skillPath) return false;
-  if (skillPath.startsWith("/") || skillPath.includes("\\")) return false;
-  const parts = skillPath.split("/");
-  if (parts.some((p) => !p || p === "." || p === "..")) return false;
-  return parts[parts.length - 1] === "SKILL.md";
-}
-
-function readGitHubToken(opts?: ResolveSkillOptions): string | null {
-  if (opts?.githubTokenProvider) return opts.githubTokenProvider();
-  try {
-    return getDefaultKeychain().getGitHubToken();
-  } catch {
-    return null;
-  }
-}
-
-async function fetchSkillMdFromGitHub(opts: {
-  repoUrl: string;
-  skillPath: string;
-  refs: string[];
-  fetchImpl: FetchLike;
-  token: string | null;
-}): Promise<string | null> {
-  const repo = parseGitHubRepo(opts.repoUrl);
-  if (!repo || !isSafeSkillPath(opts.skillPath)) return null;
-  const pathPart = opts.skillPath.split("/").map(encodeURIComponent).join("/");
-  const refs = Array.from(new Set(opts.refs.filter(Boolean)));
-  if (!refs.includes("")) refs.push("");
-  for (const ref of refs) {
-    const url = new URL(`https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${pathPart}`);
-    if (ref) url.searchParams.set("ref", ref);
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github.raw",
-      "User-Agent": "vskill-skill-studio",
-    };
-    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
-    try {
-      const res = await opts.fetchImpl(url.toString(), { headers });
-      if (res.ok) return await responseText(res);
-    } catch (err) {
-      if (err instanceof NotTextError) throw err;
-      // Try the next ref.
-    }
-  }
-  return null;
-}
-
-async function resolveParsedSkillFromPlatform(
-  identifier: string,
-  opts?: ResolveSkillOptions,
-): Promise<ParsedSkill | null> {
-  const apiPath = platformApiPath(identifier);
-  if (!apiPath) return null;
-  // An identifier naming a repo GitHub reports as private (or hides) is
-  // never sent to verified-skill.com; it has no listing there.
-  const [owner, repo] = stripIdentifierVersion(identifier).split("/").filter(Boolean);
-  const isRepoPrivate = opts?.isRepoPrivate ?? isTypedRepoPrivate;
-  if (await isRepoPrivate(owner, repo)) return null;
-  const fetchImpl = opts?.fetchImpl ?? fetch;
-  const baseUrl = platformBaseUrl(opts);
-  let skill: PlatformSkillRecord | null = null;
-  try {
-    const res = await fetchImpl(`${baseUrl}${apiPath}`, { headers: { Accept: "application/json" } });
-    if (!res.ok) return null;
-    skill = normalizePlatformSkill(await res.json());
-  } catch {
-    return null;
-  }
-  if (!skill?.repoUrl || !isSafeSkillPath(skill.skillPath)) return null;
-
-  let versions: PlatformVersionRecord[] = [];
-  try {
-    const res = await fetchImpl(`${baseUrl}${apiPath}/versions`, { headers: { Accept: "application/json" } });
-    if (res.ok) versions = normalizePlatformVersions(await res.json());
-  } catch {
-    versions = [];
-  }
-  const requestedVersion = (() => {
-    const slash = identifier.lastIndexOf("/");
-    const at = identifier.lastIndexOf("@");
-    return at > slash ? identifier.slice(at + 1) : null;
-  })();
-  const selectedVersion = requestedVersion
-    ? versions.find((v) => v.version === requestedVersion)
-    : versions[0];
-  const refs = [
-    selectedVersion?.gitSha ?? "",
-    "main",
-    "master",
-  ];
-  const raw = await fetchSkillMdFromGitHub({
-    repoUrl: skill.repoUrl,
-    skillPath: skill.skillPath,
-    refs,
-    fetchImpl,
-    token: readGitHubToken(opts),
-  });
-  if (!raw) return null;
-  const folder = skill.skillPath?.split("/").slice(-2, -1)[0];
-  return parseRawSkillMd(raw, folder || skill.skillSlug || stripIdentifierVersion(identifier).split("/").pop() || "skill", skill.description);
-}
-
 /**
- * Server-side fallback: when the frontend posts a multi-agent install
- * without `parsedSkill`, locate the skill on disk (project / personal /
+ * Server-side fallback: when the frontend posts a multi-agent install of a
+ * local skill without `parsedSkill`, locate the skill on disk (project / personal /
  * plugin cache via {@link locateSkill}), read its SKILL.md, and build a
  * minimal {@link ParsedSkill}. Keeps the POST payload trivial — the
  * frontend doesn't need to fetch, parse, and re-marshal SKILL.md itself.
+ *
+ * 1996: never for `owner/repo/skill`: that names a remote skill, which
+ * studio-remote-install.ts reads, scans and installs like the CLI.
  *
  * Returns `null` when no on-disk skill matches the identifier (the route
  * surfaces this as a 404 so the caller can retry with an explicit
@@ -403,7 +219,7 @@ export async function resolveParsedSkillFromIdentifier(
       return null;
     }
   }
-  return resolveParsedSkillFromPlatform(identifier, opts);
+  return null;
 }
 
 function validateAgentIds(ids: unknown): { ok: true; ids: string[] } | { ok: false; error: string } {
@@ -435,27 +251,44 @@ function computeSha(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-function sourceFromIdentifier(identifier: string): Pick<
-  SkillLockEntry,
-  "source" | "sourceRepoUrl"
-> {
-  const parts = stripIdentifierVersion(identifier).split("/").filter(Boolean);
-  if (parts.length >= 2) {
-    const [owner, repo, slug] = parts;
-    return {
-      source: slug
-        ? `marketplace:${owner}/${repo}#${slug}`
-        : `github:${owner}/${repo}`,
-      sourceRepoUrl: `https://github.com/${owner}/${repo}`,
-    };
+/** The texts of `skill`'s SKILL.md a lock may have hashed: rebuilt, or as it was read. */
+function skillMdTexts(skill: ParsedSkill): string[] {
+  return [reconstructedSkillMd(skill), `---\n${skill.originalFrontmatter}\n---\n${skill.body}`];
+}
+
+/**
+ * The lock entry for a skill copied from this machine (or posted by the UI).
+ * No platform verdict covers such a copy, so it is never recorded as
+ * VERIFIED, and its source is `local:`, not a registry skill that happens to
+ * have the same name. When the lock already holds this very SKILL.md, the
+ * entry keeps its source and version, and its tier only when the whole
+ * bundle is the recorded one.
+ */
+function localLockEntry(skill: ParsedSkill, scope: "project" | "user", previous: SkillLockEntry | undefined): SkillLockEntry {
+  if (previous?.sha && skillMdTexts(skill).some((md) => computeSha(md) === previous.sha)) {
+    const files = { ...skill.files, ...skill.binaryFiles };
+    if (skillMdTexts(skill).some((md) => computeBundleSha({ "SKILL.md": md, ...files }) === previous.bundleSha)) return previous;
+    const { bundleSha: _notThisBundle, ...rest } = previous;
+    return { ...rest, tier: "UNSCANNED" };
   }
-  return {
-    source: `registry:${stripIdentifierVersion(identifier)}`,
-  };
+  const content = reconstructedSkillMd(skill);
+  // 1792: mark a placeholder version, as the CLI install paths do.
+  const { version, declared } = resolveLockVersion(content, skill.version);
+  return withVersionDeclared<SkillLockEntry>(
+    {
+      version,
+      sha: computeSha(content),
+      tier: "UNSCANNED",
+      installedAt: new Date().toISOString(),
+      scope,
+      files: ["SKILL.md", ...Object.keys(skill.files ?? {}), ...Object.keys(skill.binaryFiles ?? {})].sort(),
+      source: `local:${skill.name}`,
+    },
+    declared,
+  );
 }
 
 function writeMultiInstallLockfile(opts: {
-  identifier: string;
   skill: ParsedSkill;
   scope: "project" | "user";
   projectRoot: string;
@@ -466,37 +299,51 @@ function writeMultiInstallLockfile(opts: {
     .map((result) => result.agentId);
   if (installedAgentIds.length === 0) return;
 
-  const content = reconstructedSkillMd(opts.skill);
   const lockDir = opts.scope === "user" ? userLockDir() : opts.projectRoot;
   const lock = ensureLockfile(lockDir);
-  const files = ["SKILL.md", ...Object.keys(opts.skill.files ?? {})].sort();
-  // 1792: record the agents written (merged with an earlier list) and mark a
-  // placeholder version, as the CLI install paths do.
-  const { version, declared } = resolveLockVersion(content, opts.skill.version);
-  const entry = withVersionDeclared<SkillLockEntry>(
-    {
-      version,
-      sha: computeSha(content),
-      tier: "VERIFIED",
-      installedAt: new Date().toISOString(),
-      scope: opts.scope,
-      files,
-      ...sourceFromIdentifier(opts.identifier),
-    },
-    declared,
-  );
-  lock.skills[opts.skill.name] = withAgents(entry, installedAgentIds, lock.skills[opts.skill.name]);
+  const previous = lock.skills[opts.skill.name];
+  // 1792: record the agents written, merged with an earlier list.
+  lock.skills[opts.skill.name] = withAgents(localLockEntry(opts.skill, opts.scope, previous), installedAgentIds, previous);
   lock.agents = [...new Set([...(lock.agents || []), ...installedAgentIds])];
   writeLockfile(lock, lockDir);
 }
 
-async function runMultiInstallJob(opts: {
+interface InstallJobRequest {
   identifier: string;
-  skill: ParsedSkill;
   agentIds: string[];
   scope: "project" | "user";
   projectRoot: string;
-}): Promise<MultiInstallJob> {
+}
+
+/** Install a skill of this machine, or one the UI posted, on every selected agent. */
+async function runMultiInstallJob(opts: InstallJobRequest & { skill: ParsedSkill }): Promise<MultiInstallJob> {
+  return startInstallJob(opts, async () => {
+    // 1996: the CLI's scan gate; a hard-fail finding installs nothing.
+    const refusal = reportBundleGate(
+      gateBundle(
+        { "SKILL.md": reconstructedSkillMd(opts.skill), ...opts.skill.files, ...opts.skill.binaryFiles },
+        { executables: opts.skill.executables },
+      ),
+      opts.skill.name,
+    );
+    if (refusal) throw new Error(refusal);
+    const result = await installSkillToMultipleAgents({
+      skill: opts.skill,
+      agentIds: opts.agentIds,
+      scope: opts.scope,
+      projectRoot: opts.projectRoot,
+    });
+    writeMultiInstallLockfile({ skill: opts.skill, scope: opts.scope, projectRoot: opts.projectRoot, results: result.agents });
+    return result;
+  });
+}
+
+/** Install `owner/repo/skill[@version]` from its repository, through the CLI's gate and writers. */
+async function runRemoteInstallJob(opts: InstallJobRequest): Promise<MultiInstallJob> {
+  return startInstallJob(opts, () => installRemoteSkill({ ...opts, lockDir: opts.scope === "user" ? userLockDir() : opts.projectRoot }));
+}
+
+async function startInstallJob(opts: InstallJobRequest, install: () => Promise<MultiInstallResult>): Promise<MultiInstallJob> {
   const job: MultiInstallJob = {
     id: randomUUID(),
     done: false,
@@ -517,12 +364,7 @@ async function runMultiInstallJob(opts: {
   // streams progress + final done event as agents complete.
   (async () => {
     try {
-      const result = await installSkillToMultipleAgents({
-        skill: opts.skill,
-        agentIds: opts.agentIds,
-        scope: opts.scope,
-        projectRoot: opts.projectRoot,
-      });
+      const result = await install();
       // 0850 AC-US2-04: one log line per install attempt.
       console.log("[install]", {
         skill: opts.identifier,
@@ -533,13 +375,6 @@ async function runMultiInstallJob(opts: {
       for (const agentResult of result.agents) {
         emitMultiJob(job, "result", agentResult);
       }
-      writeMultiInstallLockfile({
-        identifier: opts.identifier,
-        skill: opts.skill,
-        scope: opts.scope,
-        projectRoot: opts.projectRoot,
-        results: result.agents,
-      });
       emitMultiJob(job, "done", {
         success: result.errorCount === 0,
         results: result.agents,
@@ -597,6 +432,29 @@ export function registerInstallSkillRoutes(router: Router, rootArg: string | (()
           return;
         }
         const normalizedScope = normalizeInstallScope(scope as InstallScope);
+        const projectRoot = typeof body.projectRoot === "string" && body.projectRoot
+          ? body.projectRoot
+          : root;
+        const accept = (job: MultiInstallJob): void => sendJson(
+          res,
+          {
+            jobId: job.id,
+            mode: "multi-agent",
+            streamPath: `/api/studio/install-skill/multi/${encodeURIComponent(job.id)}/stream`,
+          },
+          202,
+          req,
+        );
+        // 1996: `owner/repo/skill` is that repository's skill, never a local
+        // folder of the same name or content the request carries.
+        if (isRemoteSkillIdentifier(skill)) {
+          if (body.parsedSkill !== undefined) {
+            sendJson(res, { error: "parsedSkill is only for a local skill; owner/repo/skill is read from its repository" }, 400, req);
+            return;
+          }
+          accept(await runRemoteInstallJob({ identifier: skill, agentIds: validation.ids, scope: normalizedScope, projectRoot }));
+          return;
+        }
         // 0845 closure fix: server-side fallback resolves parsedSkill from
         // the local skill registry when callers omit it. Keeps the frontend
         // payload minimal — the browser doesn't need to fetch + parse
@@ -639,26 +497,7 @@ export function registerInstallSkillRoutes(router: Router, rootArg: string | (()
           }
           parsedSkill = resolved;
         }
-        const projectRoot = typeof body.projectRoot === "string" && body.projectRoot
-          ? body.projectRoot
-          : root;
-        const job = await runMultiInstallJob({
-          identifier: skill,
-          skill: parsedSkill,
-          agentIds: validation.ids,
-          scope: normalizedScope,
-          projectRoot,
-        });
-        sendJson(
-          res,
-          {
-            jobId: job.id,
-            mode: "multi-agent",
-            streamPath: `/api/studio/install-skill/multi/${encodeURIComponent(job.id)}/stream`,
-          },
-          202,
-          req,
-        );
+        accept(await runMultiInstallJob({ identifier: skill, skill: parsedSkill, agentIds: validation.ids, scope: normalizedScope, projectRoot }));
         return;
       }
 
@@ -735,8 +574,7 @@ export const __test__ = {
   validateAgentIds,
   isValidParsedSkill,
   resolveParsedSkillFromIdentifier,
-  resolveParsedSkillFromPlatform,
-  fetchSkillMdFromGitHub,
   runMultiInstallJob,
+  runRemoteInstallJob,
   writeMultiInstallLockfile,
 };

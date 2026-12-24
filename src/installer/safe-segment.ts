@@ -118,6 +118,36 @@ export function installedSkillDirIn(base: string, name: string): string {
   return target;
 }
 
+/**
+ * A path as a case-insensitive filesystem compares it (APFS, HFS+, NTFS):
+ * NFC, then upper and lower case, so ſ and s, or ß and ss, are one name too.
+ */
+export function foldPathCase(path: string): string {
+  return path.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+}
+
+/**
+ * The first two file paths that cannot both exist on a case-insensitive
+ * filesystem, or null: the same path but for case or Unicode form, or a file
+ * where another path needs a folder.
+ */
+export function pathCollision(paths: Iterable<string>): [string, string] | null {
+  const files = new Map<string, string>();
+  for (const p of paths) {
+    const key = foldPathCase(p);
+    const prior = files.get(key);
+    if (prior !== undefined) return [prior, p];
+    files.set(key, p);
+  }
+  for (const [key, p] of files) {
+    for (let at = key.lastIndexOf("/"); at > 0; at = key.lastIndexOf("/", at - 1)) {
+      const file = files.get(key.slice(0, at));
+      if (file !== undefined) return [file, p];
+    }
+  }
+  return null;
+}
+
 /** `join(base, name)` for one safe segment `name`, checked to stay inside `base`. */
 export function childPath(base: string, name: unknown, what: string): string {
   const target = join(base, safeSegment(name, what));

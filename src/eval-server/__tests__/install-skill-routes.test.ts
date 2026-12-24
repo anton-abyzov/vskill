@@ -20,7 +20,6 @@ const {
   buildArgs,
   normalizeInstallScope,
   resolveParsedSkillFromIdentifier,
-  resolveParsedSkillFromPlatform,
   runMultiInstallJob,
 } = __test__;
 
@@ -186,87 +185,6 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
     );
   });
 
-  it("resolves a marketplace skill by fetching platform metadata and GitHub SKILL.md", async () => {
-    await withFixtureSkill(
-      async () => {
-        /* no local skill */
-      },
-      async (cwd, home) => {
-        const fetchImpl = vi.fn(async (url: string) => {
-          if (url === "https://platform.test/api/v1/skills/jorgemuza/orbit/qmetry") {
-            return {
-              ok: true,
-              json: async () => ({
-                skill: {
-                  displayName: "qmetry",
-                  description: "QMetry helper",
-                  repoUrl: "https://github.com/jorgemuza/orbit",
-                  skillPath: "skills/qmetry/SKILL.md",
-                  skillSlug: "qmetry",
-                },
-              }),
-            } as Response;
-          }
-          if (url === "https://platform.test/api/v1/skills/jorgemuza/orbit/qmetry/versions") {
-            return {
-              ok: true,
-              json: async () => ({
-                versions: [{ version: "1.0.0", gitSha: "abc123" }],
-              }),
-            } as Response;
-          }
-          if (url === "https://api.github.com/repos/jorgemuza/orbit/contents/skills/qmetry/SKILL.md?ref=abc123") {
-            return {
-              ok: true,
-              arrayBuffer: async () => new TextEncoder().encode([
-                "---",
-                "name: qmetry",
-                "description: Manage QMetry cases",
-                "version: 1.0.0",
-                "---",
-                "",
-                "Use orbit qm commands.",
-                "",
-              ].join("\n")).buffer,
-            } as unknown as Response;
-          }
-          return { ok: false, status: 404, json: async () => ({}), text: async () => "" } as Response;
-        }) as unknown as typeof fetch;
-        const resolved = await resolveParsedSkillFromIdentifier("jorgemuza/orbit/qmetry", {
-          cwd,
-          home,
-          fetchImpl,
-          platformBaseUrl: "https://platform.test",
-          githubTokenProvider: () => null,
-          isRepoPrivate: async () => false,
-        });
-        expect(resolved).not.toBeNull();
-        expect(resolved!.name).toBe("qmetry");
-        expect(resolved!.version).toBe("1.0.0");
-        expect(resolved!.body).toContain("orbit qm");
-      },
-    );
-  });
-
-  it("fails instead of trying the next source when SKILL.md is not UTF-8 text", async () => {
-    await withFixtureSkill(
-      async () => {},
-      async (cwd, home) => {
-        const fetchImpl = (async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.endsWith("/versions")) return { ok: true, json: async () => ({ versions: [{ version: "1.0.0", gitSha: "abc123" }] }) };
-          if (url.startsWith("https://platform.test/")) {
-            return { ok: true, json: async () => ({ skill: { repoUrl: "https://github.com/a/b", skillPath: "skills/kit/SKILL.md", skillSlug: "kit" } }) };
-          }
-          return { ok: true, arrayBuffer: async () => new Uint8Array([35, 0, 10]).buffer };
-        }) as unknown as typeof fetch;
-        await expect(resolveParsedSkillFromIdentifier("a/b/kit", {
-          cwd, home, fetchImpl, platformBaseUrl: "https://platform.test", githubTokenProvider: () => null, isRepoPrivate: async () => false,
-        })).rejects.toThrow("not valid UTF-8 text");
-      },
-    );
-  });
-
   it("falls back to the directory basename when frontmatter omits name", async () => {
     await withFixtureSkill(
       async (cwd) => {
@@ -309,29 +227,6 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
         expect(resolved!.name).toBe("kit");
       },
     );
-  });
-});
-
-describe("resolveParsedSkillFromPlatform", () => {
-  it("never asks verified-skill.com about a private (or unconfirmed) repo", async () => {
-    const fetchImpl = vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }) as Response);
-    const isRepoPrivate = vi.fn(async () => true);
-    const resolved = await resolveParsedSkillFromPlatform("acme/secret-skills/greet@1.0.0", {
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-      platformBaseUrl: "https://platform.test",
-      isRepoPrivate,
-    });
-    expect(resolved).toBeNull();
-    expect(isRepoPrivate).toHaveBeenCalledWith("acme", "secret-skills");
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
-  it("returns null for non-hierarchical identifiers", async () => {
-    const resolved = await resolveParsedSkillFromPlatform("qmetry", {
-      fetchImpl: vi.fn() as unknown as typeof fetch,
-      platformBaseUrl: "https://platform.test",
-    });
-    expect(resolved).toBeNull();
   });
 });
 
@@ -461,7 +356,7 @@ describe("runMultiInstallJob — desktop SSE contract", () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "multi-install-lock-"));
     try {
       const job = await runMultiInstallJob({
-        identifier: "jorgemuza/orbit/qmetry",
+        identifier: "qmetry",
         skill: {
           name: "qmetry",
           description: "QMetry helper",
@@ -489,7 +384,8 @@ describe("runMultiInstallJob — desktop SSE contract", () => {
       expect(lock.agents).toContain("codex");
       expect(lock.skills.qmetry).toMatchObject({
         version: "1.2.3",
-        source: "marketplace:jorgemuza/orbit#qmetry",
+        source: "local:qmetry",
+        tier: "UNSCANNED",
         scope: "project",
         agents: ["codex"],
       });
@@ -522,7 +418,7 @@ describe("runMultiInstallJob — desktop SSE contract", () => {
         }),
       );
       const job = await runMultiInstallJob({
-        identifier: "o/r/noversion",
+        identifier: "noversion",
         skill: {
           name: "noversion",
           description: "No version",

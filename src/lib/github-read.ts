@@ -71,11 +71,17 @@ export interface GitHubFolderEntry {
   type: string;
 }
 
-/** A Contents API folder listing, or null on HTTP 404. */
+/** The Contents API lists at most this many entries of a folder and does not say when it left some out. */
+export const CONTENTS_LISTING_CAP = 1000;
+
+/** A Contents API folder listing, or null on HTTP 404. A listing at the cap may be cut short, so it throws. */
 export async function listFolderOrAbsent(url: string, what: string): Promise<GitHubFolderEntry[] | null> {
   const res = await fetchOrAbsent(url, what, { headers: { "User-Agent": "vskill-cli" } });
   if (!res) return null;
   const data = (await res.json().catch(() => null)) as unknown;
   if (!Array.isArray(data)) throw new GitHubReadError(`Could not read ${what}: GitHub returned no folder listing.`);
+  if (data.length >= CONTENTS_LISTING_CAP) {
+    throw new GitHubReadError(`Could not read ${what}: GitHub lists at most ${CONTENTS_LISTING_CAP} entries of a folder, so some may be missing.`);
+  }
   return data as GitHubFolderEntry[];
 }

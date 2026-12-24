@@ -57,7 +57,8 @@ import { pickShortName, localPluginPath, installMethodLabel } from "../lib/insta
 import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
 import { writeFileInside } from "../installer/real-dirs.js";
 import { assertSkillsRoot, removeSkillFolder } from "../installer/installed-files.js";
-import { NotTextError, responseText } from "../shared/strict-text.js";
+import { fetchOrAbsent, listFolderOrAbsent, readTextOrAbsent } from "../lib/github-read.js";
+import { installForAgents, installPerBase } from "./agent-installs.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
@@ -84,7 +85,6 @@ import {
   formatInstalls,
 } from "../utils/output.js";
 import { isTTY, createPrompter } from "../utils/prompts.js";
-import { installSkillToAgents } from "../installer/multi-install.js";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
 import { ensureSkillMdNaming, cleanStaleNesting } from "../installer/migrate.js";
 import { getMarketplaceName } from "../marketplace/index.js";
@@ -168,7 +168,8 @@ async function parseManifestFromContentsApi(
  *
  * Strategy: Contents API → retry once (1s) → raw fallback → give up.
  * On 404, returns immediately (not a marketplace repo — no retry needed).
- * On 403 rate limit, warns once and falls through to raw fallback.
+ * On 403 rate limit, warns once and falls through to raw fallback; when that
+ * cannot be read either, throws (GitHubReadError).
  */
 export async function detectMarketplaceRepo(
   owner: string,
@@ -209,21 +210,15 @@ export async function detectMarketplaceRepo(
     // network error — continue to raw fallback
   }
 
-  // Attempt 3: Raw fallback (bypasses API rate limits)
-  try {
-    const branch = await getDefaultBranch(owner, repo);
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/.claude-plugin/marketplace.json`;
-    const res = await githubFetch(rawUrl);
-    if (res.ok) {
-      const content = await res.text();
-      if (getAvailablePlugins(content).length > 0) {
-        return { isMarketplace: true, manifestContent: content };
-      }
-    }
-  } catch (err) {
-    // All attempts exhausted — log so network failures are diagnosable
-    console.warn(`[vskill] Marketplace detection failed for ${owner}/${repo}: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  // Attempt 3: Raw fallback (bypasses API rate limits). 1996: only a 404 means
+  // the repo is not a marketplace; any other failure throws.
+  const branch = await getDefaultBranch(owner, repo);
+  const res = await fetchOrAbsent(
+    `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/.claude-plugin/marketplace.json`,
+    ".claude-plugin/marketplace.json",
+  );
+  const content = res ? await res.text() : "";
+  if (getAvailablePlugins(content).length > 0) return { isMarketplace: true, manifestContent: content };
 
   return { isMarketplace: false };
 }
@@ -252,6 +247,9 @@ async function installMarketplaceRepo(
   // Discover plugin directories not yet in marketplace.json
   const discoveryResult = await discoverUnregisteredPlugins(owner, repo, manifestContent, warnRateLimitOnce);
   const unregistered = discoveryResult.plugins;
+  if (discoveryResult.failed && opts.force && (opts.yes || opts.all) && !preSelected?.length) {
+    throw new InstallRefusal("Could not list the repository's plugins/ folder, so --force cannot include every plugin. Nothing was installed.", 1);
+  }
 
   const headerParts = [
     `\n${bold("Claude Code Plugin Marketplace")} detected: ${cyan(`${owner}/${repo}`)}\n`,
@@ -301,19 +299,11 @@ async function installMarketplaceRepo(
         console.log(dim(`Installing ${matchedUnreg.length} unregistered plugin${matchedUnreg.length === 1 ? "" : "s"}: ${matchedUnreg.map((u) => u.name).join(", ")}`));
       } else {
         // Not in marketplace or unregistered list — probe plugins/<name>/ folder directly
-        let probeSource: string | null = null;
-        try {
-          const probeRes = await githubFetch(
-            `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${preSelected[0]}`,
-            { headers: { "User-Agent": "vskill-cli" } },
-          );
-          if (probeRes.ok) {
-            const data = await probeRes.json();
-            if (Array.isArray(data)) {
-              probeSource = `./plugins/${preSelected[0]}`;
-            }
-          }
-        } catch { /* fall through */ }
+        const probed = await listFolderOrAbsent(
+          `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${preSelected[0]}`,
+          `plugins/${preSelected[0]}`,
+        );
+        const probeSource = probed ? `./plugins/${preSelected[0]}` : null;
         if (!probeSource) {
           console.error(red(`"${preSelected[0]}" not found in marketplace, unregistered plugins, or as a folder in the repo.`));
           process.exit(1);
@@ -513,10 +503,9 @@ async function installMarketplaceRepo(
         // Discover skills: try nested {pluginPath}/skills/ first, fall back to flat {pluginPath}/SKILL.md
         const skillsToSubmit: Array<{ name: string; path: string }> = [];
         const skillsUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${pluginPath}/skills`;
-        const skillsRes = await githubFetch(skillsUrl, { headers: { "User-Agent": "vskill-cli" } });
-        if (skillsRes.ok) {
-          const skillDirs = ((await skillsRes.json()) as Array<{ name: string; type: string }>)
-            .filter((e) => e.type === "dir");
+        const listed = await listFolderOrAbsent(skillsUrl, `${pluginPath}/skills`);
+        if (listed) {
+          const skillDirs = listed.filter((e) => e.type === "dir");
           for (const sd of skillDirs) {
             skillsToSubmit.push({ name: sd.name, path: `${pluginPath}/skills/${sd.name}/SKILL.md` });
           }
@@ -556,6 +545,7 @@ async function installMarketplaceRepo(
           }
         }
       } catch (err) {
+        unverifiedCount++;
         console.warn(`[vskill] Discovery error for ${unreg.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
@@ -671,21 +661,18 @@ async function installMarketplaceRepo(
     try {
       // Discover skills: try {pluginPath}/skills/ first, then fall back to {pluginPath}/SKILL.md
       const skillsUrl = `https://api.github.com/repos/${owner}/${repo}/contents${pathSegment}/skills?ref=${encodeURIComponent(readRef)}`;
-      const skillsRes = await githubFetch(skillsUrl, { headers: { "User-Agent": "vskill-cli" } });
+      const listed = await listFolderOrAbsent(skillsUrl, `the skills folder of ${plugin.name}`);
       const fetched: FetchedSkill[] = [];
       let flat = false;
-      if (skillsRes.ok) {
+      if (listed) {
         // Nested layout: {pluginPath}/skills/{skillName}/SKILL.md. A failed
         // or blocked folder leaves nothing of this plugin on disk.
-        const skillDirs = ((await skillsRes.json()) as Array<{ name: string; type: string }>)
-          .filter((e) => e.type === "dir" && !e.name.startsWith("."));
+        const skillDirs = listed.filter((e) => e.type === "dir" && !e.name.startsWith("."));
         for (const sd of skillDirs) {
           safeSegment(sd.name, "skill folder name");
           const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
-          const contentRes = await githubFetch(rawUrl);
-          if (contentRes.status === 404) continue; // a folder that is not a skill
-          if (!contentRes.ok) throw new Error(`could not fetch skills/${sd.name}/SKILL.md (HTTP ${contentRes.status})`);
-          const content = await responseText(contentRes);
+          const content = await readTextOrAbsent(rawUrl, `skills/${sd.name}/SKILL.md`);
+          if (content === null) continue; // a folder that is not a skill
           const dir = `${pluginPath ? `${pluginPath}/` : ""}skills/${sd.name}`;
           const bundle = await fetchPluginSkillBundle(owner, repo, readRef, `${dir}/SKILL.md`, !!opts.force, content);
           fetched.push({ name: sd.name, content, bundle, dir });
@@ -694,9 +681,8 @@ async function installMarketplaceRepo(
         // Flat layout: {pluginPath}/SKILL.md directly in the plugin root
         flat = true;
         const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/SKILL.md`;
-        const contentRes = await githubFetch(rawUrl);
-        if (contentRes.ok) {
-          const content = await responseText(contentRes);
+        const content = await readTextOrAbsent(rawUrl, `SKILL.md of ${plugin.name}`);
+        if (content !== null) {
           const bundle = await fetchPluginSkillBundle(
             owner, repo, readRef, `${pluginPath ? `${pluginPath}/` : ""}SKILL.md`, !!opts.force, content,
           );
@@ -1200,8 +1186,8 @@ function notInstalledAnywhere(name: string): InstallRefusal {
   return new InstallRefusal(`Could not install ${name} to any agent; the lockfile was not changed.`, 1);
 }
 
-/** A fetched file that is not text: say so and fail this skill (exit 1), never read it from elsewhere. */
-function refuseNotText(skillName: string, err: Error): SkillInstallResult {
+/** A file that could not be read, or is not text: say so and fail this skill (exit 1), never read it from elsewhere. */
+function refuseRead(skillName: string, err: Error): SkillInstallResult {
   console.error(red(`  ${err.message}`));
   return { skillName, installed: false, verdict: "FETCH_FAILED" };
 }
@@ -1352,28 +1338,23 @@ async function promptInstallOptions(
 async function fetchSkillContent(url: string): Promise<string> {
   const spin = spinner("Fetching skill");
   try {
-    const res = await githubFetch(url);
-    if (!res.ok) {
+    const content = await readTextOrAbsent(url, "SKILL.md");
+    if (content === null) {
       spin.stop();
-      if (res.status === 404) {
-        // 0932: after a rate limit the default branch was never read, so do
-        // not suggest the repo is private; say which limit was hit.
-        const hint = wasGitHubRateLimited()
-          ? "\nThe GitHub API rate limit was hit, so vskill could not list the repo and guessed this path. " +
-            "Set GITHUB_TOKEN or run `vskill auth login`, then retry."
-          : "Make sure the repo exists and has a SKILL.md on the default branch." + privateRepoHint();
-        console.error(red(`SKILL.md not found at ${url}\n`) + dim(hint.replace(/^\n/, "")));
-      } else {
-        console.error(red(`Failed to fetch: ${res.status} ${res.statusText}`));
-      }
+      // 0932: after a rate limit the default branch was never read, so do
+      // not suggest the repo is private; say which limit was hit.
+      const hint = wasGitHubRateLimited()
+        ? "\nThe GitHub API rate limit was hit, so vskill could not list the repo and guessed this path. " +
+          "Set GITHUB_TOKEN or run `vskill auth login`, then retry."
+        : "Make sure the repo exists and has a SKILL.md on the default branch." + privateRepoHint();
+      console.error(red(`SKILL.md not found at ${url}\n`) + dim(hint.replace(/^\n/, "")));
       return process.exit(1);
     }
-    const content = await responseText(res);
     spin.stop(green("Fetched SKILL.md"));
     return content;
   } catch (err) {
     spin.stop();
-    console.error(red(err instanceof NotTextError ? "" : "Network error: ") + dim((err as Error).message));
+    console.error(red((err as Error).message));
     return process.exit(1);
   }
 }
@@ -1638,37 +1619,20 @@ async function installPluginDir(
 
   // Install: recursively copy plugin directory to each agent
   const sha = computeSha(content);
-  const locations: string[] = [];
-  const doneBases = new Set<string>();
   let writtenFiles: string[] = [];
 
   uniqueInstallBases(opts, selectedAgents); // refuses before any write
-  for (const agent of selectedAgents) {
-    const base = resolveInstallBase(opts, agent);
+  const { installed: installedAgents, locations } = installPerBase(selectedAgents, (a) => resolveInstallBase(opts, a), (base) => {
     const cacheDir = childPath(base, pluginName, "plugin folder");
-    // 0894: shared readers share one copy in .agents/skills.
-    if (doneBases.has(base)) {
-      locations.push(`${agent.displayName}: ${cacheDir}`);
-      continue;
-    }
-    doneBases.add(base);
-
-    try {
-      // Exactly the files the gate scanned, from the bytes it scanned, over
-      // a full clean: no stale files from older installs.
-      writtenFiles = writePluginFiltered(localBundle.files, cacheDir, {
-        sourceName: basename(pluginDir), executables: localBundle.executables, root: base, replace: true,
-      });
-      ensureSkillMdNaming(cacheDir, { caseOnly: true });
-      fixHookPermissions(cacheDir);
-      locations.push(`${agent.displayName}: ${cacheDir}`);
-    } catch (err) {
-      console.error(
-        yellow(`Failed to install to ${agent.displayName}: `) +
-          dim((err as Error).message)
-      );
-    }
-  }
+    // Exactly the files the gate scanned, from the bytes it scanned, over
+    // a full clean: no stale files from older installs.
+    writtenFiles = writePluginFiltered(localBundle.files, cacheDir, {
+      sourceName: basename(pluginDir), executables: localBundle.executables, root: base, replace: true,
+    });
+    ensureSkillMdNaming(cacheDir, { caseOnly: true });
+    fixHookPermissions(cacheDir);
+    return cacheDir;
+  });
 
   if (locations.length === 0) throw notInstalledAnywhere(pluginName);
 
@@ -1692,8 +1656,8 @@ async function installPluginDir(
     scope: opts.global ? "user" : "project",
     files: writtenFiles,
     bundleSha: gate.bundleSha,
-  }, agentIds(selectedAgents), lock.skills[pluginName]);
-  lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
+  }, agentIds(installedAgents), lock.skills[pluginName]);
+  lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
   printPluginDirDeprecations(pluginDir, pluginName); // 1486: name the replacement
 
@@ -1763,6 +1727,8 @@ interface SkillInstallResult {
   bundleSha?: string;
   /** Commit read when it was not the shared one (the approved version's). */
   commitSha?: string;
+  /** 1996: the selected agents that were installed (a refused one is left out). */
+  agentIds?: string[];
 }
 
 async function installOneGitHubSkill(
@@ -1788,7 +1754,7 @@ async function installOneGitHubSkill(
   /** 0894: lockfile `files` of the previous install of this skill. */
   previousFiles?: string[],
   /** 1996: this skill's folder, fetched and gated with its siblings at `ref`. */
-  sibling?: SiblingSkill,
+  sibling?: SiblingSkill | UnreadSkill,
 ): Promise<SkillInstallResult> {
   if (refuseUnsafeName(skillName, sourceSkillPath)) return { skillName, installed: false, verdict: "UNSAFE_NAME" };
   if (ref && sourceSkillPath) rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${sourceSkillPath}`;
@@ -1816,36 +1782,35 @@ async function installOneGitHubSkill(
   let content: string | undefined;
   if (pin.approved && sourceSkillPath && pin.approved.gitSha !== ref) {
     try {
-      const res = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${pin.approved.gitSha}/${sourceSkillPath}`);
-      if (res.ok) {
-        content = await responseText(res);
+      const approvedText = await readTextOrAbsent(
+        `https://raw.githubusercontent.com/${owner}/${repo}/${pin.approved.gitSha}/${sourceSkillPath}`, sourceSkillPath,
+      );
+      if (approvedText !== null) {
+        content = approvedText;
         pinnedCommit = pin.approved.gitSha!;
         ref = pinnedCommit;
         printDefaultPin(skillName, pin.approved);
       } else {
-        await res.body?.cancel().catch(() => {});
         printApprovedCommitMissing(pin.approved);
       }
     } catch (err) {
-      if (err instanceof NotTextError) return refuseNotText(skillName, err);
-      printApprovedCommitMissing(pin.approved);
+      return refuseRead(skillName, err as Error);
     }
   }
 
   // The folder fetched and gated with its siblings, when this install reads the same commit.
   const sameRead = sibling && !pinnedCommit ? sibling : undefined;
+  // 1996: not read again, or it would be installed without the siblings' gate.
+  if (sameRead?.error) return refuseRead(skillName, sameRead.error);
   if (content === undefined && sameRead) content = sameRead.content;
   // Fetch content (non-exiting for multi-skill support)
   if (content === undefined) {
     try {
-      const res = await githubFetch(rawUrl);
-      if (!res.ok) {
-        return { skillName, installed: false, verdict: "FETCH_FAILED" };
-      }
-      content = await responseText(res);
+      const text = await readTextOrAbsent(rawUrl, sourceSkillPath ?? "SKILL.md");
+      if (text === null) return refuseRead(skillName, new Error(`SKILL.md not found at ${rawUrl}`));
+      content = text;
     } catch (err) {
-      if (err instanceof NotTextError) return refuseNotText(skillName, err);
-      return { skillName, installed: false, verdict: "FETCH_FAILED" };
+      return refuseRead(skillName, err as Error);
     }
   }
 
@@ -1921,18 +1886,13 @@ async function installOneGitHubSkill(
   if (!sourceSkillPath && agentRawUrls && Object.keys(agentRawUrls).length > 0) {
     agentFiles = {};
     const fetches = Object.entries(agentRawUrls).map(async ([relPath, url]) => {
-      try {
-        const res = await githubFetch(url);
-        if (res.ok) agentFiles![relPath] = await responseText(res);
-      } catch (err) {
-        if (err instanceof NotTextError) throw err;
-        // skip failed agent file fetches
-      }
+      const text = await readTextOrAbsent(url, relPath);
+      if (text !== null) agentFiles![relPath] = text;
     });
     try {
       await Promise.all(fetches);
     } catch (err) {
-      return refuseNotText(skillName, err as Error);
+      return refuseRead(skillName, err as Error);
     }
     if (Object.keys(agentFiles).length === 0) agentFiles = undefined;
   }
@@ -1962,8 +1922,9 @@ async function installOneGitHubSkill(
   // agents keep the canonical symlink/copy batch behaviour.
   const sha = computeSha(content);
 
+  let installedAgents: AgentDefinition[];
   try {
-    installSkillToAgents({
+    ({ installed: installedAgents } = installForAgents({
       skillName,
       rawContent: content,
       agents: agents as AgentDefinition[],
@@ -1973,7 +1934,7 @@ async function installOneGitHubSkill(
       bundleFiles: bundleFiles ?? agentFiles,
       bundleExecutables,
       previousFiles,
-    });
+    }));
   } catch (err) {
     console.error(red(`  Failed to install skill "${skillName}": ${(err as Error).message}`));
     return { skillName, installed: false, verdict: "WRITE_ERROR", score: scanResult.score };
@@ -1990,7 +1951,7 @@ async function installOneGitHubSkill(
   return {
     skillName, installed: true, verdict: scanResult.verdict, score: scanResult.score, sha,
     version: skillVersion, versionDeclared, sourceSkillPath, files: installedFiles, tier: tierDecision.tier, bundleSha,
-    ...(pinnedCommit ? { commitSha: pinnedCommit } : {}),
+    ...(pinnedCommit ? { commitSha: pinnedCommit } : {}), agentIds: agentIds(installedAgents),
   };
 }
 
@@ -2002,14 +1963,23 @@ async function installOneGitHubSkill(
 interface SiblingSkill {
   content: string;
   prepared: Extract<Awaited<ReturnType<typeof prepareGitHubSkillBundle>>, { ok: true }>;
+  error?: undefined;
+}
+
+/** A skill folder that could not be read: its install fails with this error. */
+interface UnreadSkill {
+  error: Error;
+  content?: undefined;
+  prepared?: undefined;
 }
 
 /**
  * 1996: fetch and scan every selected skill of a multi-skill repository
  * install at one commit, then gate them together (sibling-gate.ts). Returns
  * the prepared folders by skill name, or null after printing the refusal
- * when a hard-fail finding shows up only across folders. A skill that fails
- * here is left out and fetched again (and reported) by its own install.
+ * when a hard-fail finding shows up only across folders. A skill that could
+ * not be read carries its error; one the scan blocks is left out, and its own
+ * install reports it.
  */
 async function prepareSiblingSkills(
   owner: string,
@@ -2017,19 +1987,22 @@ async function prepareSiblingSkills(
   skills: ReadonlyArray<{ name: string; path?: string }>,
   ref: string,
   force: boolean,
-): Promise<Map<string, SiblingSkill> | null> {
-  const out = new Map<string, SiblingSkill>();
+): Promise<Map<string, SiblingSkill | UnreadSkill> | null> {
+  const out = new Map<string, SiblingSkill | UnreadSkill>();
   for (const skill of skills) {
     if (!skill.path) continue;
     try {
-      const res = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${skill.path}`);
-      if (!res.ok) continue;
-      const content = await responseText(res);
+      const content = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${skill.path}`, skill.path);
+      if (content === null) throw new Error(`${skill.path} was listed but is not there.`);
       const prepared = await prepareGitHubSkillBundle({ owner, repo, ref, skillMdPath: skill.path, force, skillMd: content, label: skill.name });
       if (prepared.ok) out.set(skill.name, { content, prepared });
-    } catch { /* its own install reports it */ }
+      else if (prepared.verdict === "BUNDLE_ERROR") throw new Error(prepared.message);
+    } catch (err) {
+      out.set(skill.name, { error: err as Error });
+    }
   }
-  const siblings = gateSiblings([...out.entries()].map(([name, s]) => {
+  const siblings = gateSiblings([...out.entries()].flatMap(([name, s]) => {
+    if (s.error) return [];
     const path = skills.find((k) => k.name === name)!.path!;
     return {
       name,
@@ -2062,20 +2035,20 @@ async function installAllRepoPlugins(
   const manifestSpin = spinner("Fetching marketplace.json");
   let manifestContent: string;
   try {
-    const res = await githubFetch(manifestUrl);
-    if (!res.ok) {
+    const res = await fetchOrAbsent(manifestUrl, "marketplace.json");
+    if (!res) {
       manifestSpin.stop();
       console.error(
         red(`marketplace.json not found at ${owner}/${repo}\n`) +
           dim("Ensure the repo has .claude-plugin/marketplace.json on the default branch." + privateRepoHint())
       );
-      process.exit(1);
+      return process.exit(1);
     }
     manifestContent = await res.text();
     manifestSpin.stop(green("Found marketplace.json"));
   } catch (err) {
     manifestSpin.stop();
-    console.error(red("Network error: ") + dim((err as Error).message));
+    console.error(red((err as Error).message));
     process.exit(1);
     return;
   }
@@ -2215,8 +2188,8 @@ async function installRepoPlugin(
   const manifestSpin = spinner("Fetching marketplace.json");
   let manifestContent: string | null = null;
   try {
-    const res = await githubFetch(manifestUrl);
-    if (res.ok) {
+    const res = await fetchOrAbsent(manifestUrl, "marketplace.json");
+    if (res) {
       manifestContent = await res.text();
       manifestSpin.stop(green("Found marketplace.json"));
     } else {
@@ -2224,7 +2197,7 @@ async function installRepoPlugin(
     }
   } catch (err) {
     manifestSpin.stop();
-    throw new Error(`Network error: ${(err as Error).message}`);
+    throw err;
   }
 
   // Find the plugin in the marketplace (or use override for unregistered plugins)
@@ -2233,21 +2206,15 @@ async function installRepoPlugin(
   if (!pluginSource) {
     // Not in marketplace.json (or no manifest at all) — probe plugins/<name>/
     const probeSpin = spinner(`Looking for "${pluginName}" folder in repo`);
-    try {
-      const probeRes = await githubFetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${pluginName}?ref=${encodeURIComponent(readRef)}`,
-        { headers: { "User-Agent": "vskill-cli" } },
-      );
-      if (probeRes.ok) {
-        const data = await probeRes.json();
-        if (Array.isArray(data)) {
-          pluginSource = `./plugins/${pluginName}`;
-          probeSpin.stop(yellow(`"${pluginName}" not in marketplace.json — found as folder at plugins/${pluginName}/`));
-        }
-      }
-    } catch { /* network error — fall through */ }
+    const probed = await listFolderOrAbsent(
+      `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${pluginName}?ref=${encodeURIComponent(readRef)}`,
+      `plugins/${pluginName}`,
+    ).finally(() => probeSpin.stop());
+    if (probed) {
+      pluginSource = `./plugins/${pluginName}`;
+      console.log(yellow(`"${pluginName}" not in marketplace.json — found as folder at plugins/${pluginName}/`));
+    }
     if (!pluginSource) {
-      probeSpin.stop();
       if (!manifestContent) {
         throw new Error(
           `"${pluginName}" not found at ${owner}/${repo}: the repo has no ` +
@@ -2290,44 +2257,29 @@ async function installRepoPlugin(
 
   // Discover skills via GitHub Contents API
   const discoverSpin = spinner(`Discovering skills in ${pluginName}`);
-  interface GHEntry { name: string; type: string; download_url?: string }
-
-  let skillEntries: GHEntry[] = [];
+  // 1996: a 404 means the plugin has no such folder or file. Any other failure
+  // throws, so a plugin is never installed with a part missing.
+  const contentsOf = `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}`;
+  const rawOf = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${pathPrefix}`;
+  const refQuery = `?ref=${encodeURIComponent(readRef)}`;
+  let skillEntries: Array<{ name: string }>;
+  let cmdEntries: Array<{ name: string }>;
   let flatLayout = false;
   try {
-    const res = await githubFetch(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}skills?ref=${encodeURIComponent(readRef)}`,
-      { headers: { "User-Agent": "vskill-cli" } },
-    );
-    if (res.ok) {
-      skillEntries = ((await res.json()) as GHEntry[]).filter((e) => e.type === "dir" && !e.name.startsWith("."));
+    skillEntries = ((await listFolderOrAbsent(`${contentsOf}skills${refQuery}`, `${pathPrefix}skills`)) ?? [])
+      .filter((e) => e.type === "dir" && !e.name.startsWith("."));
+    for (const e of skillEntries) safeSegment(e.name, "skill folder name");
+    // Flat layout fallback: check for SKILL.md directly at plugin root
+    if (skillEntries.length === 0 && (await readTextOrAbsent(`${rawOf}SKILL.md`, `${pathPrefix}SKILL.md`)) !== null) {
+      flatLayout = true;
+      skillEntries = [{ name: pluginName }];
     }
-  } catch { /* skills dir might not exist */ }
-  for (const e of skillEntries) safeSegment(e.name, "skill folder name");
-
-  // Flat layout fallback: check for SKILL.md directly at plugin root
-  if (skillEntries.length === 0) {
-    try {
-      const res = await githubFetch(
-        `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${pathPrefix}SKILL.md`,
-      );
-      if (res.ok) {
-        flatLayout = true;
-        skillEntries = [{ name: pluginName, type: "dir" }];
-      }
-    } catch { /* flat layout not available */ }
+    cmdEntries = ((await listFolderOrAbsent(`${contentsOf}commands${refQuery}`, `${pathPrefix}commands`)) ?? [])
+      .filter((e) => e.name.endsWith(".md"));
+  } catch (err) {
+    discoverSpin.stop();
+    throw err;
   }
-
-  let cmdEntries: GHEntry[] = [];
-  try {
-    const res = await githubFetch(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}commands?ref=${encodeURIComponent(readRef)}`,
-      { headers: { "User-Agent": "vskill-cli" } },
-    );
-    if (res.ok) {
-      cmdEntries = ((await res.json()) as GHEntry[]).filter((e) => e.name.endsWith(".md"));
-    }
-  } catch { /* commands dir might not exist */ }
   for (const e of cmdEntries) safeSegment(e.name, "command file name");
 
   discoverSpin.stop(green(`Found ${skillEntries.length} skills, ${cmdEntries.length} commands`));
@@ -2358,15 +2310,8 @@ async function installRepoPlugin(
     const skillMdPath = flatLayout
       ? `${pathPrefix}SKILL.md`
       : `${pathPrefix}skills/${entry.name}/SKILL.md`;
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${skillMdPath}`;
-    let content: string | null = null;
-    try {
-      const res = await githubFetch(rawUrl);
-      if (res.ok) content = await responseText(res);
-    } catch (err) {
-      if (err instanceof NotTextError) throw err; // else skip unavailable skills
-    }
-    if (content === null) continue;
+    const content = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${skillMdPath}`, skillMdPath);
+    if (content === null) continue; // a folder that is not a skill
     // Throws on a failed download or a blocking finding in a bundled file.
     const bundle = await fetchPluginSkillBundle(owner, repo, readRef, skillMdPath, !!opts.force, content);
     skills.push({ name: entry.name, content, bundle });
@@ -2375,17 +2320,10 @@ async function installRepoPlugin(
 
   const commands: Array<{ name: string; content: string }> = [];
   for (const entry of cmdEntries) {
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${pathPrefix}commands/${entry.name}`;
-    try {
-      const res = await githubFetch(rawUrl);
-      if (res.ok) {
-        const content = await responseText(res);
-        commands.push({ name: entry.name, content });
-        allContent.push(content);
-      }
-    } catch (err) {
-      if (err instanceof NotTextError) throw err; // else skip unavailable
-    }
+    const content = await readTextOrAbsent(`${rawOf}commands/${entry.name}`, `${pathPrefix}commands/${entry.name}`);
+    if (content === null) continue;
+    commands.push({ name: entry.name, content });
+    allContent.push(content);
   }
 
   // Tier 1 scan on all content combined
@@ -2469,7 +2407,6 @@ async function installRepoPlugin(
     const files = s.bundle?.fileList?.length ? s.bundle.fileList : ["SKILL.md"];
     return files.map((f) => `${prefix}${f}`);
   }).sort();
-  const locations: string[] = [];
 
   if (opts.dryRun) {
     printDryRunPlan([pluginName], selectedAgents, opts);
@@ -2500,50 +2437,32 @@ async function installRepoPlugin(
       .filter((f) => prefix !== "" || !otherSkillDirs.some((d) => f.startsWith(d)))
       .map((f) => f.slice(prefix.length))
       .filter((f) => f !== "SKILL.md");
-  // baseDir -> whether its one shared copy was written.
-  const doneBases = new Map<string, boolean>();
   uniqueInstallBases(opts, selectedAgents); // refuses before any write
-  for (const agent of selectedAgents) {
-    const baseDir = resolveInstallBase(opts, agent);
+  const { installed: installedAgents, locations } = installPerBase(selectedAgents, (a) => resolveInstallBase(opts, a), (baseDir) => {
     const plugDir = basename(baseDir) === pluginName ? baseDir : childPath(baseDir, pluginName, "plugin folder");
-    // 0894: shared readers share one copy in .agents/skills.
-    if (doneBases.has(baseDir)) {
-      if (doneBases.get(baseDir)) locations.push(`${agent.displayName}: ${plugDir}`);
-      continue;
-    }
-    doneBases.set(baseDir, false);
-
-    try {
-      // Skills: {agent-dir}/{plugin-name}/{skill-name}/SKILL.md
-      for (const skill of skills) {
-        // Prevent double-nesting when plugin has a single skill with same name
-        // (e.g., frontend-design plugin containing frontend-design skill)
-        // A plugin named like the skills folder itself still gets a folder.
-        const skillDir = skill.name === pluginName && plugDir !== baseDir
-          ? plugDir
-          : childPath(plugDir, skill.name, "skill folder");
-        writePluginSkill(
-          baseDir,
-          skillDir,
-          ensureFrontmatter(skill.content, skill.name, true),
-          skill.bundle,
-          previousFilesFor(skill.name === pluginName ? "" : `${skill.name}/`),
-        );
-      }
-      // Commands: {agent-dir}/{plugin-name}/{command-name}.md (never an agent rules file)
-      for (const cmd of commandGate.installable) {
-        writeFileInside(baseDir, childPath(plugDir, cmd.name, "command file"), cmd.content, "utf-8");
-      }
-      ensureSkillMdNaming(plugDir, { caseOnly: true });
-      doneBases.set(baseDir, true);
-      locations.push(`${agent.displayName}: ${plugDir}`);
-    } catch (err) {
-      console.error(
-        yellow(`Failed to install to ${agent.displayName}: `) +
-          dim((err as Error).message)
+    // Skills: {agent-dir}/{plugin-name}/{skill-name}/SKILL.md
+    for (const skill of skills) {
+      // Prevent double-nesting when plugin has a single skill with same name
+      // (e.g., frontend-design plugin containing frontend-design skill)
+      // A plugin named like the skills folder itself still gets a folder.
+      const skillDir = skill.name === pluginName && plugDir !== baseDir
+        ? plugDir
+        : childPath(plugDir, skill.name, "skill folder");
+      writePluginSkill(
+        baseDir,
+        skillDir,
+        ensureFrontmatter(skill.content, skill.name, true),
+        skill.bundle,
+        previousFilesFor(skill.name === pluginName ? "" : `${skill.name}/`),
       );
     }
-  }
+    // Commands: {agent-dir}/{plugin-name}/{command-name}.md (never an agent rules file)
+    for (const cmd of commandGate.installable) {
+      writeFileInside(baseDir, childPath(plugDir, cmd.name, "command file"), cmd.content, "utf-8");
+    }
+    ensureSkillMdNaming(plugDir, { caseOnly: true });
+    return plugDir;
+  });
 
   if (locations.length === 0) throw notInstalledAnywhere(pluginName);
 
@@ -2564,8 +2483,8 @@ async function installRepoPlugin(
     scope: opts.global ? "user" : "project",
     files: skillFileNames,
     ...(pluginBundleSha(skills) ? { bundleSha: pluginBundleSha(skills) } : {}),
-  }, agentIds(selectedAgents), lock.skills[pluginName]);
-  lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
+  }, agentIds(installedAgents), lock.skills[pluginName]);
+  lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
   // 0724 T-006 / 0826 parity: the claude-plugin enable gate previously lived
@@ -2588,7 +2507,7 @@ async function installRepoPlugin(
       skill: pluginName,
       scope: enableResult.scope,
       action: enableResult.invoked ? "enabled" : "not-applicable",
-      agents: selectedAgents,
+      agents: installedAgents,
     });
     for (const line of report) console.log(`  ${dim(">")} ${line.line}`);
   }
@@ -2822,8 +2741,7 @@ async function addCommandInner(
         if (pluginPath === null) continue;
         const subpath = `${pluginPath ? `${pluginPath}/` : ""}skills/${threeSkill}/SKILL.md`;
         const probeUrl = `https://raw.githubusercontent.com/${threeOwner}/${threeRepo}/${branch}/${subpath}`;
-        const probeRes = await githubFetch(probeUrl);
-        if (probeRes.ok) {
+        if (await fetchOrAbsent(probeUrl, subpath)) {
           return installSingleSkillLegacy(threeOwner, threeRepo, threeSkill, opts, subpath, plugin.name, pinnedRef);
         }
       }
@@ -2948,7 +2866,7 @@ async function addCommandInner(
   // folder when it reads the same commit.
   const siblingBundles = selectedSkills.length > 1
     ? await prepareSiblingSkills(owner, repo, selectedSkills, sourceCommitSha || sourceBranch, !!opts.force)
-    : new Map<string, SiblingSkill>();
+    : new Map<string, SiblingSkill | UnreadSkill>();
   if (siblingBundles === null) return process.exit(1);
 
   // Install selected skills
@@ -2989,10 +2907,10 @@ async function addCommandInner(
         files: r.files,
         tier: r.tier ?? "UNSCANNED",
         bundleSha: r.bundleSha,
-      }), agentIds(selectedAgents), lock.skills[r.skillName]);
+      }), r.agentIds ?? [], lock.skills[r.skillName]);
     }
   }
-  lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
+  lock.agents = [...new Set([...(lock.agents || []), ...results.flatMap((r) => r.agentIds ?? [])])];
   if (anyInstalled) writeLockfile(lock, lockDir);
 
   // Summary
@@ -3251,6 +3169,12 @@ async function installFromRegistry(
       process.exit(1);
     }
 
+    // 1996: a rate limit or an outage does not mean the skill is not there.
+    if (e.status === 429 || (e.status !== undefined && e.status >= 500)) {
+      console.error(red(`Could not look up "${skillName}" (HTTP ${e.status}${e.status === 429 ? ", rate limited" : ""}). Try again later.`));
+      return process.exit(1);
+    }
+
     // Skill not in registry — check blocklist before showing generic "not found"
     const safety = await checkInstallSafety(skillName);
     if (safety.blocked) {
@@ -3425,7 +3349,6 @@ async function installFromRegistry(
 
   // Install to each agent
   const sha = computeSha(content);
-  const locations: string[] = [];
 
   if (opts.dryRun) {
     printDryRunPlan([skillName], selectedAgents, opts);
@@ -3433,27 +3356,12 @@ async function installFromRegistry(
   }
 
   const processedContent = ensureFrontmatter(content, skillName);
-  const doneBases = new Set<string>();
   uniqueInstallBases(opts, selectedAgents); // refuses before any write
-  for (const agent of selectedAgents) {
-    const baseDir = resolveInstallBase(opts, agent);
+  const { installed: installedAgents, locations } = installPerBase(selectedAgents, (a) => resolveInstallBase(opts, a), (baseDir) => {
     const skillDir = join(baseDir, skillName);
-    // 0894: shared readers share one copy in .agents/skills.
-    if (doneBases.has(baseDir)) {
-      locations.push(`${agent.displayName}: ${skillDir}`);
-      continue;
-    }
-    doneBases.add(baseDir);
-    try {
-      writePluginSkill(baseDir, skillDir, processedContent);
-      locations.push(`${agent.displayName}: ${skillDir}`);
-    } catch (err) {
-      console.error(
-        yellow(`Failed to write to ${agent.displayName}: `) +
-          dim((err as Error).message)
-      );
-    }
-  }
+    writePluginSkill(baseDir, skillDir, processedContent);
+    return skillDir;
+  });
   if (locations.length === 0) throw notInstalledAnywhere(skillName);
 
   // Update lockfile (global → ~/.agents/, project → project root)
@@ -3472,8 +3380,8 @@ async function installFromRegistry(
     scope: opts.global ? "user" : "project",
     files: ["SKILL.md"],
     bundleSha: computeBundleSha({ "SKILL.md": content }),
-  }, agentIds(selectedAgents), lock.skills[skillName]);
-  lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
+  }, agentIds(installedAgents), lock.skills[skillName]);
+  lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
   console.log(green(`\nInstalled ${bold(skillName)} to ${locations.length} agent${locations.length === 1 ? "" : "s"}:\n`));
@@ -3562,15 +3470,14 @@ async function installSingleSkillLegacy(
   let pinnedCommit: string | undefined;
   if (approved) {
     for (const candidate of subpathCandidates) {
-      const probe = await githubFetch(`https://raw.githubusercontent.com/${owner}/${repo}/${approved.gitSha}/${candidate}`);
-      if (probe.ok) {
-        content = await responseText(probe);
+      const approvedText = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${approved.gitSha}/${candidate}`, candidate);
+      if (approvedText !== null) {
+        content = approvedText;
         skillSubpath = candidate;
         pinnedCommit = approved.gitSha!;
         printDefaultPin(skillName, approved);
         break;
       }
-      await probe.body?.cancel().catch(() => {});
     }
     if (!pinnedCommit) printApprovedCommitMissing(approved);
   } else if (refOverride && !opts._pinnedVersion) {
@@ -3592,9 +3499,9 @@ async function installSingleSkillLegacy(
       skillSubpath = candidate;
       break;
     }
-    const probe = await githubFetch(candidateUrl);
-    if (probe.ok) {
-      content = await responseText(probe);
+    const text = await readTextOrAbsent(candidateUrl, candidate);
+    if (text !== null) {
+      content = text;
       skillSubpath = candidate;
       break;
     }
@@ -3735,7 +3642,7 @@ async function installSingleSkillLegacy(
   // windsurf → rules/<name>.md, copilot → instructions, aider → conventions +
   // conf.yml) instead of a dead-letter skills/<name>/SKILL.md. Tier-1 agents
   // keep the canonical symlink/copy store + claude-code COPY_FALLBACK.
-  const locations = installSkillToAgents({
+  const { written: locations, installed: installedAgents } = installForAgents({
     skillName,
     rawContent: installContent,
     agents: selectedAgents,
@@ -3776,9 +3683,9 @@ async function installSingleSkillLegacy(
     files: bundle.fileList,
     tier: tierDecision.tier,
     bundleSha: prepared.bundleSha,
-  }), agentIds(selectedAgents), lock.skills[skillName]);
+  }), agentIds(installedAgents), lock.skills[skillName]);
   if (opts._pinnedVersion) lock.skills[skillName].pinnedVersion = opts._pinnedVersion;
-  lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
+  lock.agents = [...new Set([...(lock.agents || []), ...installedAgents.map((a: { id: string }) => a.id)])];
   writeLockfile(lock, lockDir);
 
   // Phone home (awaited to prevent process exit race) — public repos only.

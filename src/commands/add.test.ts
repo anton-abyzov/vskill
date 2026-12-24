@@ -2545,7 +2545,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
       if (url.includes("marketplace.json")) return { ok: true, text: async () => rootJson, json: async () => JSON.parse(rootJson) };
       if (url.split("?")[0].endsWith("/contents/skills")) return { ok: true, json: async () => [{ name: "tool", type: "dir" }] };
       if (url.endsWith("/skills/tool/SKILL.md")) return { ok: true, text: async () => "# Tool" };
-      return { ok: false };
+      return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
 
     await addCommand("ignored-source", { repo: "owner/solo", plugin: "solo" });
@@ -2586,7 +2586,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
       if (url.includes("marketplace.json")) return { ok: true, text: async () => json, json: async () => JSON.parse(json) };
       if (url.split("?")[0].endsWith("/contents/plugins/kit/skills")) return { ok: true, json: async () => [{ name: "kit", type: "dir" }, { name: "react", type: "dir" }] };
       if (url.endsWith("/skills/kit/SKILL.md")) return { ok: true, text: async () => "# Kit" };
-      return { ok: false };
+      return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
     mockReadLockfile.mockReturnValue({
       version: 1, agents: [], createdAt: "", updatedAt: "",
@@ -2801,7 +2801,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
 
   it("F3: errors with a clear message when repo has neither marketplace.json nor plugins/<name>/", async () => {
     mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
-    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: false })) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: false, status: 404 })) as unknown as typeof fetch;
 
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
     try {
@@ -3588,11 +3588,10 @@ describe("detectMarketplaceRepo", () => {
     expect(result.manifestContent).toBeUndefined();
   });
 
-  it("TC-003: returns false on network error (graceful fallback)", async () => {
+  it("TC-003: throws on a network error instead of saying it is no marketplace", async () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error("Network error")) as unknown as typeof fetch;
 
-    const result = await detectMarketplaceRepo("owner", "repo");
-    expect(result.isMarketplace).toBe(false);
+    await expect(detectMarketplaceRepo("owner", "repo")).rejects.toThrow(/Could not read .*Network error/);
   });
 
   it("decodes base64 content when download_url is missing", async () => {
@@ -3617,7 +3616,8 @@ describe("detectMarketplaceRepo", () => {
       .mockResolvedValueOnce({
         ok: true,
         text: async () => emptyManifest,
-      }) as unknown as typeof fetch;
+      })
+      .mockResolvedValue({ ok: true, json: async () => ({}), text: async () => emptyManifest }) as unknown as typeof fetch;
 
     const result = await detectMarketplaceRepo("owner", "repo");
     expect(result.isMarketplace).toBe(false);

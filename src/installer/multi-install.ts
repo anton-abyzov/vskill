@@ -249,6 +249,8 @@ export interface InstallToAgentsOptions {
   /** 0894: lockfile `files` of the previous install; ones now gone are removed. */
   previousFiles?: string[];
   previousFilesByAgent?: Record<string, string[]>;
+  /** 1996: called for each agent that was refused while another was installed. Without it a warning is printed. */
+  onAgentRefused?: (agent: AgentDefinition, reason: string) => void;
 }
 
 /**
@@ -290,7 +292,7 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
   );
 
   const written: string[] = [];
-  const failures: string[] = [];
+  const failures: Array<{ agent: AgentDefinition; reason: string }> = [];
 
   if (tier1.length > 0) {
     const fn = copy ? installCopy : installSymlink;
@@ -314,17 +316,20 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
           if (part) written.push(part);
         }
       } else if (result.status === "error") {
-        failures.push(`${agent.id}: ${result.detail}`);
+        failures.push({ agent, reason: result.detail });
       }
       // Tier-3 (exported) contributes no on-disk path.
     }
   }
 
   // One agent's config problem must not cost the user every other agent.
-  // Fail only when nothing was installed at all.
+  // Throw only when nothing was installed at all; the caller hears about the rest.
   if (failures.length > 0) {
-    if (written.length === 0) throw new Error(failures.join("; "));
-    for (const f of failures) console.warn(`  Skipped ${f}`);
+    if (written.length === 0) throw new Error(failures.map((f) => `${f.agent.id}: ${f.reason}`).join("; "));
+    for (const { agent, reason } of failures) {
+      if (opts.onAgentRefused) opts.onAgentRefused(agent, reason);
+      else console.warn(`  Skipped ${agent.id}: ${reason}`);
+    }
   }
 
   return written;

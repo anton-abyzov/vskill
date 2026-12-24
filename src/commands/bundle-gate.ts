@@ -130,6 +130,9 @@ function dataFileCodeHits(path: string, text: string): string[] {
     .map((f) => f.patternId);
 }
 
+/** LC-004 (opaque literal) skips image, font and PDF data by design: embedded metadata blobs and signatures are base64. */
+const MEDIA_TEXT_SKIP_IDS: ReadonlySet<string> = new Set(["LC-004"]);
+
 /**
  * Why well-formed media bytes are not inert because of the text they carry
  * (scanner/inert.ts mediaTextRuns), or null. Only media names are read; a
@@ -142,7 +145,8 @@ function mediaTextNotInert(path: string, bytes: Uint8Array): string | null {
   const text = mediaTextRuns(bytes);
   if (text === "") return null;
   const hits = runTier1Scan(text, { kind: "code" }).findings
-    .filter((f) => !ADVISORY_IDS.has(f.patternId) && (findingGroup(f) === "blocking" || findingGroup(f) === "review"));
+    .filter((f) => !MEDIA_TEXT_SKIP_IDS.has(f.patternId) && !ADVISORY_IDS.has(f.patternId) &&
+      (findingGroup(f) === "blocking" || findingGroup(f) === "review"));
   if (hits.length === 0) return null;
   return `media file carries text that matches a scan rule: ${[...new Set(hits.map((f) => f.patternId))].slice(0, 3).join(", ")}`;
 }

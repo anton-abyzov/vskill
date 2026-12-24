@@ -170,7 +170,25 @@ describe("GitHub install paths write only gated files", () => {
     const { computeBundleSha } = await import("../../lockfile/bundle-hash.js");
     const lock = JSON.parse(readFileSync(join(project(), "vskill.lock"), "utf8"));
     expect(lock.skills.kit.bundleSha).toBe(computeBundleSha(SKILL_FILES));
+    // The installed folder-named files count: changing one changes the hash.
+    expect(lock.skills.kit.bundleSha).not.toBe(computeBundleSha({ ...SKILL_FILES, ".hg/hgrc": "changed\n" }));
     expect(existsSync(join(project(), ".claude", "skills", "kit", ".hg", "hgrc"))).toBe(true);
+  });
+
+  it("update of a single skill writes only the files it gated", async () => {
+    const repo = repoAt(prefixed("skills/kit", { "SKILL.md": SKILL_MD, "references/notes.md": NOTES }));
+    const next = "8".repeat(40);
+    repo.commits[next] = prefixed("skills/kit", SKILL_FILES);
+    useNetwork({ repos: [repo], registryDown: true });
+    const { addCommand } = await import("../add.js");
+    await addCommand(`${OWNER}/${REPO}`, { yes: true, agent: ["claude-code"], copy: true } as never);
+    repo.headSha = next;
+    (await import("../../updater/source-fetcher.js"))._resetHeadCommitCache();
+    rec.gated.length = 0;
+    const { updateCommand } = await import("../update.js");
+    await updateCommand(undefined, { allowUnverified: true } as never);
+    expect(existsSync(join(project(), ".claude", "skills", "kit", ".hg", "hgrc"))).toBe(true);
+    expectOnlyGatedWrites();
   });
 
   it("a marketplace plugin", async () => {

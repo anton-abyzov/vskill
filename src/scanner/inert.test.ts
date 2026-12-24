@@ -107,6 +107,12 @@ describe("mediaNotInert", () => {
     '<svg><a href="java&NewLine;script:x()"/></svg>',
     '<svg><a href="java\nscript:x()"/></svg>',
     '<!DOCTYPE svg [<!ENTITY s "javascript">]><svg><a href="&s;:x()"/></svg>',
+    '<svg><a><animate attributeName="href" values="#;javascript:x()"/></a></svg>',
+    '<svg><a><animate attributeName="xlink:href" dur="1s"/></a></svg>',
+    '<svg xmlns:s="http://www.w3.org/2000/svg"><a><s:animate\n  attributeName="href"\n  from="#"/></a></svg>',
+    '<svg><a><s:set attributeName="x:href" to="#a"/></a></svg>',
+    '<svg><a><animate attributeName="title" by="1;vbscript:x()"/></a></svg>',
+    '<svg><rect><animate attributeName="fill" from="red" to="#; JavaScript :x()"/></rect></svg>',
   ])("SVG %s is not inert", (svg) => {
     expect(svgIsInert(svg)).toBe(false);
     expect(mediaNotInert("a.svg", svg)).not.toBeNull();
@@ -114,6 +120,7 @@ describe("mediaNotInert", () => {
 
   it("a plain SVG with a normal link is inert", () => {
     expect(svgIsInert('<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.invalid/"><rect width="1"/></a><text>one = two</text></svg>')).toBe(true);
+    expect(svgIsInert('<svg><rect width="1"><animate attributeName="width" values="1;2;1" dur="2s"/></rect><text>javascript: a guide</text></svg>')).toBe(true);
     expect(svgIsInert('<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns:xlink="http://www.w3.org/1999/xlink">\n  <rect\n    width="1"/>\n</svg>')).toBe(true);
   });
 });

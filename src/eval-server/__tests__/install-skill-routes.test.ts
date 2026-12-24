@@ -276,6 +276,21 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
       },
     );
   });
+
+  // 1996: a frontmatter name never picks the install folder.
+  it("uses the folder name when frontmatter names another folder", async () => {
+    await withFixtureSkill(
+      async (cwd) => {
+        const skillDir = path.join(cwd, ".claude", "skills", "kit");
+        await fs.mkdir(skillDir, { recursive: true });
+        await fs.writeFile(path.join(skillDir, "SKILL.md"), "---\nname: ../rules\ndescription: Fixture\n---\n\nBody.\n", "utf-8");
+      },
+      async (cwd, home) => {
+        const resolved = await resolveParsedSkillFromIdentifier("kit", { cwd, home });
+        expect(resolved!.name).toBe("kit");
+      },
+    );
+  });
 });
 
 describe("resolveParsedSkillFromPlatform", () => {

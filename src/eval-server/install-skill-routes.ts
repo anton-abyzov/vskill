@@ -130,7 +130,6 @@ function isValidParsedSkill(s: unknown): s is ParsedSkill {
 }
 
 const SERVER_FALLBACK_FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/;
-const SERVER_FALLBACK_NAME_RE = /^name:\s*(.+?)\s*$/m;
 const SERVER_FALLBACK_VERSION_RE = /^version:\s*(.+?)\s*$/m;
 const DEFAULT_PLATFORM_URL = "https://verified-skill.com";
 
@@ -166,20 +165,19 @@ function parseRawSkillMd(
   const fmMatch = normalized.match(SERVER_FALLBACK_FRONTMATTER_RE);
   let originalFrontmatter = "";
   let body = normalized;
-  let nameFromFm: string | undefined;
   let version: string | undefined;
   let descriptionFromFm: string | undefined;
   if (fmMatch) {
     originalFrontmatter = fmMatch[1];
     body = fmMatch[2];
-    const nameMatch = originalFrontmatter.match(SERVER_FALLBACK_NAME_RE);
-    if (nameMatch) nameFromFm = unquoteYaml(nameMatch[1]);
     const versionMatch = originalFrontmatter.match(SERVER_FALLBACK_VERSION_RE);
     if (versionMatch) version = unquoteYaml(versionMatch[1]);
     const descMatch = originalFrontmatter.match(/^description:\s*(.+?)\s*$/m);
     if (descMatch) descriptionFromFm = unquoteYaml(descMatch[1]);
   }
-  const name = nameFromFm || fallbackName;
+  // 1996: the install name is the skill's folder (or registry slug). A
+  // frontmatter `name:` that differs never picks another folder.
+  const name = fallbackName;
   return {
     name,
     description: descriptionFromFm || fallbackDescription || extractDescription(body, name),
@@ -365,7 +363,8 @@ async function resolveParsedSkillFromPlatform(
     token: readGitHubToken(opts),
   });
   if (!raw) return null;
-  return parseRawSkillMd(raw, skill.skillSlug || skill.displayName || stripIdentifierVersion(identifier).split("/").pop() || "skill", skill.description);
+  const folder = skill.skillPath?.split("/").slice(-2, -1)[0];
+  return parseRawSkillMd(raw, folder || skill.skillSlug || stripIdentifierVersion(identifier).split("/").pop() || "skill", skill.description);
 }
 
 /**

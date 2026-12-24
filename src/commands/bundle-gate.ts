@@ -223,7 +223,7 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
   };
 }
 
-/** Media a docs-only skill may carry next to its text. */
+/** Media names: never inert; they get the media checks as extra reasons. */
 const DOCS_MEDIA = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf)$/i;
 
 /** Source, build and launcher files beyond the scanner's script list. */

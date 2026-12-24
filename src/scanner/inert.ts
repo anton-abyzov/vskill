@@ -17,13 +17,13 @@
 //       cannot be checked is not inert, nor is a PNG with a compressed
 //       text chunk, nor media whose printable text runs have a HIGH or
 //       CRITICAL finding (mediaTextRuns). An SVG is inert only without a
-//       script, event handler, foreignObject, internal DTD subset,
-//       javascript:/vbscript:/data: link or animation of a link. Every
+//       script, event handler, foreignObject, internal DTD subset, data:
+//       link, javascript:/vbscript: anywhere, or animation of a link. Every
 //       other file is not inert: LICENSE, NOTICE and any name without an
 //       extension, .txt, JSON, YAML, TOML and other data or config, and
-//       every script. This rule alone keeps every byte that is not
-//       markdown or media off the silent path; the checks below can only
-//       add reasons, never grant;
+//       every script. This rule alone keeps every byte that is not markdown
+//       or media off the silent path; the checks below can only add
+//       reasons, never grant;
 //   (b) no file of any kind has a HIGH or CRITICAL finding, including one in
 //       a markdown code block (bundle-gate.ts sends them all to review; the
 //       info downgrade inside fences applies to the score and listing only);
@@ -102,27 +102,28 @@ export function notInertByType(path: string, content: string | Uint8Array | null
 //
 // SVG is markup a browser runs: inert only without a script element, an
 // event-handler attribute, foreignObject (under any namespace prefix), an
-// internal DTD subset, a javascript:, vbscript: or data: link, a script
-// scheme anywhere in an attribute value, or an animation of a link. Other
-// media is inert only when its magic number matches its extension and its
-// structure, walked from the header, ends exactly at the end of the file:
-// PNG at IEND, JPEG at EOI (segments and scan data walked, so an embedded
-// thumbnail's EOI does not count), GIF at its trailer (blocks walked), WebP, WAV and AVI at their RIFF length, BMP and EOT at their
-// header length, ICO at its last image, WOFF and WOFF2 at their header
-// length, TrueType and OpenType at their last table, PDF at its last %%EOF
-// (whitespace after it only), MP4, MOV, M4A, AVIF and HEIC at their last
-// box, Ogg at its last page, WebM at its last top-level element. Formats
-// with no end this module can check (MP3, FLAC, TIFF, font collections)
-// are not inert. A media name that arrives as text (other than SVG), or an
-// SVG that arrives as bytes, is not inert either.
+// internal DTD subset, a data: link, javascript: or vbscript: anywhere in
+// the text, or an animation of a link. Other media is inert only when its
+// magic number matches its extension and its structure, walked from the
+// header, ends exactly at the end of the file: PNG at IEND, JPEG at EOI
+// (segments and scan data walked, so an embedded thumbnail's EOI does not
+// count), GIF at its trailer (blocks walked), WebP, WAV and AVI at their
+// RIFF length, BMP and EOT at their header length, ICO at its last image,
+// WOFF and WOFF2 at their header length, TrueType and OpenType at their
+// last table, PDF at its last %%EOF (whitespace after it only), MP4, MOV,
+// M4A, AVIF and HEIC at their last box, Ogg at its last page, WebM at its
+// last top-level element. Formats with no end this module can check (MP3,
+// FLAC, TIFF, font collections) are not inert. A media name that arrives as
+// text (other than SVG), or an SVG that arrives as bytes, is not inert
+// either.
 
 const SVG_ACTIVE = /<\s*(?:[^\s<>/:]+:)?(?:script|foreignObject|handler)\b|[\s"'/:]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|vbscript|data)\s*:/i;
 /** An internal DTD subset can define entities that build a link scheme from parts. */
 const SVG_DTD_SUBSET = /<!ENTITY\b|<!DOCTYPE[^>]*\[/i;
-/** An animation that sets a link (href, xlink:href) under any namespace prefix. */
-const SVG_ANIMATES_LINK = /<\s*(?:[^\s<>/:]+:)?(?:animate\w*|set)\b[^>]*\battributeName\s*=\s*["']?\s*(?:[^\s"'>:]+:)?href\b/i;
-/** A script scheme anywhere inside an attribute value (values="#;javascript:...", to, from, by). */
-const SVG_SCHEME_IN_VALUE = /=\s*(?:"[^"]*|'[^']*|[^\s"'>]*)(?<![a-z])(?:javascript|vbscript)\s*:/i;
+/** An animation of a link: attributeName href or xlink:href (any prefix), wherever it appears. */
+const SVG_ANIMATES_LINK = /attributeName\s*=\s*["']?\s*(?:[^\s"'>:]{1,64}:)?href\b/i;
+/** A script scheme anywhere in the text (an animation's values, to, from or by included). */
+const SVG_SCRIPT_SCHEME = /(?<![a-z])(?:javascript|vbscript)\s*:/i;
 
 function decodeEntities(text: string): string {
   return text
@@ -136,17 +137,16 @@ function decodeEntities(text: string): string {
 /**
  * True when an SVG's text holds nothing a browser runs: no script,
  * foreignObject or handler element under any namespace prefix, no event
- * handler attribute, no javascript:, vbscript: or data: link, no
- * javascript: or vbscript: anywhere in an attribute value, no animation
- * (animate, set, ...) that targets href or xlink:href (all checked again
- * with tabs and line breaks removed, as URL parsers drop them inside a
- * scheme), and no internal DTD subset.
+ * handler attribute, no data: link, no javascript: or vbscript: anywhere,
+ * no animation (animate, set, ...) that targets href or xlink:href (all
+ * checked again with tabs and line breaks removed, as URL parsers drop
+ * them inside a scheme), and no internal DTD subset.
  */
 export function svgIsInert(text: string): boolean {
   const flat = decodeEntities(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
   if (SVG_DTD_SUBSET.test(flat)) return false;
   const tight = flat.replace(/[\t\n\r]/g, "");
-  return ![SVG_ACTIVE, SVG_ANIMATES_LINK, SVG_SCHEME_IN_VALUE].some((re) => re.test(flat) || re.test(tight));
+  return ![SVG_ACTIVE, SVG_ANIMATES_LINK, SVG_SCRIPT_SCHEME].some((re) => re.test(flat) || re.test(tight));
 }
 
 const u16be = (b: Uint8Array, o: number): number => (b[o] << 8) | b[o + 1];

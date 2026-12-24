@@ -248,6 +248,25 @@ describe("resolveParsedSkillFromIdentifier (0845 closure fallback)", () => {
     );
   });
 
+  it("fails instead of trying the next source when SKILL.md is not UTF-8 text", async () => {
+    await withFixtureSkill(
+      async () => {},
+      async (cwd, home) => {
+        const fetchImpl = (async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith("/versions")) return { ok: true, json: async () => ({ versions: [{ version: "1.0.0", gitSha: "abc123" }] }) };
+          if (url.startsWith("https://platform.test/")) {
+            return { ok: true, json: async () => ({ skill: { repoUrl: "https://github.com/a/b", skillPath: "skills/kit/SKILL.md", skillSlug: "kit" } }) };
+          }
+          return { ok: true, arrayBuffer: async () => new Uint8Array([35, 0, 10]).buffer };
+        }) as unknown as typeof fetch;
+        await expect(resolveParsedSkillFromIdentifier("a/b/kit", {
+          cwd, home, fetchImpl, platformBaseUrl: "https://platform.test", githubTokenProvider: () => null, isRepoPrivate: async () => false,
+        })).rejects.toThrow("not valid UTF-8 text");
+      },
+    );
+  });
+
   it("falls back to the directory basename when frontmatter omits name", async () => {
     await withFixtureSkill(
       async (cwd) => {

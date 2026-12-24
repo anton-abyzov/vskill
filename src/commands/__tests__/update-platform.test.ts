@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
 
-// 0706 T-005: ghost-file cleanup in src/commands/update.ts uses the same
+// 0706 T-005: ghost-file cleanup (removeStaleFiles) uses the same
 // `target.startsWith(resolvedBase + "/")` pattern as canonical.ts. The bug
 // and fix are identical: Windows uses `\` not `/`, so the string-prefix
 // check silently no-ops on Windows. Replacement: `path.relative()`.
 //
-// Because `cleanupGhostFiles` is a private helper inside update.ts, we
+// We
 // assert the underlying path.relative semantics directly — enough to lock
 // in the intended Windows contract.
 

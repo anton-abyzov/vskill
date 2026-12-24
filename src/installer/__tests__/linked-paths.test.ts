@@ -1,7 +1,7 @@
 // 1996: the shared helpers that write or delete never follow a link out of
 // the folder they were given. Links and files are inert temp fixtures.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { LinkedProject, SKILL_MD, snapshot } from "../../commands/__tests__/helpers/linked-project.js";
 import { installSkillToMultipleAgents } from "../multi-install.js";
@@ -44,6 +44,13 @@ describe("Aider's project config", () => {
     p.link(".aider.conf.yml", join(p.outside, target));
     expect((await install()).status).toBe("error");
     expect(readdirSync(p.project)).toEqual([".aider.conf.yml"]);
+  });
+
+  it("a hard link to a file elsewhere is refused", async () => {
+    p.write(p.outside, { "conf.yml": "read:\n  - a.md\n" });
+    before = snapshot(p.outside);
+    linkSync(join(p.outside, "conf.yml"), join(p.project, ".aider.conf.yml"));
+    expect((await install()).status).toBe("error");
   });
 
   it("a dangling .bak link is stepped over", async () => {

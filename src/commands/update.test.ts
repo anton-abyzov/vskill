@@ -633,9 +633,11 @@ describe("updateCommand", () => {
       tier: "VERIFIED",
       files: { "SKILL.md": "# Updated", "agents/a.md": "# Agent A" },
     });
+    mockExistsSync.mockImplementation((p: string) => String(p).endsWith("agents/b.md"));
 
     const { updateCommand } = await import("./update.js");
     await updateCommand("frontend", { all: false });
+    mockExistsSync.mockReset().mockReturnValue(false);
 
     // agents/b.md should be deleted for each agent directory
     const unlinkCalls = mockUnlinkSync.mock.calls.map((c) => c[0] as string);

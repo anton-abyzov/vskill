@@ -40,7 +40,7 @@ program
   .option("--all", "Install all plugins from --repo marketplace")
   .option("--global", "Install to global agent directories")
   .option("--force", "Install despite hard-fail scan findings (loader and indicator rules, bundled node_modules); never skips the verdict check, so it still needs an approved verdict or --allow-unverified")
-  .option("--allow-unverified", "Install without a verdict for this exact folder. A skill installs with no prompt only when verified-skill.com approved this exact folder or the folder holds nothing that can run; anything else prompts, or exits 3 without a terminal")
+  .option("--allow-unverified", "Install without a verdict for this exact folder. A skill installs with no prompt only when verified-skill.com approved this exact folder or the folder holds only markdown and well-formed media with no findings; anything else (LICENSE, .txt, data files and scripts included) prompts, or exits 3 without a terminal")
   .option("--agent <id>", "Install to specific agent only (repeatable)", collect, [])
   .option("--cwd", "Install relative to current directory instead of project root")
   .option("--copy", "Install as independent copies instead of symlinks (default: symlink)")
@@ -214,7 +214,7 @@ program
   .option("--agent <id>", "Update only for specific agent (repeatable)", collect, [])
   .option("--global", "Update user-level skills (~/.agents/vskill.lock); the default outside a project")
   .option("--allow-unverified", "Update when verified-skill.com cannot vouch for the new version (local scan only); required in non-interactive runs")
-  .option("-y, --yes", "Never prompt (an unverified update with executable content then needs --allow-unverified)")
+  .option("-y, --yes", "Never prompt (an unverified update that is not inert then needs --allow-unverified)")
   .action(async (skill: string | undefined, opts) => {
     const { updateCommand } = await import("./commands/update.js");
     await updateCommand(skill, opts);

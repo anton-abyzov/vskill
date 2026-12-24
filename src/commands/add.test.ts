@@ -2470,7 +2470,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
       urls.push(url);
       if (url.includes("marketplace.json")) return { ok: true, text: async () => rootJson, json: async () => JSON.parse(rootJson) };
-      if (url.endsWith("/contents/skills")) return { ok: true, json: async () => [{ name: "tool", type: "dir" }] };
+      if (url.split("?")[0].endsWith("/contents/skills")) return { ok: true, json: async () => [{ name: "tool", type: "dir" }] };
       if (url.endsWith("/skills/tool/SKILL.md")) return { ok: true, text: async () => "# Tool" };
       return { ok: false };
     }) as unknown as typeof fetch;
@@ -2511,7 +2511,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
     const json = JSON.stringify({ name: "x", plugins: [{ name: "kit", source: "./plugins/kit", version: "1.0.0" }] });
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
       if (url.includes("marketplace.json")) return { ok: true, text: async () => json, json: async () => JSON.parse(json) };
-      if (url.endsWith("/contents/plugins/kit/skills")) return { ok: true, json: async () => [{ name: "kit", type: "dir" }, { name: "react", type: "dir" }] };
+      if (url.split("?")[0].endsWith("/contents/plugins/kit/skills")) return { ok: true, json: async () => [{ name: "kit", type: "dir" }, { name: "react", type: "dir" }] };
       if (url.endsWith("/skills/kit/SKILL.md")) return { ok: true, text: async () => "# Kit" };
       return { ok: false };
     }) as unknown as typeof fetch;

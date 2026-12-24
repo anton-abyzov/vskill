@@ -61,6 +61,7 @@ import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
 import { childPath, safeRepoPath, safeSegment } from "../installer/safe-segment.js";
 import { exitCodeOf, raiseExitCode } from "./exit-code.js";
+import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
 import { decideRegistryTier, decideRegistryTierForSkills, printTierDecision, readPluginDirSkills } from "../lib/registry-tier.js";
 import { discoverSkills, getDefaultBranch, getBranchHeadSha, checkRepoExists, warnRateLimitOnce, wasGitHubRateLimited } from "../discovery/github-tree.js";
@@ -2995,21 +2996,6 @@ async function addCommandInner(
   // Post-install hint: check if other installed skills have updates (T-011/T-012/T-013)
   const { postInstallHint } = await import("./outdated.js");
   await postInstallHint(lock, lockDir, results.map((r) => r.skillName));
-}
-
-// ---------------------------------------------------------------------------
-// Trust tier labels
-// ---------------------------------------------------------------------------
-
-function getTrustLabel(tier: string): string {
-  switch (tier) {
-    case "T0": return "Blocked";
-    case "T1": return "Unscanned";
-    case "T2": return "Basic";
-    case "T3": return "Verified";
-    case "T4": return "Certified";
-    default: return "Unknown";
-  }
 }
 
 // ---------------------------------------------------------------------------

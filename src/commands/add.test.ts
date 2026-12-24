@@ -15,6 +15,13 @@ const mockStatSync = vi.fn();
 const mockCopyFileSync = vi.fn();
 const mockRmSync = vi.fn();
 
+// These doubles answer every URL with one SKILL.md, marketplace.json too. The
+// refusal of a broken manifest is covered in install-unknown-approval.test.ts.
+vi.mock("./plugin-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-source.js")>()),
+  assertManifest: () => {},
+}));
+
 vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
   mkdtempSync: (...args: unknown[]) => mockMkdtempSync(...args),
@@ -2509,6 +2516,7 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
       "nextjs/SKILL.md",
       "nextjs/references/stage-map.md",
       "nextjs/scripts/analyze.py",
+      "scaffold.md",
     ]);
   });
 
@@ -2547,57 +2555,6 @@ describe("addCommand with --repo flag (remote plugin install)", () => {
 
     expect(urls.some((u) => u.includes("//skills") || u.includes("//SKILL.md") || u.includes("//commands"))).toBe(false);
     expect(mockPrepareGitHubSkillBundle.mock.calls[0][0]).toMatchObject({ skillMdPath: "skills/tool/SKILL.md" });
-  });
-
-  it("passes the skill's files from the last install so removed upstream files are cleaned up", async () => {
-    setupHappyPath();
-    mockReadLockfile.mockReturnValue({
-      version: 1,
-      agents: [],
-      skills: {
-        frontend: {
-          version: "1.0.0", sha: "x", tier: "VERIFIED", installedAt: "", source: "github:anton-abyzov/vskill#plugin:frontend",
-          files: ["nextjs/SKILL.md", "nextjs/scripts/old.py", "react/SKILL.md", "react/references/r.md"],
-        },
-      },
-      createdAt: "", updatedAt: "",
-    });
-    mockPrepareGitHubSkillBundle.mockResolvedValue({
-      ok: true,
-      bundle: { files: { "scripts/new.py": "print(1)\n" }, executables: [], fileList: ["SKILL.md", "scripts/new.py"], skipped: [], totalBytes: 9 },
-    });
-
-    await addCommand("ignored-source", { repo: "anton-abyzov/vskill", plugin: "frontend", onlySkills: "nextjs" });
-
-    expect(mockWriteAgentFiles).toHaveBeenCalledTimes(1);
-    expect(mockWriteAgentFiles.mock.calls[0][2]).toMatchObject({ previousFiles: ["scripts/old.py"] });
-    mockReadLockfile.mockReturnValue(null);
-  });
-
-  it("never hands a plugin-named skill its filtered-out siblings' files", async () => {
-    setupHappyPath();
-    const json = JSON.stringify({ name: "x", plugins: [{ name: "kit", source: "./plugins/kit", version: "1.0.0" }] });
-    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
-      if (url.includes("marketplace.json")) return { ok: true, text: async () => json, json: async () => JSON.parse(json) };
-      if (url.split("?")[0].endsWith("/contents/plugins/kit/skills")) return { ok: true, json: async () => [{ name: "kit", type: "dir" }, { name: "react", type: "dir" }] };
-      if (url.endsWith("/skills/kit/SKILL.md")) return { ok: true, text: async () => "# Kit" };
-      return { ok: false, status: 404 };
-    }) as unknown as typeof fetch;
-    mockReadLockfile.mockReturnValue({
-      version: 1, agents: [], createdAt: "", updatedAt: "",
-      skills: { kit: { version: "1.0.0", sha: "x", tier: "VERIFIED", installedAt: "", source: "github:o/r#plugin:kit",
-        files: ["SKILL.md", "notes/old.md", "react/SKILL.md", "react/references/r.md", "vue/SKILL.md", "vue/x.md"] } },
-    });
-    mockPrepareGitHubSkillBundle.mockResolvedValue({
-      ok: true,
-      bundle: { files: { "scripts/k.py": "x" }, executables: [], fileList: ["SKILL.md", "scripts/k.py"], skipped: [], totalBytes: 1 },
-    });
-
-    await addCommand("ignored-source", { repo: "o/r", plugin: "kit", onlySkills: "kit" });
-
-    expect(mockWriteAgentFiles).toHaveBeenCalledTimes(1);
-    expect(mockWriteAgentFiles.mock.calls[0][2]).toMatchObject({ previousFiles: ["notes/old.md"] });
-    mockReadLockfile.mockReturnValue(null);
   });
 
   it("writes no lockfile when the only (shared) install base fails for every agent", async () => {

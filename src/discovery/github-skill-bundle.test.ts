@@ -63,6 +63,8 @@ function mockFetch(repo: MockRepo) {
     if (u.hostname === "api.github.com") {
       if (repo.treeStatus) return new Response("rate limited", { status: repo.treeStatus });
       const m = u.pathname.match(/\/git\/trees\/(.+)$/);
+      // The commit's root tree is listed without recursion.
+      if (m && decodeURIComponent(m[1]) === REF) return Response.json({ sha: "x", tree: treeFor({ "SKILL.md": "# Root" }), truncated: false });
       if (!m || u.searchParams.get("recursive") !== "1") return new Response("bad", { status: 400 });
       const treeish = decodeURIComponent(m[1]);
       const [ref, dir] = [treeish.slice(0, treeish.indexOf(":")), treeish.slice(treeish.indexOf(":") + 1)];

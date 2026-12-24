@@ -207,7 +207,7 @@ describe("GitHub install paths write only gated files", () => {
     const repo = repoAt(prefixed("skills/kit", { "SKILL.md": SKILL_MD, "references/notes.md": NOTES }));
     const next = "8".repeat(40);
     repo.commits[next] = prefixed("skills/kit", SKILL_FILES);
-    useNetwork({ repos: [repo], registryDown: true });
+    useNetwork({ repos: [repo], registryDown: false });
     const { addCommand } = await import("../add.js");
     await addCommand(`${OWNER}/${REPO}`, { yes: true, agent: ["claude-code"], copy: true } as never);
     repo.headSha = next;

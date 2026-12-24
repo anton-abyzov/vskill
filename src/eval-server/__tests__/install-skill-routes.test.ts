@@ -409,7 +409,7 @@ describe("runMultiInstallJob — desktop SSE contract", () => {
               sha: "x",
               tier: "VERIFIED",
               installedAt: "2026-01-01T00:00:00.000Z",
-              source: "github:o/r",
+              source: "local:noversion",
               agents: ["claude-code"],
             },
           },

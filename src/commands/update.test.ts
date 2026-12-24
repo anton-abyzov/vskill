@@ -49,6 +49,10 @@ vi.mock("../lockfile/index.js", () => ({
 const mockGetSkill = vi.hoisted(() => vi.fn());
 vi.mock("../api/client.js", () => ({
   getSkill: (...args: unknown[]) => mockGetSkill(...args),
+  // Not published on the platform.
+  getVersions: async () => {
+    throw Object.assign(new Error("not found"), { status: 404 });
+  },
 }));
 
 // ---------------------------------------------------------------------------

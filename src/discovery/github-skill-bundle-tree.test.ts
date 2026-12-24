@@ -44,13 +44,13 @@ describe("bundle tree SHA", () => {
     expect(bundleTreeHash(bundle, undefined)).toBeNull();
   });
 
-  it("gives no tree hash when a downloaded file does not match its blob id", async () => {
+  it("refuses a downloaded file that does not match its blob id", async () => {
     const { fetchImpl } = fetchWith(async (url, res) =>
       url.endsWith("/references/guide.md") ? new Response("# Gui!e\n") : res,
     );
-    const bundle = await fetchGitHubSkillBundle({ owner: "acme", repo: "kit", ref: SHA, skillMdPath: "skills/tidy/SKILL.md", fetchImpl });
-    expect(bundle.treeSha).toBeUndefined();
-    expect(bundleTreeHash(bundle, FILES["skills/tidy/SKILL.md"])).toBeNull();
+    await expect(
+      fetchGitHubSkillBundle({ owner: "acme", repo: "kit", ref: SHA, skillMdPath: "skills/tidy/SKILL.md", fetchImpl }),
+    ).rejects.toThrow(/references\/guide\.md .*blob id differs.*Nothing was installed/);
   });
 
   it("gives no tree hash for a branch ref, which can move between the listing and the downloads", async () => {
@@ -83,7 +83,7 @@ describe("bundle tree SHA", () => {
     expect(treeHashGap(bundle, files["SKILL.md"])).toMatch(/branch/);
   });
 
-  it("reports the folder's tree for a folder over the file limit, from the listing, not the contents", async () => {
+  it("gives no tree hash for a folder over the file limit, which is not read whole, and says why", async () => {
     const files: Record<string, string> = { "skills/big/SKILL.md": "# Big\n", "skills/big/scripts/a.sh": "echo a\n" };
     for (let i = 0; i < 12; i++) files[`skills/big/data/f${i}.txt`] = `row ${i}\n`;
     const big: FakeRepo = { ...repo, commits: { [SHA]: files }, executables: [] };
@@ -94,14 +94,7 @@ describe("bundle tree SHA", () => {
     });
     expect(bundle.degraded).toMatch(/file install limit/);
     expect(bundle.fileList).toEqual(["SKILL.md", "scripts/a.sh"]);
-    expect(bundleTreeHash(bundle, files["skills/big/SKILL.md"])).toBe(folderTreeHash(files, "skills/big"));
-  });
-
-  it("says why there is no tree hash when a file does not match its blob id", async () => {
-    const { fetchImpl } = fetchWith(async (url, res) =>
-      url.endsWith("/references/guide.md") ? new Response("# Gui!e\n") : res,
-    );
-    const bundle = await fetchGitHubSkillBundle({ owner: "acme", repo: "kit", ref: SHA, skillMdPath: "skills/tidy/SKILL.md", fetchImpl });
-    expect(treeHashGap(bundle, FILES["skills/tidy/SKILL.md"])).toMatch(/blob id/);
+    expect(bundleTreeHash(bundle, files["skills/big/SKILL.md"])).toBeNull();
+    expect(treeHashGap(bundle, files["skills/big/SKILL.md"])).toMatch(/install limit/);
   });
 });

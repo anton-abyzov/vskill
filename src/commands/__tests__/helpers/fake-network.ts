@@ -148,7 +148,10 @@ export function createFakeNetwork(opts: FakeNetworkOptions) {
             children.set(head, more.length > 0 ? "dir" : "file");
           }
           if (children.size > 0) {
-            return json([...children].map(([name, type]) => ({ name, type, path: `${path}/${name}` })));
+            return json([...children].map(([name, type]) => ({
+              name, type, path: `${path}/${name}`,
+              ...(type === "file" ? { sha: gitBlobSha(r.commits[sha][`${path}/${name}`]) } : {}),
+            })));
           }
         }
         if (body === undefined) return json({ message: "Not Found" }, 404);

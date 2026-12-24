@@ -104,7 +104,7 @@ describe("update reads only the recorded path and repository", () => {
 
   it("a skill at the repository root updates from the root", async () => {
     const repo = { ...skillRepo({ "SKILL.md": named(REPO) }) };
-    p.network({ repos: [repo] });
+    p.network({ repos: [repo], registryDown: false });
     expect(await p.exitCode(() => add(SPEC))).toBe(0);
     repo.commits[HEAD] = { "SKILL.md": named(REPO, "Newer.") };
     expect(await p.exitCode(update)).toBe(0);
@@ -113,7 +113,7 @@ describe("update reads only the recorded path and repository", () => {
 
   it("follows a default branch that is not main", async () => {
     const repo = { ...skillRepo({ "skills/kit/SKILL.md": SKILL_MD }), defaultBranch: "trunk" };
-    p.network({ repos: [repo] });
+    p.network({ repos: [repo], registryDown: false });
     expect(await p.exitCode(() => add(`${SPEC}/kit`))).toBe(0);
     repo.commits[HEAD] = { "skills/kit/SKILL.md": named("kit", "Newer.") };
     expect(await p.exitCode(update)).toBe(0);

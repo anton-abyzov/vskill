@@ -32,6 +32,7 @@ metadata:
 `;
 
 const rawResponses = new Map<string, string>();
+const REPO_RECORD = "https://api.github.com/repos/anton-abyzov/vskill";
 vi.mock("../../lib/github-fetch.js", async (orig) => ({
   ...(await orig<typeof import("../../lib/github-fetch.js")>()),
   githubFetch: vi.fn(async (url: string) => {
@@ -99,6 +100,7 @@ beforeEach(() => {
   prevCwd = process.cwd();
   process.chdir(root);
   rawResponses.clear();
+  rawResponses.set(REPO_RECORD, JSON.stringify({ default_branch: "main", private: false, visibility: "public" }));
   logs = [];
   errs = [];
   vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));

@@ -25,6 +25,13 @@ const mockReaddirSync = vi.fn();
 const mockStatSync = vi.fn();
 const mockDirectories = vi.hoisted(() => new Set<string>());
 
+// These doubles answer every URL with one SKILL.md, marketplace.json too. The
+// refusal of a broken manifest is covered in install-unknown-approval.test.ts.
+vi.mock("./plugin-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-source.js")>()),
+  assertManifest: () => {},
+}));
+
 vi.mock("node:fs", () => ({
   mkdirSync: (...args: unknown[]) => { mockDirectories.add(String(args[0])); return mockMkdirSync(...args); },
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),

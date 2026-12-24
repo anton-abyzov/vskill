@@ -508,8 +508,9 @@ export async function getVersions(
   const data = await apiRequest<{ versions?: unknown[] }>(
     `${skillApiPath(name)}/versions${query}`,
   );
-  const items = Array.isArray(data.versions) ? data.versions : [];
-  return items.map((v) => v as Record<string, unknown>).map((v) => ({
+  // 1996: an answer without a list is not "no versions published".
+  if (!Array.isArray(data?.versions)) throw new Error(`verified-skill.com returned no version list for ${name}`);
+  return data.versions.map((v) => v as Record<string, unknown>).map((v) => ({
     version: String(v.version || ""),
     certTier: String(v.certTier || ""),
     createdAt: String(v.createdAt || ""),

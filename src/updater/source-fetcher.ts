@@ -14,8 +14,8 @@ import type { ParsedSource } from "../resolvers/source-resolver.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { extractFrontmatterVersion } from "../utils/version.js";
 import { githubFetch } from "../lib/github-fetch.js";
-import { bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
-import { fetchOrAbsent, GitHubReadError, readTextOrAbsent } from "../lib/github-read.js";
+import { assertListedSkillMd, bundleTreeHash, fetchGitHubSkillBundle, treeHashGap as treeHashGapOf } from "../discovery/github-skill-bundle.js";
+import { fetchOrAbsent, GitHubReadError, rawFileUrl, readTextOrAbsent } from "../lib/github-read.js";
 import { safeRepoPath, unsafeSegment } from "../installer/safe-segment.js";
 import { strictText } from "../shared/strict-text.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
@@ -199,8 +199,7 @@ async function fetchGitHubFlat(
   const candidates = sourcePaths(repo, skillName, entry);
   const readAt = async (ref: string): Promise<{ content: string; skillMdPath: string } | null> => {
     for (const candidate of candidates) {
-      const urlPath = candidate.split("/").map(encodeURIComponent).join("/");
-      const content = await readTextOrAbsent(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${urlPath}`, candidate);
+      const content = await readTextOrAbsent(rawFileUrl(owner, repo, ref, candidate), candidate);
       if (content === "") throw new GitHubReadError(`Could not read ${candidate}: it is empty.`);
       if (content !== null) return { content, skillMdPath: candidate };
     }
@@ -251,6 +250,7 @@ export async function fetchGitHubSourceBundle(
     ref,
     skillMdPath: fetched.skillMdPath,
   });
+  assertListedSkillMd(bundle, fetched.content);
   const treeHash = bundleTreeHash(bundle, fetched.content);
   const treeHashGap = treeHash ? null : treeHashGapOf(bundle, fetched.content);
   return {
@@ -275,11 +275,10 @@ async function fetchPlugin(
 ): Promise<FetchResult | null> {
   assertRepoRef(owner, repo, entry.sourceBranch);
   const branch = entry.sourceBranch || await getDefaultBranch(owner, repo);
-  const base = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}`;
   const apiBase = `https://api.github.com/repos/${owner}/${repo}`;
 
   // 1. Fetch marketplace.json
-  const manifestContent = await readTextOrAbsent(`${base}/.claude-plugin/marketplace.json`, ".claude-plugin/marketplace.json");
+  const manifestContent = await readTextOrAbsent(rawFileUrl(owner, repo, branch, ".claude-plugin/marketplace.json"), ".claude-plugin/marketplace.json");
   if (!manifestContent) return null;
 
   // 2. Resolve plugin source path (e.g. "./plugins/frontend")
@@ -294,7 +293,7 @@ async function fetchPlugin(
 
   // 3. Discover all skills under the plugin via Trees API
   const treeRes = await fetchOrAbsent(
-    `${apiBase}/git/trees/${branch}?recursive=1`,
+    `${apiBase}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     `the file listing of ${owner}/${repo}`,
     { headers: { Accept: "application/vnd.github.v3+json" } },
   );
@@ -318,7 +317,7 @@ async function fetchPlugin(
   // 5. Fetch all skill files in parallel
   const fetched = await Promise.all(
     skillPaths.map(async (path) => {
-      const content = await readTextOrAbsent(`${base}/${path}`, path);
+      const content = await readTextOrAbsent(rawFileUrl(owner, repo, branch, path), path);
       if (content === null) throw new GitHubReadError(`Could not read ${path}: GitHub lists it but answered HTTP 404.`);
       return { path, content };
     }),

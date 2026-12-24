@@ -190,15 +190,19 @@ npx vskill@latest submit owner/private-repo --skill my-skill --private --tenant 
 npx vskill@latest install my-skill --tenant <account> --version 1.0.0
 ```
 
-- Without a version, a public skill the registry has approved installs the commit of its newest approved version, not the default branch HEAD (the lock keeps the branch and is not pinned). When that commit does not hold the skill, the install stops; to take a branch as it is, give the skill's folder URL.
+- Without a version, a public skill the registry has approved installs the commit of its newest approved version, not the default branch HEAD (the lock keeps the branch and is not pinned). When that commit does not hold the skill, the install stops; to take a branch as it is, give the skill's folder URL. When verified-skill.com or GitHub does not answer, the approved version is unknown: a first install then reads the branch as unverified content (only markdown installs without `--allow-unverified`, and it is recorded `UNSCANNED`), and an install over a copy recorded `VERIFIED` exits 1 and leaves it as it is.
 - `--version` (or `@version`) installs the commit the registry scanned for that version and pins it; an unknown version exits 1 and lists the published ones. A ref you give in a GitHub URL is read as given.
 - The lock records `tier: VERIFIED` only when the Git tree SHA of the installed skill folder equals the registry's bundle hash for a published version (`git-tree:<sha>`). A SKILL.md match alone, a version without a bundle hash, or a folder that could not be compared is `UNSCANNED`, with a note saying which, and the install names the registry's latest version.
 - `install <name> -y` installs only a skill whose name matches exactly; otherwise it lists the candidates and exits 1.
 - **Republish:** push the SKILL.md change, then run the same `vskill submit` again. A changed SKILL.md is rescanned and published as a new version; an unchanged one reports the existing result. A rejected submission stays rejected until its SKILL.md changes.
 - `vskill outdated` reports a GitHub-sourced skill as outdated when its SKILL.md upstream differs from the installed one, the same check `vskill update` makes.
+- `vskill update` moves a skill to its newest approved version. When that version cannot be looked up, the entry fails with exit 1 and the installed copy stays; the branch is never read in its place.
 - `vskill update` leaves plugin installs as they are, in a project and with `--global`, and prints the `vskill install` command that refreshes each one.
 - Only a 404 from GitHub counts as "not there". After any other failed read (rate limit, outage, network) the install or update entry stops with exit 1 and writes nothing. Set `GITHUB_TOKEN` or run `vskill auth login` when the rate limit is the cause.
 - `vskill update` reads only the repository, branch or commit, and path in the lock. A skill moved or deleted upstream is reported with exit 1 and stays as it is; install it again from its new folder.
+- A file GitHub lists but does not serve, or serves with other content (a cut or empty `SKILL.md` included), fails the install. A folder over the install limits (1,000 files, 25 MB per file, 100 MB in all) installs in part only with your consent or `--allow-unverified`, and is never `VERIFIED`.
+- Reinstalling a plugin removes the files the last install wrote and the new version no longer has.
+- A lock entry names one source. Installing the same skill name from another repository for some agents leaves the entry to those agents and names the others.
 - A file listing GitHub cuts short, a name that matches several skills, and files or skills that would share one path on a case-insensitive disk are refused. The message gives the folder URL to install one skill.
 - `--agent` limits every install, marketplace plugins included, to the agents it names. An unknown agent exits 1 before anything is written.
 - Skill Studio installs `owner/repo/skill` under the same rules as the CLI. A skill that needs your consent is refused there with the terminal command to run. A skill copied from this machine is recorded as `UNSCANNED`.

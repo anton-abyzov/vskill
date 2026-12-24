@@ -16,7 +16,7 @@ import { getAgent } from "../agents/agents-registry.js";
 import { checkInstallSafety } from "../blocklist/blocklist.js";
 import { prepareGitHubSkillBundle } from "../commands/add-github-bundle.js";
 import { buildGitHubInstallLockEntry } from "../commands/add-lockfile.js";
-import { approvedCommitMissing, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
+import { approvedCommitMissing, approvedVersionUnknown, resolveDefaultPin, settleBundle, uncoveredCommit, withCoverage } from "../commands/install-trust.js";
 import { getBranchHeadSha, getDefaultBranch } from "../discovery/github-tree.js";
 import { textOnlyStandardBundle } from "../installer/bundle-files.js";
 import {
@@ -27,7 +27,7 @@ import {
   type MultiInstallResult,
 } from "../installer/multi-install.js";
 import { safeRepoPath, safeSegment } from "../installer/safe-segment.js";
-import { readTextOrAbsent } from "../lib/github-read.js";
+import { rawFileUrl, readTextOrAbsent } from "../lib/github-read.js";
 import { platformClean, platformSecurityVerdict } from "../lib/platform-security.js";
 import { isPrivateOrUnknownRepo, parseGitHubRepoRef } from "../lib/private-source.js";
 import { decideRegistryTier } from "../lib/registry-tier.js";
@@ -96,9 +96,8 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
 
   // One commit for SKILL.md, the bundle and the lock.
   const pin = await resolveDefaultPin(owner, repo, skillName, false);
-  if (pin.lookup && !pin.lookup.ok && pin.lookup.status !== 404) {
-    throw new Error(`Could not list the versions of ${name} on verified-skill.com. Nothing was installed; try again later.`);
-  }
+  const unknown = approvedVersionUnknown(owner, repo, skillName, false, pin);
+  if (unknown) throw new Error(`${unknown}. Nothing was installed; try again later.`);
   const selected = selectVersion(name, wanted, pin.lookup?.ok ? pin.lookup.versions : [], pin.approved);
   const branch = await getDefaultBranch(owner, repo);
   const asked = selected?.gitSha ?? branch;
@@ -106,10 +105,7 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
   if (!commit || !FULL_SHA.test(commit) || (selected && !commit.toLowerCase().startsWith(asked.toLowerCase()))) {
     throw new Error(`Could not resolve ${asked} of ${owner}/${repo} to a commit. Nothing was installed; try again later.`);
   }
-  const skillMd = await readTextOrAbsent(
-    `https://raw.githubusercontent.com/${owner}/${repo}/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`,
-    path,
-  );
+  const skillMd = await readTextOrAbsent(rawFileUrl(owner, repo, commit, path), path);
   if (skillMd === null) {
     throw new Error(selected ? approvedCommitMissing(owner, repo, selected, path) : `${path} is not in ${owner}/${repo}. Nothing was installed.`);
   }

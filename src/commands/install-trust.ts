@@ -24,6 +24,10 @@
 // (resolveEntryPin): the approved version's commit, unless the entry reads a
 // ref the user chose (`sourceRefExplicit`; for older entries, a recorded
 // branch other than the default branch).
+//
+// 1996: a lookup that failed is not "no approved version". `update` then
+// fails the entry, and `add` refuses to replace a copy recorded VERIFIED. A
+// first `add` reads the branch, as unverified content (settleBundle).
 // ---------------------------------------------------------------------------
 
 import {
@@ -39,9 +43,11 @@ import {
 } from "../lib/platform-security.js";
 import { latestApprovedVersion, lookupRegistryVersions, type RegistryLookup, type RegistryVersion } from "../lib/registry-version.js";
 import { getDefaultBranch } from "../discovery/github-tree.js";
+import { GitHubReadError } from "../lib/github-read.js";
+import { repoUnansweredReason } from "../lib/private-source.js";
 import { isGitTreeHash } from "../lib/git-object-hash.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
-import { dim, green } from "../utils/output.js";
+import { dim, green, yellow } from "../utils/output.js";
 import { skillFolderUrl } from "./name-collisions.js";
 import { bundleFacts, type BlockingFile, type BundleGateResult } from "./bundle-gate.js";
 
@@ -65,9 +71,45 @@ export async function resolveDefaultPin(
 }
 
 /**
+ * Why the approved version of a skill is not known: verified-skill.com did
+ * not answer (a 404 is an answer), or GitHub did not say whether the
+ * repository is public, so nobody was asked. Null when it is known, or when
+ * the repository is private.
+ */
+export function approvedVersionUnknown(
+  owner: string, repo: string, skillName: string, privateRepo: boolean, pin: DefaultPin,
+): string | null {
+  if (pin.lookup && !pin.lookup.ok && pin.lookup.status !== 404) {
+    const status = pin.lookup.status ? ` (HTTP ${pin.lookup.status})` : "";
+    return `Could not list the versions of ${owner}/${repo}/${skillName} on verified-skill.com${status}, so its approved version is unknown`;
+  }
+  const unanswered = privateRepo ? repoUnansweredReason(owner, repo) : null;
+  return unanswered && `${unanswered} and did not confirm that ${owner}/${repo} is public, so the approved version of ${skillName} is unknown`;
+}
+
+/**
+ * `add` with the approved version unknown: the refusal when that would
+ * replace a copy of this skill recorded VERIFIED, else null after saying that
+ * the branch is read.
+ */
+export function refuseOverVerified(
+  unknown: string | null, owner: string, repo: string, installed: Pick<SkillLockEntry, "tier" | "source"> | undefined,
+): string | null {
+  if (!unknown) return null;
+  const same = installed?.source?.toLowerCase() === `github:${owner}/${repo}`.toLowerCase();
+  if (same && APPROVED_TIERS.has(installed!.tier)) {
+    return `${unknown}. The installed copy is an approved one and was left as it is. Try again later, or give the GitHub URL of the skill's folder on a branch to take that branch as it is.`;
+  }
+  console.log(yellow(`  ${unknown}. Reading the branch as unverified content.`));
+  return null;
+}
+
+/**
  * True when a lock entry reads a ref the user chose. Entries written before
  * `sourceRefExplicit` existed count as explicit when their recorded branch is
- * not the repository's default branch (or the default branch is unknown).
+ * not the repository's default branch. "HEAD" is what an install records when
+ * GitHub did not name the default branch. Throws when GitHub does not name it
+ * now: a recorded default branch must not pass for the user's choice.
  */
 export async function entryHasExplicitRef(
   owner: string,
@@ -75,12 +117,10 @@ export async function entryHasExplicitRef(
   entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch">,
 ): Promise<boolean> {
   if (typeof entry.sourceRefExplicit === "boolean") return entry.sourceRefExplicit;
-  if (!entry.sourceBranch) return false;
-  try {
-    return entry.sourceBranch !== (await getDefaultBranch(owner, repo));
-  } catch {
-    return true;
-  }
+  if (!entry.sourceBranch || entry.sourceBranch === "HEAD") return false;
+  const defaultBranch = await getDefaultBranch(owner, repo);
+  if (defaultBranch === "HEAD") throw new GitHubReadError(`Could not read the default branch of ${owner}/${repo} from GitHub`);
+  return entry.sourceBranch !== defaultBranch;
 }
 
 export interface EntryPin extends DefaultPin {
@@ -93,17 +133,20 @@ export interface EntryPin extends DefaultPin {
  * rule as a default install: the newest approved version's commit, unless
  * the entry reads an explicit ref. The registry answer is kept for the
  * coverage check either way. Private and unconfirmed repositories never ask.
+ * Throws when the approved version is unknown (approvedVersionUnknown): the
+ * branch must not replace the installed copy because a lookup failed.
  */
 export async function resolveEntryPin(
   owner: string,
   repo: string,
   skillName: string,
-  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch">,
+  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch" | "sourcePrivate">,
   privateRepo: boolean,
 ): Promise<EntryPin> {
-  if (privateRepo) return { approved: null, explicit: false };
-  const pin = await resolveDefaultPin(owner, repo, skillName, false);
-  const explicit = await entryHasExplicitRef(owner, repo, entry);
+  const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
+  const explicit = privateRepo ? entry.sourceRefExplicit === true : await entryHasExplicitRef(owner, repo, entry);
+  const unknown = explicit || entry.sourcePrivate ? null : approvedVersionUnknown(owner, repo, skillName, privateRepo, pin);
+  if (unknown) throw new GitHubReadError(unknown);
   return { ...pin, approved: explicit ? null : pin.approved, explicit };
 }
 
@@ -144,6 +187,7 @@ export function withCoverage(verdict: PlatformVerdict, uncovered: string | null)
 
 /** Certification tiers the registry writes for a published (approved) version. */
 const APPROVED_TIERS: ReadonlySet<string> = new Set(["VERIFIED", "CERTIFIED"]);
+export const isApprovedTier = (tier: string | undefined): boolean => !!tier && APPROVED_TIERS.has(tier);
 
 /**
  * The registry version whose approved bundle hash is exactly this folder's

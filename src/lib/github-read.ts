@@ -66,9 +66,26 @@ export async function readTextOrAbsent(url: string, what: string): Promise<strin
   }
 }
 
+/** A repository path (or ref) as URL path segments: `#`, `?`, `%` and spaces are encoded. */
+function urlPath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+/** The raw URL of one file at `ref`. */
+export function rawFileUrl(owner: string, repo: string, ref: string, path: string): string {
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${urlPath(ref)}/${urlPath(path)}`;
+}
+
+/** The Contents API URL of a file or folder, at `ref` when given. */
+export function contentsApiUrl(owner: string, repo: string, path: string, ref?: string): string {
+  return `https://api.github.com/repos/${owner}/${repo}/contents/${urlPath(path)}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
+}
+
 export interface GitHubFolderEntry {
   name: string;
   type: string;
+  /** Git object id: the blob id of a file. */
+  sha?: string;
 }
 
 /** The Contents API lists at most this many entries of a folder and does not say when it left some out. */

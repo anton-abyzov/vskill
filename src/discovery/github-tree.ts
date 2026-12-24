@@ -5,8 +5,8 @@
 import { yellow } from "../utils/output.js";
 import { unsafeSegment } from "../installer/safe-segment.js";
 import { createGitHubFetch, githubFetch } from "../lib/github-fetch.js";
-import { GitHubReadError, gitHubReadError } from "../lib/github-read.js";
-import { recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
+import { GitHubReadError, gitHubReadError, rawFileUrl } from "../lib/github-read.js";
+import { getRepoVisibility, recordRepoVisibility, recordRepoVisibilityFailure } from "../lib/repo-visibility.js";
 
 // ---- Rate-limit warning (deduplicated per CLI invocation) -----------------
 
@@ -196,6 +196,8 @@ function fetchRepoMeta(owner: string, repo: string, options?: GitHubDiscoveryOpt
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { default_branch?: string; private?: boolean; visibility?: string };
         recordRepoVisibility(owner, repo, data);
+        // 1996: a record that does not say whether the repo is public is no answer.
+        if (getRepoVisibility(`${owner}/${repo}`) === "unknown") recordRepoVisibilityFailure(owner, repo, "unavailable");
         return { status: res.status, defaultBranch: data.default_branch || undefined };
       }
       // 404 means private (or gone) and stays unknown. A rate limit or an
@@ -205,6 +207,9 @@ function fetchRepoMeta(owner: string, repo: string, options?: GitHubDiscoveryOpt
         recordRepoVisibilityFailure(owner, repo, "rate_limited");
       } else if (classifyGitHubFailure(res).code === "transient") {
         recordRepoVisibilityFailure(owner, repo, "unavailable");
+      } else if (res.status !== 404) {
+        // 1996: a refusal does not say the repo is private or gone.
+        recordRepoVisibilityFailure(owner, repo, "refused");
       }
       return { status: res.status };
     } catch {
@@ -423,7 +428,7 @@ export async function discoverSkillsDetailed(
   options?: GitHubDiscoveryOptions,
 ): Promise<GitHubDiscoveryResult> {
   const branch = options?.ref || (await getDefaultBranch(owner, repo, options));
-  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
+  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
 
   let tree: Array<{ path: string; type: string }>;
   try {
@@ -492,7 +497,7 @@ export async function discoverSkillsDetailed(
       add({
         name: repo,
         path: "SKILL.md",
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/SKILL.md`,
+        rawUrl: rawFileUrl(owner, repo, branch, "SKILL.md"),
       });
       continue;
     }
@@ -505,7 +510,7 @@ export async function discoverSkillsDetailed(
       add({
         name: skillName,
         path: entry.path,
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
       });
       continue;
     }
@@ -523,7 +528,7 @@ export async function discoverSkillsDetailed(
       add({
         name: skillName,
         path: entry.path,
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
       });
       continue;
     }
@@ -538,7 +543,7 @@ export async function discoverSkillsDetailed(
       add({
         name: skillName,
         path: entry.path,
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`,
+        rawUrl: rawFileUrl(owner, repo, branch, entry.path),
       });
       continue;
     }
@@ -553,7 +558,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
     }
 
     // {name}/agents/*.md — agent files for root-level skill directories
@@ -566,7 +571,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
       continue;
     }
 
@@ -582,7 +587,7 @@ export async function discoverSkillsDetailed(
         map = {};
         agentFilesBySkill.set(skillName, map);
       }
-      map[`agents/${agentFilename}`] = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.path}`;
+      map[`agents/${agentFilename}`] = rawFileUrl(owner, repo, branch, entry.path);
     }
   }
 

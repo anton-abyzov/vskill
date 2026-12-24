@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 import {
+  assertListedSkillMd,
   bundleTreeHash,
   treeHashGap,
   fetchGitHubSkillBundle,
@@ -87,9 +88,10 @@ export type PreparedBundle =
 
 /**
  * Download the skill folder and scan it together with its SKILL.md. A failed
- * download or listing, an unsafe path, a case collision or a blocking finding
- * comes back as `ok: false`; a truncated or over-limit folder comes back degraded with a
- * warning printed. Agent rules files are dropped from the returned bundle.
+ * download or listing, a SKILL.md that is empty or not the listed one, an
+ * unsafe path, a case collision or a blocking finding comes back as
+ * `ok: false`; an over-limit folder comes back degraded with a warning
+ * printed, no tree hash and never inert, so it needs --allow-unverified. Agent rules files are dropped from the returned bundle.
  */
 export async function prepareGitHubSkillBundle(
   args: FetchSkillBundleArgs & {
@@ -103,6 +105,7 @@ export async function prepareGitHubSkillBundle(
   let bundle: GitHubSkillBundle;
   try {
     bundle = await fetchGitHubSkillBundle(args);
+    if (args.skillMd !== undefined) assertListedSkillMd(bundle, args.skillMd);
     // 1996: a path the installer would refuse fails here, before any write.
     assertBundlePaths(bundle.files, { anyPath: true });
   } catch (err) {
@@ -134,6 +137,7 @@ export async function prepareGitHubSkillBundle(
 
   const scanned = args.skillMd !== undefined ? { "SKILL.md": args.skillMd, ...bundle.files } : bundle.files;
   const gate = gateBundle(scanned, { force: args.force, executables: bundle.executables });
+  if (bundle.degraded) gate.notInert = [...(gate.notInert ?? []), `files that were not read (${bundle.degraded})`];
   const refusal = reportBundleGate(gate, args.label ?? (args.skillMdPath.replace(/\/?SKILL\.md$/, "") || args.repo));
   if (refusal) return { ok: false, verdict: "FAIL", message: refusal };
 

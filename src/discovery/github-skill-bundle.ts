@@ -15,7 +15,8 @@
 // a failed download. 1996: so are a truncated listing and a folder that is not
 // at that ref: what the skill holds is then unknown. When the folder breaks a
 // size limit, it degrades to the pre-0894 shape — SKILL.md plus the
-// standard folders, capped — and says so in `degraded`. A download that fails
+// standard folders, capped — and says so in `degraded`; such an install has
+// no tree SHA, because most of the folder was neither read nor installed. A download that fails
 // mid-bundle is a hard error: an install never proceeds half-copied.
 //
 // The same listing carries the folder's Git tree SHA and each file's blob id.
@@ -23,9 +24,8 @@
 // when the files were read at a commit and every installed file matched a
 // blob id listed at that commit. It is the tree the platform hashes (its
 // bundle hash): the skill folder, or the commit's root tree for a skill at
-// the repository root. A degraded install (over a limit) still
-// reports the folder's tree, read from the Git trees API, not
-// from file contents: the installed files are then a subset of that tree.
+// the repository root. A file, or a SKILL.md (assertListedSkillMd), whose
+// bytes are not the listed blob is a failed download.
 // When no tree SHA can be given, `treeShaGap` says why (see treeHashGap).
 // ---------------------------------------------------------------------------
 
@@ -86,8 +86,8 @@ export interface GitHubSkillBundle {
    * Git tree SHA the platform's bundle hash names, when `ref` was a commit
    * SHA and every downloaded file matched a blob id listed at that commit:
    * the skill folder's tree, or the commit's root tree for a skill at the
-   * repository root (whose installed files are then a subset of it, as for a
-   * degraded bundle). Absent for a branch ref or when a file did not match.
+   * repository root (whose installed files are then a subset of it). Absent
+   * for a branch ref, a degraded bundle, or a file listed without a blob id.
    */
   treeSha?: string;
   /** Blob id of the folder's SKILL.md in that listing. */
@@ -309,11 +309,9 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
     } else {
       // A skill at the repository root bundles the repository: the platform
       // hashes the commit's root tree. One non-recursive listing reads it.
-      if (isFullSha(ref)) {
-        const root = await listTree(fetchImpl, owner, repo, ref, "", false).catch(() => null);
-        folderTreeSha = root?.sha;
-        skillMdBlobSha = root?.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
-      }
+      const root = await listTree(fetchImpl, owner, repo, ref, "", false);
+      folderTreeSha = root?.sha;
+      skillMdBlobSha = root?.entries.find((e) => e.path === "SKILL.md" && e.type === "blob")?.sha;
       for (const dir of standardDirs) {
         const listing = await listTree(fetchImpl, owner, repo, ref, dir);
         if (listing) collectBlobs(listing.entries, dir, blobs, skipped);
@@ -337,7 +335,7 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   const files: Record<string, SkillBundleContent> = {};
   const failures: string[] = [];
   let totalBytes = 0;
-  // Every file has a blob id in the listing and its bytes match it.
+  // Every file has a blob id in the listing (one that does not match it fails).
   let blobsMatch = true;
   const refPath = encodePath(ref);
   const prefix = skillDir ? `${skillDir}/` : "";
@@ -371,7 +369,11 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
       return;
     }
     // Checked on the bytes Git stores (an LFS pointer, not the media object).
-    if (!b.sha || gitBlobSha(bytes) !== b.sha.toLowerCase()) blobsMatch = false;
+    if (!isFullSha(b.sha)) blobsMatch = false;
+    else if (gitBlobSha(bytes) !== b.sha.toLowerCase()) {
+      failures.push(`${b.path} (not the file GitHub lists: its blob id differs)`);
+      return;
+    }
     // Git LFS: the blob is a ~130-byte pointer; the real object lives on the media host.
     const pointer = parseLfsPointer(bytes);
     if (pointer) {
@@ -416,17 +418,27 @@ export async function fetchGitHubSkillBundle(args: FetchSkillBundleArgs): Promis
   const fileList = ["SKILL.md", ...Object.keys(files)].sort();
   const bundle: GitHubSkillBundle = { files, executables, fileList, skipped, totalBytes };
   if (degraded) bundle.degraded = degraded;
-  if (!isFullSha(ref)) {
+  if (isFullSha(skillMdBlobSha)) bundle.skillMdBlobSha = skillMdBlobSha.toLowerCase();
+  if (degraded) {
+    bundle.treeShaGap = "the folder is over an install limit, so only part of it was read";
+  } else if (!isFullSha(ref)) {
     bundle.treeShaGap = `the files were read from ${ref}, a branch or tag, not a commit`;
   } else if (!blobsMatch) {
-    bundle.treeShaGap = "a downloaded file did not match the blob id GitHub listed for it";
+    bundle.treeShaGap = "GitHub listed a file without a blob id";
   } else if (!isFullSha(folderTreeSha)) {
     bundle.treeShaGap = `GitHub did not return the ${skillDir ? "folder's" : "repository's root"} tree at that commit`;
   } else {
     bundle.treeSha = folderTreeSha.toLowerCase();
-    if (isFullSha(skillMdBlobSha)) bundle.skillMdBlobSha = skillMdBlobSha.toLowerCase();
   }
   return bundle;
+}
+
+/** Throws SkillBundleError when `skillMd` is empty or not the SKILL.md GitHub lists for the folder. */
+export function assertListedSkillMd(bundle: Pick<GitHubSkillBundle, "skillMdBlobSha">, skillMd: string): void {
+  if (skillMd.trim() === "") throw new SkillBundleError("SKILL.md is empty. Nothing was installed.");
+  if (bundle.skillMdBlobSha && gitBlobSha(skillMd) !== bundle.skillMdBlobSha) {
+    throw new SkillBundleError("The SKILL.md that was downloaded is not the one GitHub lists for the folder. Nothing was installed.");
+  }
 }
 
 /**

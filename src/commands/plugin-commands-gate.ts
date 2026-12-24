@@ -7,7 +7,7 @@
 // AGENTS.md, ...) in commands/ are reported and never written.
 // ---------------------------------------------------------------------------
 
-import { isAgentRulesFile } from "../scanner/index.js";
+import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import type { UnverifiedBundleFacts } from "../lib/platform-security.js";
 import { bundleFacts, gateBundle, reportBundleGate, type BlockingFile } from "./bundle-gate.js";
 

@@ -3,22 +3,26 @@
 // with no question when no verified-skill.com verdict covers its exact Git
 // tree (commands/bundle-gate.ts bundleFacts, lib/platform-security.ts).
 //
-// Two rounds of working out which file a skill's instructions run were each
-// beaten (a period after a backtick, `cat f | sh`, a path built from
-// variables, fence lines inside a comment). So the silent path no longer
-// depends on that parse. A bundle is inert only when all of these hold:
+// Every round of working out which file a skill's instructions run was
+// beaten by another way to write the same command. So whether a bundle may
+// install silently is decided from file names and bytes alone, never from
+// what SKILL.md says about a file. A bundle is inert only when all of these
+// hold:
 //
-//   (a) every file has an inert type: markdown, well-formed media and fonts,
-//       a licence file, or a data file (valid JSON, YAML, TOML, .gitignore,
-//       CODEOWNERS) with no code-rule finding when scanned as code. Media is
+//   (a) every file is a markdown text by extension (.md, .mdx, .markdown)
+//       or well-formed media (inertFileType, notInertByType). Media is
 //       well formed only when its magic number matches its extension and no
 //       byte follows its end marker (PNG IEND, JPEG EOI, GIF trailer, the
 //       RIFF length, and so on; mediaNotInert below); a format whose end
 //       cannot be checked is not inert, nor is a PNG with a compressed
 //       text chunk, nor media whose printable text runs have a HIGH or
 //       CRITICAL finding (mediaTextRuns). An SVG is inert only without a
-//       script, event handler, foreignObject or javascript:/data: link. Any
-//       other file (.txt, .dat, .cfg, no extension, a script) is not inert;
+//       script, event handler, foreignObject, internal DTD subset or
+//       javascript:/vbscript:/data: link. Every other file is not inert:
+//       LICENSE, NOTICE and any name without an extension, .txt, JSON,
+//       YAML, TOML and other data or config, and every script. This rule
+//       alone keeps every byte that is not markdown or media off the
+//       silent path; the checks below can only add reasons, never grant;
 //   (b) no file of any kind has a HIGH or CRITICAL finding, including one in
 //       a markdown code block (bundle-gate.ts sends them all to review; the
 //       info downgrade inside fences applies to the score and listing only);
@@ -32,25 +36,28 @@
 //       interpreter runs, pipes and redirects into a shell, source,
 //       chmod +x, ./path and eval of a file read count unless their target
 //       is positively not a bundle file (a URL, a package name, a path no
-//       bundle file ends with). Execution config (hooks.json, .mcp.json,
-//       settings.json, a plugin.json with hooks or servers) is never inert;
+//       bundle file ends with). These are extra reasons only: with (a) in
+//       place, none of them is what keeps a shipped script off the silent
+//       path;
 //   plus the structural facts bundle-gate.ts checks (no script by name or
 //   sniff, no executable bit, no unresolved directive, no node_modules,
 //   archive or agent rules file). When several skills install together
 //   (plugins, marketplaces, discovery), a reference from one into a sibling
 //   makes both not inert, and the siblings are scanned as one bundle for
 //   hard-fail findings (commands/sibling-gate.ts).
-// script-kind.ts still adds findings and marks scripts; it can only take
-// inertness away, never grant it.
+// script-kind.ts, (b), (c) and the sibling check can only take inertness
+// away, never grant it.
 //
 // Residual, kept on purpose and pinned by tests: a markdown-only bundle
 // whose prose or fenced text tells the agent to fetch or write code and run
 // it (`npx -y <package>`, `curl <url> | sh`, "save this block as x.sh and
 // run it") ships nothing executable. With a HIGH or CRITICAL finding that is
 // a review finding (b); without one it installs, and is left to the
-// platform judge. Data hidden inside compressed or pixel data of a media
-// file, or encoded in its text, is the same residual: it needs prose
-// telling the agent to extract, decode and run it.
+// platform judge. A script kept inside a .md file and run because the prose
+// says so is the same residual: (c) and the sniff catch some such cases,
+// but no new prose rule is added for it. Data hidden inside compressed or
+// pixel data of a media file, or encoded in its text, is the same residual:
+// it needs prose telling the agent to extract, decode and run it.
 //
 // Keep this module free of imports and Node APIs so vskill-platform can
 // share it; its copy there predates the round 7 media and run-command rules.
@@ -58,42 +65,33 @@
 
 const MARKDOWN = /\.(?:md|markdown|mdx)$/i;
 const MEDIA = /\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|heic|svg|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf)$/i;
-const LICENCE = /^[\w-]*(?:licen[cs]e|copying|notice|authors|patents)[\w-]*(?:\.(?:md|txt|rst))?$/i;
-const DATA_EXTENSION = /\.(?:json|ya?ml|toml)$/i;
-const DATA_NAMES = /^(?:\.gitignore|\.gitkeep|\.gitattributes|codeowners|[\w.-]*\.approvers)$/i;
-/** Files an agent host runs from: hooks, MCP servers, settings. Never inert. */
-const EXECUTION_CONFIG = /^(?:hooks\.json|\.?mcp\.json|settings(?:\.local)?\.json)$/i;
-const EXECUTION_KEYS = ["hooks", "mcpServers", "lspServers", "commands", "statusLine"];
 
-export type InertFileType = "markdown" | "media" | "licence" | "data";
+export type InertFileType = "markdown" | "media";
 
 /**
- * The inert type of a bundle file, or null. `text` is the file's text, or
- * null for bytes: a binary file is inert only as well-formed media
- * (mediaNotInert), so pass its `bytes`. JSON must parse. A data file is
- * inert only when it also has no code-rule finding, which the caller checks
- * (it needs the scanner).
+ * The inert type of a bundle file, or null: the allowlist (a) in the header.
+ * `content` is the file's text, or its bytes when it is not UTF-8 text. A
+ * markdown name is inert only as text; a media name only as media that
+ * passes mediaNotInert. Every other name is null, whatever its content:
+ * this decision reads only the name and the bytes, never another file.
  */
-export function inertFileType(path: string, text: string | null, bytes?: Uint8Array): InertFileType | null {
+export function inertFileType(path: string, content: string | Uint8Array | null): InertFileType | null {
   const base = path.split(/\/|!\//).pop() ?? path;
-  if (MEDIA.test(base)) return mediaNotInert(path, text ?? bytes ?? null) === null ? "media" : null;
-  if (text === null) return null;
-  if (MARKDOWN.test(base)) return "markdown";
-  if (LICENCE.test(base)) return "licence";
-  if (DATA_NAMES.test(base)) return "data";
-  if (EXECUTION_CONFIG.test(base)) return null;
-  if (DATA_EXTENSION.test(base)) {
-    if (/\.json$/i.test(base)) {
-      try {
-        const value: unknown = JSON.parse(text);
-        if (value && typeof value === "object" && EXECUTION_KEYS.some((k) => k in (value as Record<string, unknown>))) return null;
-      } catch {
-        return null;
-      }
-    }
-    return "data";
-  }
+  if (MEDIA.test(base)) return mediaNotInert(path, content) === null ? "media" : null;
+  if (MARKDOWN.test(base)) return typeof content === "string" ? "markdown" : null;
   return null;
+}
+
+/**
+ * Why one bundle file keeps the bundle from being inert by name and bytes
+ * alone, or null when it is a markdown text or well-formed media. The
+ * caller adds the checks that need the scanner (media text, findings).
+ */
+export function notInertByType(path: string, content: string | Uint8Array | null): string | null {
+  const base = path.split(/\/|!\//).pop() ?? path;
+  if (MEDIA.test(base)) return mediaNotInert(path, content);
+  if (MARKDOWN.test(base)) return typeof content === "string" ? null : "markdown name on a file that is not text";
+  return "not markdown or media";
 }
 
 // ---- Media ---------------------------------------------------------------------------

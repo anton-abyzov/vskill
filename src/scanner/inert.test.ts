@@ -1,26 +1,31 @@
 // scanner/inert.ts: inert file types and execution verbs that may run a
 // bundle file (1996, round 6). Everything is plain text; nothing is run.
 import { describe, expect, it } from "vitest";
-import { executionHits, inertFileType, mediaNotInert, mediaTextRuns, svgIsInert } from "./inert.js";
+import { executionHits, inertFileType, mediaNotInert, mediaTextRuns, notInertByType, svgIsInert } from "./inert.js";
 
 describe("inertFileType", () => {
   it.each([
     ["SKILL.md", "# x", "markdown"],
     ["references/api.mdx", "# x", "markdown"],
-    ["LICENSE", "MIT", "licence"],
-    ["UPSTREAM-LICENSE.txt", "MIT", "licence"],
+    ["guide.markdown", "# x", "markdown"],
     ["NOTICE.md", "x", "markdown"],
-    ["agents/openai.yaml", "a: 1", "data"],
-    ["evals/evals.json", "{\"a\": 1}", "data"],
-    ["pyproject.toml", "[x]", "data"],
-    [".gitignore", "dist/", "data"],
-    [".vercel.approvers", "@team", "data"],
   ] as const)("%s is %s", (path, text, type) => {
     expect(inertFileType(path, text)).toBe(type);
   });
 
+  // Only markdown text and well-formed media are inert; the name and bytes
+  // decide, never what another file says about this one.
   it.each([
-    ["references/setup.txt", "console.log(1)"],
+    ["LICENSE", "MIT"],
+    ["NOTICE", "x"],
+    ["COPYING", "x"],
+    ["UPSTREAM-LICENSE.txt", "MIT"],
+    ["agents/openai.yaml", "a: 1"],
+    ["evals/evals.json", "{\"a\": 1}"],
+    ["pyproject.toml", "[x]"],
+    [".gitignore", "dist/"],
+    [".vercel.approvers", "@team"],
+    ["references/setup.txt", "plain words"],
     ["lib/check.dat", "x"],
     ["bin/tool", "x"],
     ["notes.rst", "x"],
@@ -29,8 +34,14 @@ describe("inertFileType", () => {
     ["lib/blob.bin", null],
     ["assets/logo.png", null],
     ["assets/logo.png", "echo not an image"],
+    ["docs/readme.md", null],
   ] as const)("%s is not an inert type", (path, text) => {
     expect(inertFileType(path, text)).toBeNull();
+    expect(notInertByType(path, text)).not.toBeNull();
+  });
+
+  it("a markdown name on bytes is not inert", () => {
+    expect(inertFileType("docs/readme.md", Uint8Array.from([0x23, 0x20, 0x78]))).toBeNull();
   });
 });
 
@@ -61,7 +72,7 @@ describe("mediaNotInert", () => {
 
   it("a well-formed PNG or WOFF2 is inert media", () => {
     expect(mediaNotInert("assets/logo.png", png)).toBeNull();
-    expect(inertFileType("assets/logo.png", null, png)).toBe("media");
+    expect(inertFileType("assets/logo.png", png)).toBe("media");
     expect(mediaNotInert("fonts/a.woff2", woff2)).toBeNull();
   });
 

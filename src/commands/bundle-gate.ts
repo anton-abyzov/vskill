@@ -16,10 +16,13 @@
 //     goes through the unverified decision (install-trust.ts settleBundle).
 //   - listed: MEDIUM or lower findings. Printed, never refused.
 // Without a verdict for the exact tree, only a positively inert bundle
-// installs with no question (scanner/inert.ts, bundleFacts below): inert
-// file types only, no review finding, no text that runs a bundle file or a
-// variable path, no script by name or sniff (scanner/script-kind.ts), no
-// executable bit and no directive whose target the bundle does not ship.
+// installs with no question (scanner/inert.ts, bundleFacts below): every
+// file markdown text or well-formed media by name and bytes (typeReasons,
+// checked over every file handed to the gate), no review finding, no
+// script by name or sniff (scanner/script-kind.ts), no executable bit and
+// no directive whose target the bundle does not ship. Text that runs a
+// bundle file or a variable path is an extra reason, never the only one
+// keeping a non-markdown file off the silent path.
 // Agent rules files (CLAUDE.md, AGENTS.md, .cursorrules, ...) are reported
 // and never installed; a file flagged only for being one does not block.
 //
@@ -30,7 +33,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
-import { executionHits, inertFileType, MEDIA_TEXT_SCAN_MAX, mediaNotInert, mediaTextRuns } from "../scanner/inert.js";
+import { executionHits, MEDIA_TEXT_SCAN_MAX, mediaTextRuns, notInertByType } from "../scanner/inert.js";
 import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
 import { ADVISORY_IDS, isHardFailFinding } from "../scanner/judge-guard.js";
 import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
@@ -57,10 +60,15 @@ export interface BundleGateResult {
   /** Files with findings that never refuse an install (medium or lower). */
   listed: BlockingFile[];
   /**
-   * Why the bundle is not positively inert, apart from findings and the
-   * structural facts bundleFacts checks: a file type that is not inert, a
-   * data file with code-rule findings, a text that runs a bundle file or a
-   * variable path (scanner/inert.ts).
+   * Every file handed to the gate that is not markdown text or well-formed
+   * media, with why (scanner/inert.ts notInertByType). Read from names and
+   * bytes only. bundleFacts treats a gate without this list as not inert.
+   */
+  typeReasons: string[];
+  /**
+   * Extra reasons the bundle is not positively inert: media text with a
+   * finding, a text that runs a bundle file or a variable path
+   * (scanner/inert.ts), a sibling reference (sibling-gate.ts).
    */
   notInert?: string[];
   /** True when blocking findings were overridden with --force. */
@@ -123,13 +131,6 @@ export function commandReviewFindings(content: string): string[] {
   return describeFindings(findings);
 }
 
-/** Rule ids a data file raises when scanned as code (any finding above info, prompt rules aside). */
-function dataFileCodeHits(path: string, text: string): string[] {
-  return runTier1Scan(text, { path, kind: "code" }).findings
-    .filter((f) => f.severity !== "info" && f.category !== "prompt-injection")
-    .map((f) => f.patternId);
-}
-
 /** LC-004 (opaque literal) skips image, font and PDF data by design: embedded metadata blobs and signatures are base64. */
 const MEDIA_TEXT_SKIP_IDS: ReadonlySet<string> = new Set(["LC-004"]);
 
@@ -151,39 +152,38 @@ function mediaTextNotInert(path: string, bytes: Uint8Array): string | null {
   return `media file carries text that matches a scan rule: ${[...new Set(hits.map((f) => f.patternId))].slice(0, 3).join(", ")}`;
 }
 
-/** Why the bundle is not inert, beyond findings and structural facts (scanner/inert.ts). */
+/** Why each file is not inert by name and bytes alone (scanner/inert.ts notInertByType). */
+export function fileTypeReasons(files: BundleFiles): string[] {
+  const reasons: string[] = [];
+  for (const [p, c] of Object.entries(files)) {
+    const path = normalizeBundlePath(p);
+    const why = notInertByType(path, c ?? null);
+    if (why) reasons.push(`${path} (${why})`);
+  }
+  return reasons;
+}
+
+/**
+ * Extra reasons the bundle is not inert (scanner/inert.ts): text in
+ * well-formed media with a finding, and text that runs a bundle file or a
+ * variable path. Neither is needed to keep a non-markdown file off the
+ * silent path; fileTypeReasons does that.
+ */
 function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
   const reasons: string[] = [];
-  const text = new Map(Object.entries(files).map(([p, c]) => [normalizeBundlePath(p), typeof c === "string" ? c.replace(/^\uFEFF/, "") : null]));
   const raw = new Map(Object.entries(files).map(([p, c]) => [normalizeBundlePath(p), c]));
   const paths = scan.files.map((f) => f.path);
   for (const file of scan.files) {
-    const segments = file.path.split(/\/|!\//);
-    const base = segments[segments.length - 1].toLowerCase();
-    // bundleFacts names these itself.
-    if (file.path.includes("!/") || segments.includes("node_modules") || isAgentRulesFile(file.path) ||
-      SCRIPT_LIKE.test(file.path) || SCRIPT_LIKE_NAMES.has(base)) continue;
-    const body = text.get(file.path) ?? null;
-    // Media is inert only when well formed: SVG without active content,
-    // other formats ending exactly where their structure ends.
     const content = raw.get(file.path);
-    const media = mediaNotInert(file.path, content ?? null) ?? (content instanceof Uint8Array ? mediaTextNotInert(file.path, content) : null);
-    if (media) {
-      reasons.push(`${file.path} (${media})`);
+    if (content instanceof Uint8Array) {
+      if (notInertByType(file.path, content) === null) {
+        const media = mediaTextNotInert(file.path, content);
+        if (media) reasons.push(`${file.path} (${media})`);
+      }
       continue;
     }
-    const type = file.kind === "code"
-      ? null
-      : inertFileType(file.path, file.kind === "binary" ? null : body, content instanceof Uint8Array ? content : undefined);
-    if (type === null) {
-      // Scripts and binaries are named by bundleFacts; this is any other file type.
-      if (file.kind !== "code" && file.kind !== "binary") reasons.push(`${file.path} (not an inert file type)`);
-    } else if (type === "data" && body !== null) {
-      const ids = dataFileCodeHits(file.path, body);
-      if (ids.length > 0) reasons.push(`${file.path} (data file with code findings: ${[...new Set(ids)].slice(0, 3).join(", ")})`);
-    }
-    if (file.kind === "code" || body === null) continue;
-    for (const hit of executionHits(body, paths, file.path).slice(0, 2)) {
+    if (typeof content !== "string" || file.kind === "code") continue;
+    for (const hit of executionHits(content.replace(/^\uFEFF/, ""), paths, file.path).slice(0, 2)) {
       reasons.push(`${file.path}:${hit.line} (${hit.verb}: ${hit.target})`);
     }
   }
@@ -215,6 +215,7 @@ export function gateBundle(files: BundleFiles, opts: BundleGateOptions = {}): Bu
     blocking,
     review,
     listed,
+    typeReasons: fileTypeReasons(files),
     notInert: notInertReasons(files, scan),
     forced,
     agentRulesFiles,
@@ -234,12 +235,12 @@ const SCRIPT_LIKE_NAMES = new Set(["makefile", "dockerfile", "justfile", "rakefi
 /**
  * What the local scan can say about a bundle when the platform has no
  * verdict for its exact tree. `docsOnly` holds when the bundle is
- * positively inert in shape (scanner/inert.ts): every file has an inert
- * type (markdown, plain media, a licence, a data file without code
- * findings), no file is run or loaded by another or reads as code, no text
- * runs a bundle file or a variable path, nothing has the executable bit, no
- * directive runs something the bundle does not ship, and there is no
- * node_modules folder, archive or agent rules file. `clean` holds when no
+ * positively inert in shape (scanner/inert.ts): every file is markdown
+ * text or well-formed media by name and bytes, no file reads as code,
+ * nothing has the executable bit, no directive runs something the bundle
+ * does not ship, there is no node_modules folder, archive or agent rules
+ * file, and no extra reason applies (text that runs a bundle file, media
+ * text with a finding, a sibling reference). `clean` holds when no
  * directive target is missing, no file has a blocking or review finding
  * (any HIGH or CRITICAL) and nothing was forced past the gate; listed
  * findings (medium or lower) do not count. Both together are the only
@@ -287,6 +288,13 @@ export function bundleFacts(gate: BundleGateResult, executables: readonly string
       clean = false;
       if (!why) reasons.push(`${path} (scan findings)`);
     }
+  }
+  // The type allowlist, over every file the gate was handed. A gate that
+  // did not record it is not inert.
+  const named = new Set(reasons.map((r) => r.replace(/ \(.*$/, "")));
+  for (const why of gate.typeReasons ?? ["bundle (file types were not checked)"]) {
+    docsOnly = false;
+    if (!named.has(why.replace(/ \(.*$/, ""))) reasons.push(why);
   }
   for (const why of gate.notInert ?? []) {
     docsOnly = false;

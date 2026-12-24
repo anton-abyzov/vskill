@@ -4,7 +4,6 @@
 
 import {
   mkdirSync,
-  writeFileSync,
   readFileSync,
   existsSync,
   copyFileSync,
@@ -13,7 +12,6 @@ import {
   readdirSync,
   rmSync,
   lstatSync,
-  unlinkSync,
 } from "node:fs";
 import { join, resolve, basename } from "node:path";
 import os from "node:os";
@@ -34,7 +32,7 @@ import {
   type BundleGateResult,
 } from "./bundle-gate.js";
 import { computeBundleSha } from "../lockfile/bundle-hash.js";
-import { writeAgentFiles } from "../installer/canonical.js";
+import { prepareSkillDirectory, writeAgentFiles } from "../installer/canonical.js";
 import type { GitHubSkillBundle } from "../discovery/github-skill-bundle.js";
 import { printDeprecationsIn, printPluginDirDeprecations } from "../lib/deprecation.js";
 import { runTier1Scan } from "../scanner/index.js";
@@ -60,6 +58,7 @@ import {
 import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
 import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
+import { writeFileInside } from "../installer/real-dirs.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
@@ -735,7 +734,7 @@ async function installMarketplaceRepo(
         // untouched (no-touch principle).
         const processedContent = flat ? ensureFrontmatter(content, name) : ensureFrontmatter(content, name, true);
         for (const baseDir of uniqueInstallBases(opts, agents)) {
-          writePluginSkill(childPath(baseDir, name, "skill folder"), processedContent, bundle);
+          writePluginSkill(baseDir, childPath(baseDir, name, "skill folder"), processedContent, bundle);
         }
         installedSkillNames.push(name);
         pluginSkillContents.set(plugin.name, [...(pluginSkillContents.get(plugin.name) ?? []), { name, content }]);
@@ -1645,7 +1644,7 @@ async function installPluginDir(
         rmSync(cacheDir, { recursive: true, force: true });
       }
       // Exactly the files the gate scanned, from the bytes it scanned.
-      writePluginFiltered(localBundle.files, cacheDir, { sourceName: basename(pluginDir), executables: localBundle.executables });
+      writePluginFiltered(localBundle.files, cacheDir, { sourceName: basename(pluginDir), executables: localBundle.executables, root: base });
       ensureSkillMdNaming(cacheDir, { caseOnly: true });
       fixHookPermissions(cacheDir);
       locations.push(`${agent.displayName}: ${cacheDir}`);
@@ -2139,23 +2138,24 @@ function pluginBundleSha(skills: Array<{ name: string; bundle?: { bundleSha: str
 }
 
 /**
- * Write one plugin skill into skillDir: SKILL.md, then its bundled files.
- * A symlink left at skillDir by an older install is replaced by a real
- * folder (unlinking never touches the link's target), so nothing is written
- * through it. previousFiles are this skill's files from the last install;
- * those the new bundle no longer has are removed.
+ * Write one plugin skill into skillDir inside the skills folder root:
+ * SKILL.md, then its bundled files. A linked folder between root and
+ * skillDir is refused; a symlink left at skillDir by an older install is
+ * replaced by a real folder (unlinking never touches the link's target), so
+ * nothing is written through it. previousFiles are this skill's files from
+ * the last install; those the new bundle no longer has are removed.
  */
 function writePluginSkill(
+  root: string,
   skillDir: string,
   skillMd: string,
-  bundle: GitHubSkillBundle | undefined,
+  bundle?: GitHubSkillBundle,
   previousFiles?: readonly string[],
 ): void {
-  try {
-    if (lstatSync(skillDir).isSymbolicLink()) unlinkSync(skillDir);
-  } catch { /* nothing there yet */ }
-  mkdirSync(skillDir, { recursive: true });
-  writeFileSync(join(skillDir, "SKILL.md"), skillMd, "utf-8");
+  const inside = resolve(skillDir) !== resolve(root);
+  if (inside) prepareSkillDirectory(skillDir, root);
+  else mkdirSync(skillDir, { recursive: true });
+  writeFileInside(skillDir, join(skillDir, "SKILL.md"), skillMd, "utf-8");
   // Before the bundle: a bundled folder named after the skill is not stale nesting.
   cleanStaleNesting(skillDir);
   if (!bundle) return;
@@ -2164,6 +2164,7 @@ function writePluginSkill(
     executables: new Set(bundle.executables),
     anyPath: true,
     previousFiles,
+    ...(inside ? { root } : {}),
   });
 }
 
@@ -2490,6 +2491,7 @@ async function installRepoPlugin(
           ? plugDir
           : childPath(plugDir, skill.name, "skill folder");
         writePluginSkill(
+          baseDir,
           skillDir,
           ensureFrontmatter(skill.content, skill.name, true),
           skill.bundle,
@@ -2498,8 +2500,7 @@ async function installRepoPlugin(
       }
       // Commands: {agent-dir}/{plugin-name}/{command-name}.md (never an agent rules file)
       for (const cmd of commandGate.installable) {
-        mkdirSync(plugDir, { recursive: true });
-        writeFileSync(childPath(plugDir, cmd.name, "command file"), cmd.content, "utf-8");
+        writeFileInside(baseDir, childPath(plugDir, cmd.name, "command file"), cmd.content, "utf-8");
       }
       ensureSkillMdNaming(plugDir, { caseOnly: true });
       doneBases.set(baseDir, true);
@@ -3412,9 +3413,7 @@ async function installFromRegistry(
     }
     doneBases.add(baseDir);
     try {
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(join(skillDir, "SKILL.md"), processedContent, "utf-8");
-      cleanStaleNesting(skillDir);
+      writePluginSkill(baseDir, skillDir, processedContent);
       locations.push(`${agent.displayName}: ${skillDir}`);
     } catch (err) {
       console.error(

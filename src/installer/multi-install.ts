@@ -19,7 +19,7 @@
 // FR-002: sequential. The slowest write is ~fs.writeFile (microseconds),
 // so even 12 agents stays well under the 200ms-per-agent latency budget.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join, dirname, relative, sep as pathSep, isAbsolute } from "node:path";
 import os from "node:os";
 
@@ -46,6 +46,7 @@ import {
   type BundleContent,
 } from "./bundle-files.js";
 import { assertInside, safeSkillName, skillDirIn } from "./safe-segment.js";
+import { ensureRealDirs, writeFileInside } from "./real-dirs.js";
 
 export type AgentInstallStatus = "installed" | "exported" | "skipped" | "error";
 
@@ -439,8 +440,10 @@ function dispatchTier2(
       } else {
         assertNoTraversal(installRoot, joined);
         if (bundleFiles.has(file)) assertInside(bundleRoot, joined, "bundled skill file");
-        mkdirSync(dirname(joined), { recursive: true });
-        writeFileSync(joined, file.content, { mode: file.mode });
+        // 1996: no linked folder between the project and the install root
+        // (project scope), nor between the install root and the file.
+        if (scope === "project") ensureRealDirs(projectRoot, installRoot);
+        writeFileInside(installRoot, joined, file.content, { mode: file.mode });
         writtenPaths.push(joined);
       }
     }

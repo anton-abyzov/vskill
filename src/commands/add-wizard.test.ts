@@ -179,6 +179,12 @@ const mockInstallCopy = vi.fn();
 vi.mock("../installer/canonical.js", () => ({
   installSymlink: (...args: unknown[]) => mockInstallSymlink(...args),
   installCopy: (...args: unknown[]) => mockInstallCopy(...args),
+  prepareSkillDirectory: (dir: string) => mockMkdirSync(dir, { recursive: true }),
+}));
+vi.mock("../installer/real-dirs.js", () => ({
+  ensureRealDirs: () => {},
+  assertRealDirs: () => {},
+  writeFileInside: (_root: string, file: string, ...rest: unknown[]) => mockWriteFileSync(file, ...rest),
 }));
 
 // ---------------------------------------------------------------------------

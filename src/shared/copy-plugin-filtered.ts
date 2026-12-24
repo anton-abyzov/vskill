@@ -6,11 +6,13 @@
 // implementation without creating a commands/ → studio/ dependency.
 // ---------------------------------------------------------------------------
 
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { ensureFrontmatter } from "../installer/frontmatter.js";
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
 import { readLocalBundle } from "./local-bundle.js";
+import { ensureRealDirs, writeFileInside } from "../installer/real-dirs.js";
+import { UnsafePathError } from "../installer/safe-segment.js";
 
 /**
  * Returns true for .md files that should NOT be installed into an agent's
@@ -50,6 +52,23 @@ export interface PluginWriteOptions {
   sourceName: string;
   /** Source-relative paths written with an exec bit; every other file gets 0644. */
   executables?: readonly string[];
+  /**
+   * The skills folder targetDir sits in: every folder between the two must
+   * be real. Without it, targetDir itself must not be a link.
+   */
+  root?: string;
+}
+
+/** Make targetDir a real folder; a link or file there is refused. */
+function prepareTarget(targetDir: string, root: string | undefined): void {
+  if (root !== undefined) {
+    ensureRealDirs(root, targetDir);
+    return;
+  }
+  let st: ReturnType<typeof lstatSync> | null = null;
+  try { st = lstatSync(targetDir); } catch { /* not there yet */ }
+  if (!st) mkdirSync(targetDir, { recursive: true });
+  else if (st.isSymbolicLink() || !st.isDirectory()) throw new UnsafePathError(`Refusing to install into ${targetDir}: it is not a real folder.`);
 }
 
 /**
@@ -62,7 +81,7 @@ export interface PluginWriteOptions {
  * markdown are never written.
  */
 export function writePluginFiltered(files: Readonly<Record<string, string | Uint8Array>>, targetDir: string, opts: PluginWriteOptions): void {
-  mkdirSync(targetDir, { recursive: true });
+  prepareTarget(targetDir, opts.root);
   const exec = new Set(opts.executables ?? []);
   const root = resolve(targetDir);
   for (const [relPath, content] of Object.entries(files)) {
@@ -81,13 +100,13 @@ export function writePluginFiltered(files: Readonly<Record<string, string | Uint
     const dir = join(targetDir, ...out);
     const dest = join(dir, entry);
     if (!resolve(dest).startsWith(root + sep)) continue;
-    mkdirSync(dir, { recursive: true });
+    // No linked folder between targetDir and the file; a link at the file is replaced.
     if (entry === "SKILL.md") {
       // As read for the gate; a SKILL.md that is not UTF-8 text is decoded as the copy always did.
       const text = typeof content === "string" ? content : new TextDecoder().decode(content);
-      writeFileSync(dest, ensureFrontmatter(text, dirs.length > 0 ? dirs[dirs.length - 1] : opts.sourceName), "utf-8");
+      writeFileInside(targetDir, dest, ensureFrontmatter(text, dirs.length > 0 ? dirs[dirs.length - 1] : opts.sourceName), "utf-8");
     } else {
-      writeFileSync(dest, content);
+      writeFileInside(targetDir, dest, content);
     }
     chmodSync(dest, exec.has(relPath) ? 0o755 : 0o644);
   }

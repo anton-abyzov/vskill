@@ -9,6 +9,7 @@ import { resolveTilde } from "../utils/paths.js";
 import { ensureFrontmatter, stripClaudeFields } from "./frontmatter.js";
 import { resolveBundleTarget, type BundleContent } from "./bundle-files.js";
 import { assertInside, safeSkillName, skillDirIn, UnsafePathError } from "./safe-segment.js";
+import { assertRealDirs, ensureRealDirs } from "./real-dirs.js";
 
 export interface InstallOptions {
   global: boolean;
@@ -126,11 +127,15 @@ export function __resetSymlinkWarning(): void {
 
 /**
  * Link `linkPath` to `target`, replacing what is at `linkPath`. With `root`
- * (the skills folder), `linkPath` must sit strictly inside it; nothing is
- * removed otherwise.
+ * (the skills folder), `linkPath` must sit strictly inside it and every
+ * folder between them must be real (a namespace folder is created); nothing
+ * is removed otherwise. Refusals throw rather than fall back to a copy.
  */
 export function createRelativeSymlink(target: string, linkPath: string, root?: string): boolean {
-  if (root !== undefined) assertStrictlyInside(root, linkPath);
+  if (root !== undefined) {
+    assertStrictlyInside(root, linkPath);
+    ensureRealDirs(root, dirname(linkPath));
+  }
   try {
     const relTarget = relative(dirname(linkPath), target);
     // Remove existing symlink/dir at linkPath
@@ -198,6 +203,11 @@ export interface BundleWriteOptions {
   previousFiles?: readonly string[];
   /** Each independent agent copy can still contain an older version's files. */
   previousFilesByAgent?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The skills folder the skill folder sits in. Every folder between the
+   * two must be real; writing through a linked one is refused.
+   */
+  root?: string;
 }
 
 function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
@@ -234,12 +244,39 @@ function assertStrictlyInside(root: string, target: string): void {
   if (resolve(root) === resolve(target)) throw new UnsafePathError(`Refusing to replace the skills folder ${root}.`);
 }
 
-/** Make `dir` a real folder strictly inside the skills folder `root`. */
-function prepareSkillDirectory(dir: string, root: string): void {
+/**
+ * Make `dir` a real folder strictly inside the skills folder `root`. A
+ * linked folder between the two is refused; a link or file at `dir` itself
+ * is removed (unlinking never touches what it points at).
+ */
+export function prepareSkillDirectory(dir: string, root: string): void {
   assertStrictlyInside(root, dir);
+  ensureRealDirs(root, dirname(dir));
   const st = lstatOrNull(dir);
   if (st && !st.isDirectory()) unlinkSync(dir);
-  mkdirSync(dir, { recursive: true });
+  if (!st?.isDirectory()) mkdirSync(dir);
+}
+
+/**
+ * Refuse before anything is written when a folder between a skills folder
+ * and the skill folder is a link: for `ns/name`, that is the `ns` folder,
+ * which an installed skill named `ns` may own as a link.
+ */
+function assertSkillParentsReal(root: string, skillDir: string, skillName: string): void {
+  try {
+    assertRealDirs(root, dirname(skillDir));
+  } catch (error) {
+    if (!(error instanceof UnsafePathError) || !skillName.includes("/")) throw error;
+    const ns = skillName.split("/")[0];
+    throw new UnsafePathError(
+      `${error.message} Skill "${skillName}" needs a real "${ns}" folder in ${root}; ` +
+        `an installed skill named "${ns}" may own that path. Remove it to install "${skillName}".`,
+    );
+  }
+}
+
+function bundleOptionsIn(opts: BundleWriteOptions | undefined, root: string): BundleWriteOptions {
+  return { ...opts, root };
 }
 
 function writeSkillMd(dir: string, content: string): void {
@@ -299,6 +336,7 @@ export function writeAgentFiles(
   agentFiles: Record<string, BundleContent> | undefined,
   bundleOpts?: BundleWriteOptions,
 ): void {
+  if (bundleOpts?.root !== undefined) assertRealDirs(bundleOpts.root, targetDir);
   if (!lstatOrNull(targetDir)?.isDirectory()) throw new Error("Skill directory must be a real directory before writing files");
   const files = agentFiles ?? {};
   if (bundleOpts?.previousFiles) {
@@ -337,7 +375,7 @@ export function writeAgentFiles(
     if (isAgentRulesFile(relPath)) continue;
     const fullPath = resolveBundleTarget(targetDir, relPath, { anyPath });
     clearPathForFile(targetDir, fullPath);
-    mkdirSync(dirname(fullPath), { recursive: true });
+    ensureRealDirs(targetDir, dirname(fullPath));
     writeFileSync(fullPath, fileContent);
     // Explicit when the caller knows the modes: writeFileSync keeps the old
     // mode of an existing file, so a dropped exec bit would otherwise stick.
@@ -381,13 +419,28 @@ export function installSymlink(
   // Skip canonical .agents/ dir when all agents use copy-fallback (e.g., claude-code only)
   const needsCanonical = agents.some(a => !COPY_FALLBACK_AGENTS.has(a.id));
 
+  // Check every destination before writing any, so a refusal leaves nothing half-installed.
+  const plannedCanonical = needsCanonical ? skillDirIn(resolveCanonicalSkillsDir(opts), skillName) : undefined;
+  if (plannedCanonical) {
+    assertSafeInstallParent(resolveCanonicalSkillsDir(opts), opts);
+    assertSkillParentsReal(resolveCanonicalSkillsDir(opts), plannedCanonical, skillName);
+  }
+  for (const agent of agents) {
+    if (isSatisfiedByCanonical(agent, opts) && plannedCanonical) continue;
+    const agentSkillsDir = resolveAgentSkillsDir(agent, opts);
+    const linkPath = skillDirIn(agentSkillsDir, skillName);
+    if (linkPath === plannedCanonical) continue;
+    assertSafeInstallParent(agentSkillsDir, opts);
+    assertSkillParentsReal(agentSkillsDir, linkPath, skillName);
+  }
+
   let canonicalSkillDir: string | undefined;
   if (needsCanonical) {
     const canonicalRoot = ensureCanonicalDir(opts.projectRoot, opts.global);
     canonicalSkillDir = skillDirIn(canonicalRoot, skillName);
     prepareSkillDirectory(canonicalSkillDir, canonicalRoot);
     writeSkillMd(canonicalSkillDir, strippedContent);
-    writeAgentFiles(canonicalSkillDir, agentFiles, bundleOptionsForAgents(bundleOpts, agents.filter((agent) => !COPY_FALLBACK_AGENTS.has(agent.id)).map((agent) => agent.id)));
+    writeAgentFiles(canonicalSkillDir, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, agents.filter((agent) => !COPY_FALLBACK_AGENTS.has(agent.id)).map((agent) => agent.id)), canonicalRoot));
   }
 
   const installed: string[] = [];
@@ -428,7 +481,7 @@ export function installSymlink(
       const agentContent = agent.id === "claude-code" ? content : strippedContent;
       prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, agentContent);
-      writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
+      writeAgentFiles(linkPath, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, [agent.id]), agentSkillsDir));
       installed.push(linkPath);
       continue;
     }
@@ -441,7 +494,7 @@ export function installSymlink(
       // Fallback to copy on symlink failure — use stripped content for non-Claude
       prepareSkillDirectory(linkPath, agentSkillsDir);
       writeSkillMd(linkPath, strippedContent);
-      writeAgentFiles(linkPath, agentFiles, bundleOptionsForAgents(bundleOpts, [agent.id]));
+      writeAgentFiles(linkPath, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, [agent.id]), agentSkillsDir));
       installed.push(linkPath);
     }
   }
@@ -467,6 +520,13 @@ export function installCopy(
   const strippedContent = stripClaudeFields(content, skillName);
   const installed: string[] = [];
 
+  // Check every destination before writing any (see installSymlink).
+  for (const agent of agents) {
+    const skillsDir = isSatisfiedByCanonical(agent, opts) ? resolveCanonicalSkillsDir(opts) : resolveAgentSkillsDir(agent, opts);
+    assertSafeInstallParent(skillsDir, opts);
+    assertSkillParentsReal(skillsDir, skillDirIn(skillsDir, skillName), skillName);
+  }
+
   for (const agent of agents) {
     // Claude Code gets full content; all others get stripped
     const agentContent = agent.id === "claude-code" ? content : strippedContent;
@@ -483,7 +543,7 @@ export function installCopy(
     prepareSkillDirectory(skillDir, agentSkillsDir);
     writeSkillMd(skillDir, agentContent);
     const sharing = agents.filter((other) => resolveEffectiveSkillsDir(other, opts) === agentSkillsDir).map((other) => other.id);
-    writeAgentFiles(skillDir, agentFiles, bundleOptionsForAgents(bundleOpts, sharing));
+    writeAgentFiles(skillDir, agentFiles, bundleOptionsIn(bundleOptionsForAgents(bundleOpts, sharing), agentSkillsDir));
     installed.push(skillDir);
   }
 

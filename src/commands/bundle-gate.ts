@@ -30,9 +30,9 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTier1BundleScan, runTier1Scan, isAgentRulesFile } from "../scanner/index.js";
-import { executionHits, inertFileType, mediaNotInert } from "../scanner/inert.js";
+import { executionHits, inertFileType, MEDIA_TEXT_SCAN_MAX, mediaNotInert, mediaTextRuns } from "../scanner/inert.js";
 import type { BundleFiles, BundleScanResult, ScanFinding, ScanVerdict } from "../scanner/index.js";
-import { isHardFailFinding } from "../scanner/judge-guard.js";
+import { ADVISORY_IDS, isHardFailFinding } from "../scanner/judge-guard.js";
 import { computeBundleSha, isVcsMetadataPath, normalizeBundlePath } from "../lockfile/bundle-hash.js";
 import { bold, dim, green, red, yellow } from "../utils/output.js";
 
@@ -130,6 +130,23 @@ function dataFileCodeHits(path: string, text: string): string[] {
     .map((f) => f.patternId);
 }
 
+/**
+ * Why well-formed media bytes are not inert because of the text they carry
+ * (scanner/inert.ts mediaTextRuns), or null. Only media names are read; a
+ * file over the size cap is not inert. A finding here never blocks: it only
+ * takes inertness away, so a chance byte run cannot refuse an install.
+ */
+function mediaTextNotInert(path: string, bytes: Uint8Array): string | null {
+  if (!DOCS_MEDIA.test(path)) return null;
+  if (bytes.length > MEDIA_TEXT_SCAN_MAX) return "media file too large to scan its text";
+  const text = mediaTextRuns(bytes);
+  if (text === "") return null;
+  const hits = runTier1Scan(text, { kind: "code" }).findings
+    .filter((f) => !ADVISORY_IDS.has(f.patternId) && (findingGroup(f) === "blocking" || findingGroup(f) === "review"));
+  if (hits.length === 0) return null;
+  return `media file carries text that matches a scan rule: ${[...new Set(hits.map((f) => f.patternId))].slice(0, 3).join(", ")}`;
+}
+
 /** Why the bundle is not inert, beyond findings and structural facts (scanner/inert.ts). */
 function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
   const reasons: string[] = [];
@@ -145,12 +162,12 @@ function notInertReasons(files: BundleFiles, scan: BundleScanResult): string[] {
     const body = text.get(file.path) ?? null;
     // Media is inert only when well formed: SVG without active content,
     // other formats ending exactly where their structure ends.
-    const media = mediaNotInert(file.path, raw.get(file.path) ?? null);
+    const content = raw.get(file.path);
+    const media = mediaNotInert(file.path, content ?? null) ?? (content instanceof Uint8Array ? mediaTextNotInert(file.path, content) : null);
     if (media) {
       reasons.push(`${file.path} (${media})`);
       continue;
     }
-    const content = raw.get(file.path);
     const type = file.kind === "code"
       ? null
       : inertFileType(file.path, file.kind === "binary" ? null : body, content instanceof Uint8Array ? content : undefined);

@@ -14,7 +14,9 @@
 //       well formed only when its magic number matches its extension and no
 //       byte follows its end marker (PNG IEND, JPEG EOI, GIF trailer, the
 //       RIFF length, and so on; mediaNotInert below); a format whose end
-//       cannot be checked is not inert. An SVG is inert only without a
+//       cannot be checked is not inert, nor is a PNG with a compressed
+//       text chunk, nor media whose printable text runs have a HIGH or
+//       CRITICAL finding (mediaTextRuns). An SVG is inert only without a
 //       script, event handler, foreignObject or javascript:/data: link. Any
 //       other file (.txt, .dat, .cfg, no extension, a script) is not inert;
 //   (b) no file of any kind has a HIGH or CRITICAL finding, including one in
@@ -46,7 +48,9 @@
 // it (`npx -y <package>`, `curl <url> | sh`, "save this block as x.sh and
 // run it") ships nothing executable. With a HIGH or CRITICAL finding that is
 // a review finding (b); without one it installs, and is left to the
-// platform judge.
+// platform judge. Data hidden inside compressed or pixel data of a media
+// file is the same residual: it needs prose telling the agent to extract
+// and run it.
 //
 // Keep this module free of imports and Node APIs so vskill-platform can
 // share it; its copy there predates the round 7 media and run-command rules.
@@ -346,7 +350,78 @@ export function mediaNotInert(path: string, content: string | Uint8Array | null)
   const end = check[1](content);
   if (end < 0) return "media file whose bytes do not match its extension";
   if (end !== content.length) return `media file with ${content.length - end} bytes after its end`;
+  if (/\.png$/i.test(base)) return pngTextNotInert(content);
   return null;
+}
+
+/**
+ * A PNG text chunk whose text the strings pass cannot read: zTXt, or iTXt
+ * with its compression flag set (or too short to say). Plain tEXt and
+ * uncompressed iTXt are left to the strings pass (mediaTextRuns).
+ */
+function pngTextNotInert(b: Uint8Array): string | null {
+  let o = 8;
+  while (o + 12 <= b.length) {
+    const len = u32be(b, o);
+    const type = ascii(b, o + 4, 4);
+    if (type === "IEND") return null;
+    if (type === "zTXt") return "PNG with a compressed text chunk";
+    if (type === "iTXt") {
+      const data = b.subarray(o + 8, o + 8 + len);
+      const nul = data.indexOf(0);
+      if (nul < 0 || nul + 1 >= data.length || data[nul + 1] !== 0) return "PNG with a compressed text chunk";
+    }
+    o += 12 + len;
+  }
+  return null;
+}
+
+// ---- Text inside media -------------------------------------------------------------
+//
+// Well-formed media can still carry text: a PNG tEXt chunk, a JPEG comment,
+// EXIF fields, font names, PDF metadata. The gate scans the printable runs
+// of every media file that passed mediaNotInert (bundle-gate.ts) and takes
+// inertness away on a HIGH or CRITICAL finding. A file over
+// MEDIA_TEXT_SCAN_MAX bytes is not scanned and so is not inert. Residual:
+// a payload hidden in compressed or pixel data (a PDF stream, image
+// samples) is not read; using it needs prose telling the agent to extract
+// and run it, the same markdown-only residual left to the platform judge.
+
+/** Largest media file the strings pass reads; a larger one is not inert. */
+export const MEDIA_TEXT_SCAN_MAX = 16 * 1024 * 1024;
+const MIN_RUN = 8;
+
+const printable = (c: number): boolean => c === 0x09 || (c >= 0x20 && c <= 0x7e);
+
+/**
+ * Printable ASCII runs of at least eight characters in `bytes`, single-byte
+ * and UTF-16LE, one run per line. A line break ends a run.
+ */
+export function mediaTextRuns(bytes: Uint8Array): string {
+  const runs: string[] = [];
+  const flush = (codes: number[]): void => {
+    if (codes.length >= MIN_RUN) {
+      let s = "";
+      for (let k = 0; k < codes.length; k += 4096) s += String.fromCharCode(...codes.slice(k, k + 4096));
+      runs.push(s);
+    }
+    codes.length = 0;
+  };
+  let run: number[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    if (printable(bytes[i])) run.push(bytes[i]);
+    else flush(run);
+  }
+  flush(run);
+  for (let start = 0; start < 2; start++) {
+    run = [];
+    for (let i = start; i + 1 < bytes.length; i += 2) {
+      if (bytes[i + 1] === 0 && printable(bytes[i])) run.push(bytes[i]);
+      else flush(run);
+    }
+    flush(run);
+  }
+  return runs.join("\n");
 }
 
 // ---- (c) Execution verbs -----------------------------------------------------------

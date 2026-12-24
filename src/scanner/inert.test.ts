@@ -1,7 +1,7 @@
 // scanner/inert.ts: inert file types and execution verbs that may run a
 // bundle file (1996, round 6). Everything is plain text; nothing is run.
 import { describe, expect, it } from "vitest";
-import { executionHits, inertFileType, mediaNotInert, svgIsInert } from "./inert.js";
+import { executionHits, inertFileType, mediaNotInert, mediaTextRuns, svgIsInert } from "./inert.js";
 
 describe("inertFileType", () => {
   it.each([
@@ -31,6 +31,16 @@ describe("inertFileType", () => {
     ["assets/logo.png", "echo not an image"],
   ] as const)("%s is not an inert type", (path, text) => {
     expect(inertFileType(path, text)).toBeNull();
+  });
+});
+
+describe("mediaTextRuns", () => {
+  it("keeps printable runs of eight or more, single-byte and UTF-16LE", () => {
+    const bytes = Uint8Array.from([
+      ...Buffer.from("short\0"), ...Buffer.from("a longer run\nnext line here\0"), 0xff,
+      ...Buffer.from("wide text", "utf16le"), 0xff, 0xff,
+    ]);
+    expect(mediaTextRuns(bytes).split("\n")).toEqual(["a longer run", "next line here", "wide text"]);
   });
 });
 

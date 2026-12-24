@@ -86,6 +86,11 @@ describe("state files at the project root", () => {
     expect(readFileSync(join(p.work, "dotfiles", "vskill.lock"), "utf8")).toContain('"skills"');
   });
 
+  it("keeps a skill without a verdict UNSCANNED on read", () => {
+    p.lock({ kit: { tier: "UNSCANNED" } });
+    expect(readLockfile(p.project)!.skills.kit.tier).toBe("UNSCANNED");
+  });
+
   it("drops an entry whose name would leave its folder", () => {
     p.lock({ kit: {}, "sw/kit": {}, "a/b/c": {}, "../x": {}, "/x": {}, "a/../../x": {}, "a\\..\\x": {}, "": {} });
     expect(Object.keys(readLockfile(p.project)!.skills)).toEqual(["kit", "sw/kit", "a/b/c"]);
@@ -104,10 +109,11 @@ describe("skill file migration", () => {
 
   it("does not write into a link beside a flat file, or through a dangling SKILL.md", () => {
     const dir = join(p.project, ".claude", "skills");
-    p.write(dir, { "foo.md": "# Foo\n", "bar/notes.md": "# Bar\n" });
+    p.write(dir, { "foo.md": "# Foo\n" });
     p.link(".claude/skills/foo", p.outside);
-    p.link(".claude/skills/bar/SKILL.md", join(p.outside, "missing.md"));
     expect(migrateStaleSkillFiles(dir, { root: p.project }).errors).toHaveLength(1);
+    p.write(dir, { "bar/notes.md": "# Bar\n" });
+    p.link(".claude/skills/bar/SKILL.md", join(p.outside, "missing.md"));
     ensureSkillMdNaming(dir, { root: p.project });
     expect(existsSync(join(dir, "foo.md"))).toBe(true);
     expect(existsSync(join(dir, "bar", "notes.md"))).toBe(true);

@@ -22,9 +22,11 @@ vi.mock("node:fs", () => ({
     const out = mockReadFileSync(...args);
     return args.length === 1 && typeof out === "string" ? Buffer.from(out) : out;
   },
-  // Every skill folder exists and is real; a path with an extension is a file.
+  // Every skill folder is real; a path with an extension is a file, there
+  // when existsSync says so.
   lstatSync: (p: unknown) => {
     const file = /\.\w+$/.test(String(p).slice(String(p).lastIndexOf("/") + 2));
+    if (file && !mockExistsSync(p)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     return { isSymbolicLink: () => false, isDirectory: () => !file, isFile: () => file, nlink: 1 };
   },
   readdirSync: (...args: unknown[]) => mockReaddirSync(...args),

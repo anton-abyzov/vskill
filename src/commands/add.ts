@@ -2971,7 +2971,8 @@ async function addCommandInner(
   // 0743: delegated to buildGitHubInstallLockEntry so `sourceRepoUrl` and
   // `sourceSkillPath` are persisted alongside the legacy `source` string.
   const lockDir = lockfileRoot(opts);
-  const lock = ensureLockfile(lockDir);
+  const anyInstalled = results.some((r) => r.installed);
+  const lock = anyInstalled ? ensureLockfile(lockDir) : { skills: {} } as ReturnType<typeof ensureLockfile>;
   for (const r of results) {
     if (r.installed && r.sha) {
       lock.skills[r.skillName] = withAgents(buildGitHubInstallLockEntry({
@@ -2992,7 +2993,7 @@ async function addCommandInner(
     }
   }
   lock.agents = [...new Set([...(lock.agents || []), ...selectedAgents.map((a: { id: string }) => a.id)])];
-  writeLockfile(lock, lockDir);
+  if (anyInstalled) writeLockfile(lock, lockDir);
 
   // Summary
   const installedCount = results.filter((r) => r.installed).length;

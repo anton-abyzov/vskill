@@ -291,6 +291,7 @@ vi.mock("../shared/strict-text.js", async () => {
 vi.mock("../installer/real-dirs.js", () => ({
   ensureRealDirs: (_root: string, dir: string) => mockMkdirSync(dir, { recursive: true }),
   assertRealDirs: () => {},
+  lstatOrNull: () => null,
   writeFileInside: (_root: string, file: string, ...rest: unknown[]) => {
     mockMkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
     return mockWriteFileSync(file, ...rest);

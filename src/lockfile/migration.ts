@@ -15,7 +15,7 @@ export function migrateLockEntry(entry: SkillLockEntry): SkillLockEntry {
     !entry.version || entry.version === "0.0.0" ? "1.0.0" : entry.version;
 
   // Normalize tier values from external tools (e.g., specweave migration uses "free")
-  const validTiers = ["CERTIFIED", "VERIFIED", "SCANNED"];
+  const validTiers = ["CERTIFIED", "VERIFIED", "SCANNED", "UNSCANNED"];
   const tier = validTiers.includes(entry.tier) ? entry.tier : "VERIFIED";
 
   return { ...entry, version, tier };

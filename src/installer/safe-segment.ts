@@ -10,7 +10,9 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 /** Longest name accepted as one folder or file name. */
 export const MAX_SEGMENT_LENGTH = 128;
 
-const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
+// Keys that read or write something else on a plain object (a lockfile's
+// skills map). "prototype" is an ordinary key there and an ordinary skill name.
+const RESERVED = new Set(["__proto__", "constructor"]);
 
 /** A name refused as a path segment. */
 export class UnsafePathError extends Error {

@@ -16,13 +16,13 @@ beforeEach(() => {
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 describe("safeSegment", () => {
-  it.each(["kit", "frontend-design", "my_plugin.v2", "café", "a".repeat(MAX_SEGMENT_LENGTH)])("accepts %s", (name) => {
+  it.each(["kit", "frontend-design", "my_plugin.v2", "café", "prototype", "a".repeat(MAX_SEGMENT_LENGTH)])("accepts %s", (name) => {
     expect(unsafeSegment(name)).toBeNull();
   });
 
   it.each([
     ["../../escape"], ["a/b"], ["a\\b"], [".."], ["."], [".hidden"], [""], ["a\u0000b"], ["a\nb"],
-    ["C:"], ["x."], ["x "], ["__proto__"], ["constructor"], ["Prototype"], ["a".repeat(MAX_SEGMENT_LENGTH + 1)],
+    ["C:"], ["x."], ["x "], ["__proto__"], ["constructor"], ["Constructor"], ["a".repeat(MAX_SEGMENT_LENGTH + 1)],
   ])("refuses %j", (name) => {
     expect(unsafeSegment(name)).not.toBeNull();
     expect(() => safeSegment(name, "plugin name")).toThrow(UnsafePathError);

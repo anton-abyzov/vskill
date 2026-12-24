@@ -29,7 +29,7 @@ import { isTypedRepoPrivate } from "../lib/private-source.js";
 import * as http from "node:http";
 import * as os from "node:os";
 import { promises as fsPromises } from "node:fs";
-import { join as pathJoin } from "node:path";
+import { basename, join as pathJoin } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 import type { Router } from "./router.js";
@@ -390,7 +390,7 @@ export async function resolveParsedSkillFromIdentifier(
     const skillMdPath = pathJoin(source.skillDir, "SKILL.md");
     try {
       const raw = await fsPromises.readFile(skillMdPath, "utf-8");
-      const parsed = parseRawSkillMd(raw, source.skillName);
+      const parsed = parseRawSkillMd(raw, basename(source.skillDir));
       // 0894: binaries as bytes and exec bits travel too (in-process only).
       const bundle = await collectSkillBundle(source.skillDir);
       const result: ParsedSkill = { ...parsed, files: bundle.files, executables: bundle.executables };

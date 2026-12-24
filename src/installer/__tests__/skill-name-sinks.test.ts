@@ -68,6 +68,8 @@ describe("skill names at the install sinks", () => {
 
   it("accepts one plain name and one namespace", () => {
     expect(safeSkillName("kit")).toBe("kit");
+    expect(safeSkillName("prototype")).toBe("prototype");
+    expect(() => safeSkillName("constructor")).toThrow(UnsafePathError);
     expect(safeSkillName("sw/kit")).toBe("sw/kit");
     expect(() => skillDirIn(root, "sw/..")).toThrow(UnsafePathError);
     installSymlink("sw/kit", SKILL("kit"), agents("codex"), { global: false, projectRoot: root });

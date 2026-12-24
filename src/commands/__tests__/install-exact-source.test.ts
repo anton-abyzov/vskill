@@ -23,8 +23,8 @@ vi.mock("../../utils/claude-plugin.js", async (importOriginal) => ({
   uninstallStalePlugins: () => [],
 }));
 vi.mock("../../blocklist/blocklist.js", () => ({
-  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
-  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
 }));
 
 let p: LinkedProject;

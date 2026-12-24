@@ -42,6 +42,11 @@ vi.mock("../../agents/agents-registry.js", () => ({
   detectInstalledAgents: (...args: unknown[]) => mockDetectInstalledAgents(...args),
 }));
 
+// The blocklist has its own tests (update-blocklist.test.ts); here it answers "not blocked", off the network.
+vi.mock("../../blocklist/blocklist.js", () => ({
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+}));
 vi.mock("../../installer/migrate.js", () => ({
   ensureSkillMdNaming: vi.fn(),
 }));

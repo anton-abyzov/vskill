@@ -105,6 +105,17 @@ describe("fetchFromSource", () => {
     expect(result!.version).toBe("2.0.0");
   });
 
+  it("keeps the repository and trust tier of a registry record", async () => {
+    const parsed: ParsedSource = { type: "registry", skillName: "architect" };
+    const record = { content: "# Registry skill", version: "2.0.0", sha: "abc123", tier: "VERIFIED" };
+    mockGetSkill.mockResolvedValue({ ...record, repoUrl: "https://github.com/acme/tools", trustTier: "T0" });
+    expect(await fetchFromSource(parsed, "architect", MOCK_LOCK_ENTRY)).toMatchObject({ repoUrl: "https://github.com/acme/tools", trustTier: "T0" });
+    mockGetSkill.mockResolvedValue(record);
+    const bare = await fetchFromSource(parsed, "architect", MOCK_LOCK_ENTRY);
+    expect(bare).not.toHaveProperty("repoUrl");
+    expect(bare).not.toHaveProperty("trustTier");
+  });
+
   it("returns null when registry fetch fails", async () => {
     const parsed: ParsedSource = { type: "registry", skillName: "missing" };
     mockGetSkill.mockRejectedValue(new Error("not found"));

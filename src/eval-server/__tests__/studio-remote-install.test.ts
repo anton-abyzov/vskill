@@ -120,6 +120,12 @@ describe("the gate", () => {
     expect(p.lockedSkills().kit).toMatchObject({ tier: "UNSCANNED" });
   });
 
+  it("an approved folder whose security answer is pending is UNSCANNED", async () => {
+    serve(approvedRepo(), { security: { [ID]: { overallVerdict: "PENDING", providers: [{ provider: "semgrep", status: "PENDING", verdict: null, criticalCount: 0 }] } } });
+    expect(await install()).toMatchObject({ success: true });
+    expect(p.lockedSkills().kit).toMatchObject({ tier: "UNSCANNED" });
+  });
+
   it("a tree other than the approved one is not VERIFIED", async () => {
     const repo = approvedRepo();
     serve(repo, { registry: { [ID]: [{ version: "1.0.0", gitSha: APPROVED, bundleHash: folderTreeHash(repo.commits[HEAD], "skills/kit") }] } });

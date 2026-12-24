@@ -375,6 +375,7 @@ beforeEach(() => {
   });
   // Local-only blocklist check (private / unconfirmed sources): not blocked.
   mockCheckLocalInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
+  mockCheckInstallSafety.mockResolvedValue({ blocked: false, rejected: false });
   // Suppress console output during tests
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -4742,6 +4743,8 @@ describe("private repos never reach verified-skill.com", () => {
       await addCommand("source", { plugin: "career", pluginDir: "/tmp/open-skills" });
 
       expect(mockCheckInstallSafety).toHaveBeenCalledWith("career", undefined, "https://github.com/acme/open-skills");
+      // 2031: a skill folder of the checkout may be unpublished: looked up in the downloaded list only.
+      expect(mockCheckInstallSafety.mock.calls.every((c) => c[0] === "career")).toBe(true);
       expect(client.reportInstallBatch).toHaveBeenCalledWith([
         { skillName: "resume-tuner", repoUrl: "acme/open-skills" },
       ]);

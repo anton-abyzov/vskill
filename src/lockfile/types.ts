@@ -72,6 +72,8 @@ export interface SkillLockEntry {
     tenantSlug: string;
     skillId: string;
     skillSlug: string;
+    /** The skill's name and display name, for the blocklist check of a pinned copy. Absent on older entries. */
+    names?: string[];
     treeHash: string;
     agents: string[];
     /** Complete managed inventory per installed agent, including delayed copies. */

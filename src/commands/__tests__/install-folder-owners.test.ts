@@ -17,8 +17,8 @@ vi.mock("../../agents/agents-registry.js", async (original) => {
   return { ...(await original<object>()), detectInstalledAgents: async () => list };
 });
 vi.mock("../../blocklist/blocklist.js", () => ({
-  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
-  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false }),
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, tainted: false, checked: "live" }),
 }));
 vi.mock("../../utils/prompts.js", async (original) => ({
   ...(await original<object>()),
@@ -266,11 +266,11 @@ describe("two entries and one folder", () => {
     expect(out()).toContain("recorded as UNSCANNED now");
   });
 
-  it("an unapproved plugin of the same repository takes the skill's VERIFIED, and update writes the skill again", async () => {
+  it("an unapproved plugin of the same repository, taken with consent, takes the skill's VERIFIED, and update writes the skill again", async () => {
     await verified();
     const extra: Files = { ...KIT, "skills/kit/extra.md": "# Extra\n" };
     online([pluginRepo({ tools: extra })]);
-    expect(await run(() => add(SPEC)), out()).toBe(0);
+    expect(await run(() => add(SPEC, { allowUnverified: true })), out()).toBe(0);
     expect(entry()).toMatchObject({ tier: "UNSCANNED", stale: { agents: ["*"], files: ["SKILL.md", "extra.md"] } });
     approvedOnline();
     expect(await run(() => update()), out()).toBe(0);

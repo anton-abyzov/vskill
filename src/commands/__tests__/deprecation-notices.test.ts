@@ -52,6 +52,11 @@ vi.mock("../../lib/private-source.js", async (orig) => ({
   unconfirmedSkipNote: vi.fn(() => null),
   isPrivateSkillName: vi.fn(async () => false),
 }));
+// The blocklist has its own tests (update-blocklist.test.ts); here it answers "not blocked", off the network.
+vi.mock("../../blocklist/blocklist.js", () => ({
+  checkInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+  checkLocalInstallSafety: async () => ({ blocked: false, rejected: false, checked: "live" }),
+}));
 vi.mock("../../api/client.js", async (orig) => ({
   ...(await orig<typeof import("../../api/client.js")>()),
   checkUpdates: vi.fn(async (items: Array<{ name: string; currentVersion: string }>) =>

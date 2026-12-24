@@ -13,8 +13,9 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { checkUpdates } from "../api/client.js";
+import { checkUpdates, getSkill } from "../api/client.js";
 import type { CheckUpdateItem, CheckUpdateResult } from "../api/client.js";
+import { blockedReason, blocklistAnswered, checkEntrySafety, checkRegistryRecord, removeCommandFor, UNCHECKED, type EntrySafety } from "../blocklist/entry-safety.js";
 import { readLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { getProjectRoot } from "../lockfile/project-root.js";
 import { mergedSkills, resolveLockTargets } from "../lockfile/scope.js";
@@ -257,6 +258,8 @@ async function outdatedFromView(view: LockView): Promise<
     }));
   }
 
+  await withholdBlocked(results, publicEntries);
+
   const pinMap = new Map<string, string>();
   if (lock) {
     for (const [name, entry] of Object.entries(lock.skills)) {
@@ -269,6 +272,38 @@ async function outdatedFromView(view: LockView): Promise<
   }
 
   return { results, pinMap, authoredNames, deprecations };
+}
+
+/** The checks `vskill update` makes before it writes `entry`. */
+async function updateSafety(name: string, entry: SkillLockEntry): Promise<EntrySafety> {
+  const safety = await checkEntrySafety(name, entry);
+  const parsed = parseSource(entry.source ?? "");
+  if (safety.blocked || parsed.type !== "registry") return safety;
+  try {
+    return await checkRegistryRecord(parsed.skillName, await getSkill(parsed.skillName));
+  } catch {
+    return { blocked: false, rejected: false, checked: "none", ownSource: false };
+  }
+}
+
+/**
+ * Take the update offer from every skill `vskill update` would refuse: one
+ * that is blocked, or one the blocklist could not be read for. Changes the
+ * rows in place; only rows that offer an update are looked up.
+ */
+async function withholdBlocked(results: CheckUpdateResult[], entries: Array<[string, SkillLockEntry]>): Promise<void> {
+  const byName = new Map(entries.map(([name, entry]) => [resolveFullName(name, entry.source), { name, entry }]));
+  for (const row of results) {
+    const installed = row.updateAvailable ? byName.get(row.name) : undefined;
+    if (!installed) continue;
+    const safety = await updateSafety(installed.name, installed.entry);
+    if (safety.blocked) {
+      Object.assign(row, { updateAvailable: false, blocked: true, blockedReason: blockedReason(safety) });
+    } else if (!blocklistAnswered(safety) && !safety.ownSource) {
+      Object.assign(row, { updateAvailable: false, warning: `${UNCHECKED}, so no update is offered` });
+      console.error(yellow(`${row.name}: ${UNCHECKED}, so no update is offered.`));
+    }
+  }
 }
 
 /**
@@ -365,6 +400,14 @@ export async function outdatedCommand(opts: { json?: boolean; global?: boolean }
   }
 
   const outdated = results.filter((r) => r.updateAvailable);
+  const userLevel = !!opts.global || view.fellBackToGlobal;
+  // stderr under --json keeps stdout parseable.
+  for (const r of results.filter((row) => row.blocked)) {
+    const name = r.name.slice(r.name.lastIndexOf("/") + 1);
+    (opts.json ? console.error : console.log)(
+      red(`${r.name} is ${r.blockedReason}. No update is offered; remove it with ${removeCommandFor(name, userLevel)}`),
+    );
+  }
 
   // --json mode: output raw results enriched with pin info and exit
   if (opts.json) {
@@ -379,7 +422,9 @@ export async function outdatedCommand(opts: { json?: boolean; global?: boolean }
 
   // Table mode
   if (outdated.length === 0) {
-    console.log(green("All skills are up to date."));
+    // A withheld update is not "up to date".
+    const withheld = results.some((r) => r.blocked || r.warning?.startsWith(UNCHECKED));
+    console.log(withheld ? dim("No updates to install.") : green("All skills are up to date."));
     return;
   }
 

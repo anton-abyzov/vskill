@@ -58,6 +58,8 @@ export interface AgentInstallResult {
    *  Skipped:   reason.
    *  Error:     error message. */
   detail: string;
+  /** Error only: some of the agent's files were written before it. */
+  partial?: boolean;
   /** Tier 3 only: the blob to be copied to clipboard. */
   blob?: string;
   /** Tier 3 only: paste-instructions URL. */
@@ -292,7 +294,7 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
   );
 
   const written: string[] = [];
-  const failures: Array<{ agent: AgentDefinition; reason: string }> = [];
+  const failures: Array<{ agent: AgentDefinition; reason: string; partial?: boolean }> = [];
 
   if (tier1.length > 0) {
     const fn = copy ? installCopy : installSymlink;
@@ -316,7 +318,7 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
           if (part) written.push(part);
         }
       } else if (result.status === "error") {
-        failures.push({ agent, reason: result.detail });
+        failures.push({ agent, reason: result.detail, partial: result.partial });
       }
       // Tier-3 (exported) contributes no on-disk path.
     }
@@ -325,7 +327,10 @@ export function installSkillToAgents(opts: InstallToAgentsOptions): string[] {
   // One agent's config problem must not cost the user every other agent.
   // Throw only when nothing was installed at all; the caller hears about the rest.
   if (failures.length > 0) {
-    if (written.length === 0) throw new Error(failures.map((f) => `${f.agent.id}: ${f.reason}`).join("; "));
+    if (written.length === 0) {
+      const error = new Error(failures.map((f) => `${f.agent.id}: ${f.reason}`).join("; "));
+      throw failures.some((f) => f.partial) ? Object.assign(error, { partial: true }) : error;
+    }
     for (const { agent, reason } of failures) {
       if (opts.onAgentRefused) opts.onAgentRefused(agent, reason);
       else console.warn(`  Skipped ${agent.id}: ${reason}`);
@@ -463,6 +468,7 @@ function dispatchTier2(
       agentId: agent.id,
       status: "error",
       detail: err instanceof Error ? err.message : String(err),
+      ...(writtenPaths.length > 0 ? { partial: true } : {}),
     };
   }
 

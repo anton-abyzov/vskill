@@ -65,6 +65,7 @@ import {
   assertManifest, commandFiles, filesBeside, filesBesideNote, readListedCommand, readListedSkillMd, removeDroppedFiles,
 } from "./plugin-source.js";
 import { installForAgents, installPerBase } from "./agent-installs.js";
+import { recordHalfWritten, watchWrite } from "./partial-write.js";
 import { usesTransformer } from "../installer/multi-install.js";
 import { exitCodeOf, raiseExitCode, refuseUnsafeName } from "./exit-code.js";
 import { clashMessage, pluginFolderClashes, splitSharedFolders } from "./name-collisions.js";
@@ -101,7 +102,8 @@ import { computeSha } from "../updater/source-fetcher.js";
 import { extractFrontmatterVersion, setFrontmatterVersion, resolveLockVersion } from "../utils/version.js";
 import { withAgents, agentIds, earlierCopiesNote, recordedFiles } from "../lockfile/entry-agents.js";
 import {
-  earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releasedNote, releaseOwners, sameOrigin, type FolderOwner, type WrittenFolder,
+  approvedHolder, earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releasedNote, releaseOwners, sameOrigin, type FolderOwner, type HeldCopy,
+  type WrittenFolder,
 } from "../lockfile/folder-owners.js";
 import { splitVersionSuffix, resolveRegistryVersionOrExit, versionCommit } from "../lib/registry-version.js";
 // 0724 T-006: enable-after-install path. We delegate every enabledPlugins
@@ -1288,6 +1290,19 @@ function ownedFolders(
   return { owners, refusal: foreign && foreignOwnerMessage(key, foreign) };
 }
 
+/** 1996: the approved copy an install of skill `name` from `source` for `agents` would replace, whichever entry holds it. */
+function approvedCopyAt(opts: AddOptions, agents: readonly AgentDefinition[], name: string, source: string): HeldCopy | undefined {
+  const lock = readLockfile(lockfileRoot(opts));
+  return approvedHolder(lock?.skills, name, source, ownedFolders(opts, agents, lock, name, source, [{ name }], true).owners);
+}
+
+/** 1996: installForAgents; when it fails partway, the entries that name the folder are recorded UNSCANNED and stale. */
+function installWatched(opts: AddOptions, install: Parameters<typeof installForAgents>[0], owners: readonly FolderOwner[], files: readonly string[] | undefined): ReturnType<typeof installForAgents> {
+  const shared = { globalSkillsDir: "", localSkillsDir: "", readsSharedSkills: { project: true, global: true } };
+  return watchWrite(install.skillName, [...install.agents, shared].map((a) => installBaseOf(opts, a)), () => installForAgents(install),
+    () => recordHalfWritten(lockfileRoot(opts), install.skillName, owners, files));
+}
+
 /** 1996: entries that shared the folders `key` just wrote are not VERIFIED for a copy nobody approved. */
 function releaseFolders(key: string, lock: { skills: Record<string, SkillLockEntry> }, owners: readonly FolderOwner[] = [], tier: string | ReadonlySet<string>): void {
   const approved = (folder: string): boolean => (typeof tier === "string" ? isApprovedTier(tier) : tier.has(folder));
@@ -1890,8 +1905,6 @@ async function installOneGitHubSkill(
    * the lockfile all use, so they can never come from different commits.
    */
   ref?: string,
-  /** The lock entry of the previous install of this skill. */
-  previous?: SkillLockEntry,
   /** 1996: this skill's folder, fetched and gated with its siblings at `ref`. */
   sibling?: SiblingSkill | UnreadSkill,
 ): Promise<SkillInstallResult> {
@@ -1917,7 +1930,8 @@ async function installOneGitHubSkill(
   // Default pin: the approved version's commit, when the registry has one.
   const privateRepo = await isPrivateOrUnknownRepo(owner, repo);
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
-  const overVerified = refuseOverVerified(owner, repo, skillName, privateRepo, pin, previous, !!opts.allowUnverified);
+  const installedCopy = approvedCopyAt(opts, agents as AgentDefinition[], skillName, `github:${owner}/${repo}`);
+  const overVerified = refuseOverVerified(owner, repo, skillName, privateRepo, pin, installedCopy, !!opts.allowUnverified);
   if (overVerified) return refuseRead(skillName, new Error(overVerified));
   let pinnedCommit: string | undefined;
   let content: string | undefined;
@@ -2064,7 +2078,7 @@ async function installOneGitHubSkill(
 
   let installedAgents: AgentDefinition[];
   try {
-    ({ installed: installedAgents } = installForAgents({
+    ({ installed: installedAgents } = installWatched(opts, {
       skillName,
       rawContent: content,
       agents: agents as AgentDefinition[],
@@ -2074,7 +2088,7 @@ async function installOneGitHubSkill(
       bundleFiles: bundleFiles ?? agentFiles,
       bundleExecutables,
       previousFiles: earlierFiles(lockedSkills?.skills, skillName, skillName, owners),
-    }));
+    }, owners, installedFiles));
   } catch (err) {
     console.error(red(`  Failed to install skill "${skillName}": ${(err as Error).message}`));
     return { skillName, installed: false, verdict: "WRITE_ERROR", score: scanResult.score };
@@ -3059,7 +3073,6 @@ async function addCommandInner(
 
   // 0894: resolve the commit ONCE; SKILL.md, bundle and lockfile all use it.
   const sourceCommitSha = await getBranchHeadSha(owner, repo, sourceBranch);
-  const priorSkills = readLockfile(lockfileRoot(opts))?.skills ?? {};
 
   // 1996: several skills land side by side. Fetch and scan them first, so
   // they are gated together (sibling-gate.ts); each install below reuses its
@@ -3076,7 +3089,7 @@ async function addCommandInner(
     try {
       const result = await installOneGitHubSkill(
         owner, repo, skill.name, skill.rawUrl, opts, selectedAgents, projectRoot, skill.agentRawUrls, skill.path,
-        sourceCommitSha || sourceBranch, priorSkills[skill.name], siblingBundles.get(skill.name),
+        sourceCommitSha || sourceBranch, siblingBundles.get(skill.name),
       );
       results.push(result);
     } catch (err) {
@@ -3656,9 +3669,11 @@ async function installSingleSkillLegacy(
   const privateRepo = await isPrivateOrUnknownRepo(owner, repo);
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);
   const approved = refOverride ? null : pin.approved;
-  const overVerified = (): string | null => {
+  const overVerified = (forAgents?: readonly AgentDefinition[], newScope = true): string | null => {
     if (refOverride) return null;
-    const installed = readLockfile(lockfileRoot(opts))?.skills?.[skillName];
+    const installed = approvedCopyAt(opts, forAgents ?? [], skillName, `github:${owner}/${repo}`);
+    // Asked again once the agents are known: only for a copy not looked at yet.
+    if (forAgents && (!installed || (!newScope && installed.key === skillName))) return null;
     return refuseOverVerified(owner, repo, skillName, privateRepo, pin, installed, !!opts.allowUnverified);
   };
   const refusedOver = overVerified();
@@ -3772,16 +3787,15 @@ async function installSingleSkillLegacy(
   // Interactive agent/scope selection
   const selections = await promptInstallOptions(agents, opts);
   const selectedAgents = selections.agents;
-  if (selections.global && !opts.global) {
-    // 1996: the prompt moved the install to the user level, which has its own lockfile.
-    opts.global = true;
-    const refusedGlobal = overVerified();
-    if (refusedGlobal) {
-      console.error(red(refusedGlobal));
-      return process.exit(1);
-    }
-  }
+  // 1996: the prompt can move the install to the user level, which has its own lockfile.
+  const newScope = !!selections.global && !opts.global;
+  if (newScope) opts.global = true;
   if (!selections.symlink) opts.copy = true;
+  const refusedCopy = overVerified(selectedAgents, newScope);
+  if (refusedCopy) {
+    console.error(red(refusedCopy));
+    return process.exit(1);
+  }
 
   if (opts.dryRun) {
     printDryRunPlan([skillName], selectedAgents, opts);
@@ -3852,7 +3866,7 @@ async function installSingleSkillLegacy(
   // windsurf → rules/<name>.md, copilot → instructions, aider → conventions +
   // conf.yml) instead of a dead-letter skills/<name>/SKILL.md. Tier-1 agents
   // keep the canonical symlink/copy store + claude-code COPY_FALLBACK.
-  const { written: locations, installed: installedAgents } = installForAgents({
+  const { written: locations, installed: installedAgents } = installWatched(opts, {
     skillName,
     rawContent: installContent,
     agents: selectedAgents,
@@ -3862,7 +3876,7 @@ async function installSingleSkillLegacy(
     bundleFiles: Object.keys(bundle.files).length > 0 ? bundle.files : undefined,
     bundleExecutables: bundle.executables,
     previousFiles,
-  });
+  }, owners, bundle.fileList);
 
   // Update lockfile (global → ~/.agents/, project → project root).
   // 0743: persist `sourceSkillPath` from the locally-derived `skillSubpath`

@@ -35,8 +35,9 @@ import { decideRegistryTier } from "../lib/registry-tier.js";
 import type { RegistryVersion } from "../lib/registry-version.js";
 import { ensureLockfile, readLockfile, writeLockfile } from "../lockfile/lockfile.js";
 import { withAgents } from "../lockfile/entry-agents.js";
+import { recordHalfWritten, watchWrite } from "../commands/partial-write.js";
 import {
-  earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releaseOwners, type FolderOwner, type WrittenFolder,
+  approvedHolder, earlierFiles, folderOwners, foreignOwner, foreignOwnerMessage, releaseHalfWritten, releaseOwners, type FolderOwner, type WrittenFolder,
 } from "../lockfile/folder-owners.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { resolveCanonicalSkillsDir, resolveEffectiveSkillsDir } from "../installer/canonical.js";
@@ -76,6 +77,12 @@ function selectVersion(name: string, wanted: string | undefined, versions: reado
   return match;
 }
 
+/** The skills folders a Studio install for `agentIds` can write, the shared one included. */
+function studioBases(agentIds: readonly string[], at: { global: boolean; projectRoot: string }): string[] {
+  const agents = agentIds.flatMap((id) => getAgent(id) ?? []);
+  return [...agents.map((agent) => resolveEffectiveSkillsDir(agent, at)), resolveCanonicalSkillsDir(at)];
+}
+
 /** 1996: other lock entries that hold the folder a Studio install writes for `agentIds`. */
 export function studioFolderOwners(
   skills: Record<string, SkillLockEntry> | undefined, folder: WrittenFolder, to: { agentIds: readonly string[]; scope: "project" | "user"; projectRoot: string },
@@ -111,8 +118,10 @@ export async function installRemoteSkill(req: RemoteInstallRequest): Promise<Mul
   const safety = await checkInstallSafety(skillName, undefined, `https://github.com/${owner}/${repo}`);
   if (safety.blocked) throw new Error(`${name} is on the blocklist${safety.entry?.reason ? `: ${safety.entry.reason}` : ""}. Nothing was installed.`);
 
-  // 1996: a copy recorded VERIFIED is not replaced once the registry lists the skill no more.
-  const installed = readLockfile(req.lockDir)?.skills?.[skillName];
+  // 1996: a copy recorded VERIFIED, by the skill's own entry or by a plugin of
+  // the same repository, is not replaced once the registry lists the skill no more.
+  const locked = readLockfile(req.lockDir)?.skills;
+  const installed = approvedHolder(locked, skillName, `github:${owner}/${repo}`, studioFolderOwners(locked, { name: skillName }, req));
   const record = await getSkill(name).catch((err: Error & { status?: number }) => {
     const delisted = noLongerListed(owner, repo, skillName, { ok: false, status: err.status }, installed);
     if (delisted) throw new Error(delisted);
@@ -200,6 +209,8 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
   const foreign = foreignOwner(owners, `github:${s.owner}/${s.repo}`);
   if (foreign) throw new Error(foreignOwnerMessage(s.skillName, foreign));
   const previousFiles = earlierFiles(lockBefore?.skills, s.skillName, s.skillName, owners);
+  const bases = studioBases(req.agentIds, { global: req.scope === "user", projectRoot: req.projectRoot });
+  let halfWritten = false;
   const agents = req.agentIds.map((agentId): AgentInstallResult => {
     const agent = getAgent(agentId);
     if (!agent) return { agentId, status: "error", detail: `unknown agent: ${agentId}` };
@@ -207,7 +218,7 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
       if (agent.installMode === "clipboard") {
         return installSkillForAgent(agent, parseSkillForInstall(content, s.skillName, textOnlyStandardBundle(bundle.files)), req.scope, req.projectRoot);
       }
-      const written = installSkillToAgents({
+      const written = watchWrite(s.skillName, bases, () => installSkillToAgents({
         skillName: s.skillName,
         rawContent: content,
         agents: [agent],
@@ -216,7 +227,7 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
         bundleFiles: bundle.files,
         bundleExecutables: bundle.executables,
         previousFiles,
-      });
+      }), () => { halfWritten = true; });
       return { agentId, status: "installed", detail: written.join(", ") };
     } catch (err) {
       return { agentId, status: "error", detail: err instanceof Error ? err.message : String(err) };
@@ -247,8 +258,12 @@ async function writeRemoteSkill(req: RemoteInstallRequest, s: CheckedSkill): Pro
     if (s.pinned && s.selected) entry.pinnedVersion = s.selected.version;
     lock.skills[s.skillName] = withAgents(entry, installed, lock.skills[s.skillName]);
     releaseOwners(lock.skills, owners.map((o) => ({ ...o, written: { ...o.written, approved: isApprovedTier(tier.tier) } })));
+    // The agent that failed may be one the earlier entry, or another owner of the folder, names.
+    if (halfWritten && (lockBefore?.skills?.[s.skillName] || owners.length > 0)) releaseHalfWritten(lock.skills, s.skillName, owners, bundle.fileList);
     lock.agents = [...new Set([...(lock.agents || []), ...installed])];
     writeLockfile(lock, req.lockDir);
+  } else if (halfWritten) {
+    recordHalfWritten(req.lockDir, s.skillName, owners, bundle.fileList);
   }
   return {
     skill: s.skillName,

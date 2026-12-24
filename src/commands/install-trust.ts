@@ -30,7 +30,9 @@
 // first `add` reads the branch, as unverified content (settleBundle). The same
 // holds when versions are listed but the newest names no full commit, and when
 // the registry no longer lists a skill whose installed copy it approved
-// (noLongerListed); there `add --allow-unverified` takes the branch.
+// (noLongerListed); there `add --allow-unverified` takes the branch. The copy
+// counts whichever entry holds it: the skill's own, or a plugin of the same
+// repository (lockfile/folder-owners.ts approvedHolder).
 // ---------------------------------------------------------------------------
 
 import {
@@ -50,6 +52,7 @@ import { GitHubReadError } from "../lib/github-read.js";
 import { getRepoVisibility } from "../lib/repo-visibility.js";
 import { repoUnansweredReason } from "../lib/private-source.js";
 import { isGitTreeHash } from "../lib/git-object-hash.js";
+import { sameOrigin, type HeldCopy } from "../lockfile/folder-owners.js";
 import type { SkillLockEntry } from "../lockfile/types.js";
 import { dim, green, yellow } from "../utils/output.js";
 import { skillFolderUrl } from "./name-collisions.js";
@@ -74,11 +77,12 @@ export async function resolveDefaultPin(
   return { lookup, approved: lookup.ok ? latestApprovedVersion(lookup.versions) : null };
 }
 
-type InstalledCopy = Pick<SkillLockEntry, "tier" | "source" | "scope">;
+/** The copy in place; `key` names the entry that holds it when it is not the skill's own. */
+type InstalledCopy = Pick<HeldCopy, "tier" | "source" | "scope" | "key">;
 
 /** True when `installed` is this repository's copy, recorded as approved. */
 function approvedCopy(owner: string, repo: string, installed: InstalledCopy | undefined): boolean {
-  return isApprovedTier(installed?.tier) && installed!.source?.toLowerCase() === `github:${owner}/${repo}`.toLowerCase();
+  return isApprovedTier(installed?.tier) && sameOrigin(installed!.source, `github:${owner}/${repo}`);
 }
 
 /**
@@ -91,9 +95,11 @@ export function noLongerListed(
 ): string | null {
   if (!lookup || (lookup.ok ? lookup.versions.length > 0 : lookup.status !== 404) || !approvedCopy(owner, repo, installed)) return null;
   const level = installed!.scope === "user" ? " --global" : "";
+  const holder = installed!.key ?? skillName;
   return (
-    `verified-skill.com no longer lists ${owner}/${repo}/${skillName}, so nothing approves replacing the installed copy, and it was left as it is. ` +
-    `Remove it with vskill remove ${skillName}${level}, or take the unapproved branch with vskill install ${owner}/${repo}/${skillName}${level} --allow-unverified`
+    `verified-skill.com no longer lists ${owner}/${repo}/${skillName}, so nothing approves replacing the installed copy` +
+    `${holder === skillName ? "" : ` (it belongs to ${holder})`}, and it was left as it is. ` +
+    `Remove it with vskill remove ${holder}${level}, or take the unapproved branch with vskill install ${owner}/${repo}/${skillName}${level} --allow-unverified`
   );
 }
 
@@ -187,7 +193,7 @@ export async function resolveEntryPin(
   owner: string,
   repo: string,
   skillName: string,
-  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch" | "sourcePrivate" | "tier" | "source" | "bundleSha">,
+  entry: Pick<SkillLockEntry, "sourceRefExplicit" | "sourceBranch" | "sourcePrivate" | "tier" | "source" | "bundleSha"> & { key?: string },
   privateRepo: boolean,
 ): Promise<EntryPin> {
   const pin = await resolveDefaultPin(owner, repo, skillName, privateRepo);

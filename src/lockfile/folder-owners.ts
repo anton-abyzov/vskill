@@ -110,9 +110,13 @@ export function folderOwners(skills: Skills | undefined, self: string, folders: 
 }
 
 /** The first entry other than `self` that names `folder`, when one of `bases` holds it: deleting the folder there would take that entry's skill. */
-export function claimant(skills: Skills | undefined, self: string, folder: string, bases: readonly string[]): FolderOwner | null {
+export function claimant(
+  skills: Skills | undefined, self: string, folder: string, bases: readonly string[],
+  /** Entries that are being removed too: they keep nothing. */
+  leaving: ReadonlySet<string> = new Set(),
+): FolderOwner | null {
   // No agent is resolved, so an entry counts for every folder: a copy is kept rather than lost.
-  return folderOwners(skills, self, [{ name: folder }], { bases: () => bases, baseOf: () => null, shared: "" }).find((o) => !o.unsure) ?? null;
+  return folderOwners(skills, self, [{ name: folder }], { bases: () => bases, baseOf: () => null, shared: "" }).find((o) => !o.unsure && !leaving.has(o.key)) ?? null;
 }
 
 /** The repository (or, without one, the source string) an entry comes from. */
@@ -129,6 +133,23 @@ export function sameOrigin(a: string | undefined, b: string | undefined): boolea
 /** The first owner that comes from another source than `source`, or null. */
 export function foreignOwner(owners: readonly FolderOwner[], source: string): FolderOwner | null {
   return owners.find((o) => !o.unsure && !sameOrigin(o.entry.source, source)) ?? null;
+}
+
+/** An installed copy as its lock entry records it, with the entry's name. */
+export type HeldCopy = Pick<SkillLockEntry, "tier" | "source" | "scope" | "bundleSha"> & { key?: string };
+
+/**
+ * The approved copy that writing `self` from `source` would replace: that of
+ * its own entry (a plugin of that name included), else that of another entry
+ * of the same repository that holds the folder. An older entry that may own
+ * any folder counts only when no entry is named `self`.
+ */
+export function approvedHolder(skills: Skills | undefined, self: string, source: string, owners: readonly FolderOwner[]): HeldCopy | undefined {
+  const own = skills?.[self];
+  const held = (entry: SkillLockEntry): boolean => isApproved(entry.tier) && sameOrigin(entry.source, source);
+  if (own && held(own)) return { ...own, key: self };
+  const owner = owners.find((o) => held(o.entry) && !(o.unsure && own));
+  return owner && { ...owner.entry, key: owner.key };
 }
 
 /** Why `name` is not installed over a folder of another source. */
@@ -163,14 +184,16 @@ export function earlierFiles(skills: Skills | undefined, self: string, folder: s
  * Take VERIFIED from the entries whose folder was just written over with a
  * bundle that is not theirs and not approved. A single skill is also marked
  * stale, so `update` writes its own copy again. An entry that may own the
- * folder loses it whatever was written. Returns the entries changed.
+ * folder loses it whatever was written. With `halfWritten` a single skill
+ * that was not VERIFIED is marked stale too. Returns the entries changed.
  */
-export function releaseOwners(skills: Record<string, SkillLockEntry>, owners: readonly FolderOwner[]): string[] {
+export function releaseOwners(skills: Record<string, SkillLockEntry>, owners: readonly FolderOwner[], halfWritten = false): string[] {
   const changed = new Set<string>();
   for (const { key, written, unsure } of owners) {
     const entry = skills[key];
-    if (!entry || !isApproved(entry.tier) || (written.approved && !unsure)) continue;
+    if (!entry || (written.approved && !unsure)) continue;
     const single = !isMarketplace(entry) && !fillsSkillsFolder(key, entry);
+    if (!isApproved(entry.tier) && !(halfWritten && single)) continue;
     if (single && entry.bundleSha && entry.bundleSha === written.bundleSha) continue;
     skills[key] = {
       ...entry,
@@ -180,6 +203,23 @@ export function releaseOwners(skills: Record<string, SkillLockEntry>, owners: re
     changed.add(key);
   }
   return [...changed];
+}
+
+/**
+ * Installing `self` failed after its folder was changed: neither its own
+ * entry nor one that shares the folder stays VERIFIED or up to date.
+ * Returns the entries changed.
+ */
+export function releaseHalfWritten(
+  skills: Record<string, SkillLockEntry>, self: string, owners: readonly FolderOwner[], files: readonly string[] | undefined,
+): string[] {
+  const written: WrittenFolder = { name: self, files };
+  const own = skills[self];
+  const ownsFolder = own && entryFolders(self, own).some((f) => foldPathCase(f) === foldPathCase(self));
+  return releaseOwners(skills, [
+    ...(ownsFolder ? [{ key: self, entry: own, path: "", written }] : []),
+    ...owners.map((o) => ({ ...o, written })),
+  ], true);
 }
 
 /** What to tell the user about releaseOwners. */

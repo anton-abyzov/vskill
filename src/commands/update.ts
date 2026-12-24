@@ -37,8 +37,9 @@ import {
   withVersionDeclared,
 } from "../utils/version.js";
 import { agentIds, earlierCopiesNote, entryAgents, hasStaleCopy, recordedFiles, withAgents } from "../lockfile/entry-agents.js";
-import { earlierFiles, foreignOwner, folderOwners, releasedNote, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
+import { approvedHolder, earlierFiles, foreignOwner, folderOwners, releasedNote, releaseHalfWritten, releaseOwners, type FolderOwner } from "../lockfile/folder-owners.js";
 import { decideUnverifiedInstall, platformClean, platformSecurityVerdict, UNVERIFIED_EXIT_CODE, type PlatformVerdict } from "../lib/platform-security.js";
+import { halfWrittenNote, watchWrite } from "./partial-write.js";
 import {
   isApprovedTier,
   printDefaultPin,
@@ -283,6 +284,8 @@ interface BundleUpdateArgs {
   pin: EntryPin;
   allowUnverified?: boolean;
   yes?: boolean;
+  /** The write failed after it changed the skill's folder. */
+  onHalfWritten: (files: readonly string[]) => void;
 }
 
 /**
@@ -393,7 +396,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
   const agentFiles = withoutAgentRulesFiles(bundle.files);
   const newFileKeys = bundle.fileList.filter((p) => !isAgentRulesFile(p)).sort();
   try {
-    installSymlink(
+    watchWrite(name, skillsDirs(args.entryTargets, args.projectRoot, args.global, true), () => installSymlink(
       name,
       content,
       args.entryTargets,
@@ -404,7 +407,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
         anyPath: true,
         previousFiles: args.otherFiles ?? recordedFiles(entry),
       },
-    );
+    ), () => args.onHalfWritten(newFileKeys));
   } catch (err) {
     console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
     raiseExitCode(1);
@@ -693,6 +696,15 @@ async function updateTarget(
       if (note) console.log(yellow(`  ${note}`));
     };
 
+    const onHalfWritten = (files: readonly string[]): void => {
+      const note = halfWrittenNote(name, releaseHalfWritten(lock.skills, name, owners, files));
+      if (note) console.log(yellow(`  ${note}`));
+    };
+    // 1996: a plugin of the same repository may hold an approved copy in this
+    // folder; it is kept under the same rule as the entry's own.
+    const holder = approvedHolder(lock.skills, name, entry.source, owners);
+    const held = holder && holder.key !== name ? { ...entry, tier: holder.tier, bundleSha: holder.bundleSha, key: holder.key } : entry;
+
     const parsed = parseSource(entry.source ?? "");
     const spin = spinner(`Checking ${name}`);
 
@@ -706,7 +718,7 @@ async function updateTarget(
       // version's commit, not the branch head, unless the entry reads a ref
       // the user chose.
       const pin: EntryPin = parsed.type === "github"
-        ? await resolveEntryPin(parsed.owner, parsed.repo, name, entry, privateSource)
+        ? await resolveEntryPin(parsed.owner, parsed.repo, name, held, privateSource)
         : { approved: null, explicit: false };
 
       // 1996: only the source the lock names. A skill that is gone there, or
@@ -752,7 +764,7 @@ async function updateTarget(
           name, entry, content: result.content, sha: result.sha, sourceCommitSha: result.sourceCommitSha,
           legacySha: result.files ? computeSha(result.files) : null,
           bundle, parsed, privateSource, entryTargets, known: detectedAgents, otherFiles, projectRoot, global, usesShared,
-          pin, allowUnverified: opts.allowUnverified, yes: opts.yes,
+          pin, allowUnverified: opts.allowUnverified, yes: opts.yes, onHalfWritten,
         });
         if (next) {
           lock.skills[name] = next.entry;
@@ -910,15 +922,15 @@ async function updateTarget(
       }
 
       try {
-        installSymlink(
+        watchWrite(name, skillsDirs(entryTargets, projectRoot, global, true), () => installSymlink(
           name,
           result.content,
           entryTargets,
           { global, projectRoot },
           agentFiles,
-        );
+        ), () => onHalfWritten(newFileKeys));
       } catch (err) {
-        // Keep the old lock entry: recording the new sha for files that were
+        // Keep the old version in the lock: recording the new sha for files that were
         // never written would report the skill as up to date next run.
         console.log(yellow(`  ${name}: `) + dim(`could not write the update (${(err as Error).message})`));
         raiseExitCode(1);

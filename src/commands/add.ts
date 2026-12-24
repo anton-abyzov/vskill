@@ -27,8 +27,6 @@ import { ensureLockfile, writeLockfile, readLockfile, removeSkillFromLock } from
 import { buildGitHubInstallLockEntry } from "./add-lockfile.js";
 import { prepareGitHubSkillBundle } from "./add-github-bundle.js";
 import {
-  bundleFacts,
-  commandReviewFindings,
   gateBundle,
   readLocalBundle,
   reportBundleGate,
@@ -61,6 +59,9 @@ import {
 } from "./install-trust.js";
 import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
+import { childPath, safeRepoPath, safeSegment } from "../installer/safe-segment.js";
+import { exitCodeOf, raiseExitCode } from "./exit-code.js";
+import { gatePluginCommands } from "./plugin-commands-gate.js";
 import { decideRegistryTier, decideRegistryTierForSkills, printTierDecision, readPluginDirSkills } from "../lib/registry-tier.js";
 import { discoverSkills, getDefaultBranch, getBranchHeadSha, checkRepoExists, warnRateLimitOnce, wasGitHubRateLimited } from "../discovery/github-tree.js";
 import { githubFetch, GitHubFetchError, privateRepoHint } from "../lib/github-fetch.js";
@@ -636,10 +637,16 @@ async function installMarketplaceRepo(
   const fetchedPlugins: Array<{ plugin: (typeof allPluginsToInstall)[number]; flat: boolean; skills: FetchedSkill[] }> = [];
   const failPlugin = (name: string, err: unknown): void => {
     console.error(red(`  ✗ ${name}: ${(err as Error).message}`));
-    if (err instanceof InstallRefusal) process.exitCode = err.exitCode;
+    raiseExitCode(exitCodeOf(err));
     results.push({ name, installed: false, method: "failed" });
   };
   for (const plugin of allPluginsToInstall) {
+    try {
+      safeSegment(plugin.name, "plugin name");
+    } catch (err) {
+      failPlugin(String(plugin.name), err);
+      continue;
+    }
     // 0826: a marketplace plugin whose `source` is `"./"` lives at the repo
     // root — the previous guard (`if (!pluginPath) … failed`) short-circuited
     // those installs. Keep the path normalization but allow an empty value to
@@ -669,6 +676,7 @@ async function installMarketplaceRepo(
         const skillDirs = ((await skillsRes.json()) as Array<{ name: string; type: string }>)
           .filter((e) => e.type === "dir");
         for (const sd of skillDirs) {
+          safeSegment(sd.name, "skill folder name");
           const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}${pathSegment}/skills/${sd.name}/SKILL.md`;
           const contentRes = await githubFetch(rawUrl);
           if (!contentRes.ok) continue;
@@ -707,7 +715,7 @@ async function installMarketplaceRepo(
   );
   if (siblings.refusal) {
     console.error(red(`  ${siblings.refusal}`));
-    process.exitCode = 1;
+    raiseExitCode(1);
     for (const f of fetchedPlugins) results.push({ name: f.plugin.name, installed: false, method: "failed" });
     fetchedPlugins.length = 0;
   }
@@ -722,7 +730,7 @@ async function installMarketplaceRepo(
         // untouched (no-touch principle).
         const processedContent = flat ? ensureFrontmatter(content, name) : ensureFrontmatter(content, name, true);
         for (const baseDir of uniqueInstallBases(opts, agents)) {
-          writePluginSkill(join(baseDir, name), processedContent, bundle);
+          writePluginSkill(childPath(baseDir, name, "skill folder"), processedContent, bundle);
         }
         installedSkillNames.push(name);
         pluginSkillContents.set(plugin.name, [...(pluginSkillContents.get(plugin.name) ?? []), { name, content }]);
@@ -2071,7 +2079,9 @@ async function installAllRepoPlugins(
       await installRepoPlugin(ownerRepo, p.name, forceOpts);
       installed++;
     } catch (err) {
-      console.error(yellow(`  Failed: ${(err as Error).message}`));
+      // 1996: a refused plugin fails the run (1 over 3), as a single install would.
+      console.error(red(`  ${err instanceof InstallRefusal ? "Refused" : "Failed"}: ${(err as Error).message}`));
+      raiseExitCode(exitCodeOf(err));
       failed++;
     }
   }
@@ -2104,7 +2114,7 @@ async function fetchPluginSkillBundle(
   skillMd: string,
 ): Promise<PluginSkillBundle> {
   const prepared = await prepareGitHubSkillBundle({ owner, repo, ref, skillMdPath, force, skillMd });
-  if (!prepared.ok) throw new Error(prepared.message);
+  if (!prepared.ok) throw new InstallRefusal(prepared.message, 1);
   return { ...prepared.bundle, bundleSha: prepared.bundleSha, treeHash: prepared.treeHash, treeHashGap: prepared.treeHashGap, gate: prepared.gate };
 }
 
@@ -2165,12 +2175,17 @@ async function installRepoPlugin(
   if (!owner || !repo) {
     throw new Error("--repo must be in owner/repo format (e.g. anton-abyzov/vskill)");
   }
+  // 1996: the name becomes a folder and a lockfile key.
+  pluginName = safeSegment(pluginName, "plugin name");
 
   // Fetch marketplace.json from GitHub. A missing manifest is NOT fatal:
   // the --plugin help text promises "checks marketplace.json, then plugins/
   // folder", so we fall through to the plugins/<name>/ probe below (F3).
   const branch = await getDefaultBranch(owner, repo);
-  const manifestUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/.claude-plugin/marketplace.json`;
+  // 1996: read everything at the branch's commit, so each skill folder has a
+  // Git tree a verified-skill.com verdict can match.
+  const readRef = (await getBranchHeadSha(owner, repo, branch)) ?? branch;
+  const manifestUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/.claude-plugin/marketplace.json`;
   const manifestSpin = spinner("Fetching marketplace.json");
   let manifestContent: string | null = null;
   try {
@@ -2194,7 +2209,7 @@ async function installRepoPlugin(
     const probeSpin = spinner(`Looking for "${pluginName}" folder in repo`);
     try {
       const probeRes = await githubFetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${pluginName}`,
+        `https://api.github.com/repos/${owner}/${repo}/contents/plugins/${pluginName}?ref=${encodeURIComponent(readRef)}`,
         { headers: { "User-Agent": "vskill-cli" } },
       );
       if (probeRes.ok) {
@@ -2226,7 +2241,8 @@ async function installRepoPlugin(
       ? "0.0.0"
       : getPluginVersion(pluginName, manifestContent) || "0.0.0";
   // "./" or a trailing slash would put an empty segment in every path below.
-  const pluginPath = pluginSource.replace(/^\.\//, "").replace(/\/+$/, "");
+  const pluginPath = safeRepoPath(pluginSource);
+  if (pluginPath === null) throw new Error(`Plugin "${pluginName}" has a source path that leaves its folder: ${pluginSource}`);
   const pathPrefix = pluginPath ? `${pluginPath}/` : "";
 
   // Blocklist + rejection check BEFORE fetching content
@@ -2254,19 +2270,20 @@ async function installRepoPlugin(
   let flatLayout = false;
   try {
     const res = await githubFetch(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}skills`,
+      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}skills?ref=${encodeURIComponent(readRef)}`,
       { headers: { "User-Agent": "vskill-cli" } },
     );
     if (res.ok) {
       skillEntries = ((await res.json()) as GHEntry[]).filter((e) => e.type === "dir");
     }
   } catch { /* skills dir might not exist */ }
+  for (const e of skillEntries) safeSegment(e.name, "skill folder name");
 
   // Flat layout fallback: check for SKILL.md directly at plugin root
   if (skillEntries.length === 0) {
     try {
       const res = await githubFetch(
-        `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${pathPrefix}SKILL.md`,
+        `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${pathPrefix}SKILL.md`,
       );
       if (res.ok) {
         flatLayout = true;
@@ -2278,13 +2295,14 @@ async function installRepoPlugin(
   let cmdEntries: GHEntry[] = [];
   try {
     const res = await githubFetch(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}commands`,
+      `https://api.github.com/repos/${owner}/${repo}/contents/${pathPrefix}commands?ref=${encodeURIComponent(readRef)}`,
       { headers: { "User-Agent": "vskill-cli" } },
     );
     if (res.ok) {
       cmdEntries = ((await res.json()) as GHEntry[]).filter((e) => e.name.endsWith(".md"));
     }
   } catch { /* commands dir might not exist */ }
+  for (const e of cmdEntries) safeSegment(e.name, "command file name");
 
   discoverSpin.stop(green(`Found ${skillEntries.length} skills, ${cmdEntries.length} commands`));
 
@@ -2314,7 +2332,7 @@ async function installRepoPlugin(
     const skillMdPath = flatLayout
       ? `${pathPrefix}SKILL.md`
       : `${pathPrefix}skills/${entry.name}/SKILL.md`;
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${skillMdPath}`;
+    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${skillMdPath}`;
     let content: string | null = null;
     try {
       const res = await githubFetch(rawUrl);
@@ -2322,14 +2340,14 @@ async function installRepoPlugin(
     } catch { /* skip unavailable skills */ }
     if (content === null) continue;
     // Throws on a failed download or a blocking finding in a bundled file.
-    const bundle = await fetchPluginSkillBundle(owner, repo, branch, skillMdPath, !!opts.force, content);
+    const bundle = await fetchPluginSkillBundle(owner, repo, readRef, skillMdPath, !!opts.force, content);
     skills.push({ name: entry.name, content, bundle });
     allContent.push(content);
   }
 
   const commands: Array<{ name: string; content: string }> = [];
   for (const entry of cmdEntries) {
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${pathPrefix}commands/${entry.name}`;
+    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${readRef}/${pathPrefix}commands/${entry.name}`;
     try {
       const res = await githubFetch(rawUrl);
       if (res.ok) {
@@ -2364,7 +2382,7 @@ async function installRepoPlugin(
   // (install-trust.ts settlePluginReview).
   const combinedHardFail = hardFailIds(scanResult.findings);
   if (combinedHardFail.length > 0 && !opts.force) {
-    throw new Error(`Scan FAIL (${combinedHardFail.join(", ")}). Refusing to install. Use --force to install anyway.`);
+    throw new InstallRefusal(`Scan FAIL (${combinedHardFail.join(", ")}). Refusing to install. Use --force to install anyway.`, 1);
   }
   // 1996: the skills and commands land side by side: one gate across them
   // for hard-fail findings, and a file naming a sibling's file makes both
@@ -2381,22 +2399,15 @@ async function installRepoPlugin(
       ? [{ name: "commands", dir: `${pathPrefix}commands`, files: Object.fromEntries(commands.map((c) => [c.name, c.content])) }]
       : []),
   ], { force: !!opts.force });
-  if (siblings.refusal) throw new Error(siblings.refusal);
+  if (siblings.refusal) throw new InstallRefusal(siblings.refusal, 1);
+  // 1996: commands get the same code-aware gate as a skill folder.
+  const commandGate = gatePluginCommands(commands, { force: !!opts.force, siblingReasons: siblings.reasons.get("commands") });
+  if (commandGate.refusal) throw new InstallRefusal(commandGate.refusal, 1);
   if (!opts.dryRun) {
-    const commandReview = commands
-      .map((c) => ({ path: `commands/${c.name}`, findings: commandReviewFindings(c.content) }))
-      .filter((c) => c.findings.length > 0);
-    const commandSiblingReasons = siblings.reasons.get("commands") ?? [];
-    const baseCommandFacts = commands.length > 0
-      ? bundleFacts(gateBundle(Object.fromEntries(commands.map((c) => [`commands/${c.name}`, c.content]))))
-      : undefined;
-    const commandFacts = baseCommandFacts && commandSiblingReasons.length > 0
-      ? { ...baseCommandFacts, docsOnly: false, reasons: [...baseCommandFacts.reasons, ...commandSiblingReasons].slice(0, 5) }
-      : baseCommandFacts;
     await settlePluginReview(owner, repo, await isPrivateOrUnknownRepo(owner, repo), opts, skills.filter((s) => s.bundle).map((s) => ({
       name: s.name, gate: s.bundle!.gate, executables: s.bundle!.executables, treeHash: s.bundle!.treeHash,
       treeHashGap: s.bundle!.treeHashGap,
-    })), commandReview, commandFacts, branch);
+    })), commandGate.review, commandGate.facts, readRef);
   }
 
   // Detect agents
@@ -2460,7 +2471,7 @@ async function installRepoPlugin(
   const doneBases = new Map<string, boolean>();
   for (const agent of selectedAgents) {
     const baseDir = resolveInstallBase(opts, agent);
-    const plugDir = basename(baseDir) === pluginName ? baseDir : join(baseDir, pluginName);
+    const plugDir = basename(baseDir) === pluginName ? baseDir : childPath(baseDir, pluginName, "plugin folder");
     // 0894: shared readers share one copy in .agents/skills.
     if (doneBases.has(baseDir)) {
       if (doneBases.get(baseDir)) locations.push(`${agent.displayName}: ${plugDir}`);
@@ -2475,7 +2486,7 @@ async function installRepoPlugin(
         // (e.g., frontend-design plugin containing frontend-design skill)
         const skillDir = skill.name === pluginName
           ? plugDir
-          : join(plugDir, skill.name);
+          : childPath(plugDir, skill.name, "skill folder");
         writePluginSkill(
           skillDir,
           ensureFrontmatter(skill.content, skill.name, true),
@@ -2483,10 +2494,10 @@ async function installRepoPlugin(
           previousFilesFor(skill.name === pluginName ? "" : `${skill.name}/`),
         );
       }
-      // Commands: {agent-dir}/{plugin-name}/{command-name}.md
-      for (const cmd of commands) {
+      // Commands: {agent-dir}/{plugin-name}/{command-name}.md (never an agent rules file)
+      for (const cmd of commandGate.installable) {
         mkdirSync(plugDir, { recursive: true });
-        writeFileSync(join(plugDir, cmd.name), cmd.content, "utf-8");
+        writeFileSync(childPath(plugDir, cmd.name, "command file"), cmd.content, "utf-8");
       }
       ensureSkillMdNaming(plugDir, { caseOnly: true });
       doneBases.set(baseDir, true);
@@ -2977,10 +2988,9 @@ async function addCommandInner(
   if (results.some((r) => !r.installed && r.verdict === "UNVERIFIED")) {
     console.log(dim("Use --allow-unverified to install skills verified-skill.com has no verdict for (local scan only)."));
   }
-  // 1996: a refused skill makes the run fail like a single install would
-  // (1 for a security refusal, 3 when the only refusals are unverified).
-  if (results.some((r) => !r.installed && ["FAIL", "SECURITY_FAIL"].includes(r.verdict))) process.exitCode = 1;
-  else if (results.some((r) => !r.installed && r.verdict === "UNVERIFIED")) process.exitCode = UNVERIFIED_EXIT_CODE;
+  // 1996: a skill that did not install makes the run fail like a single
+  // install would: 1 for any refusal or error, 3 when every one is unverified.
+  for (const r of results) if (!r.installed) raiseExitCode(r.verdict === "UNVERIFIED" ? UNVERIFIED_EXIT_CODE : 1);
 
   // Post-install hint: check if other installed skills have updates (T-011/T-012/T-013)
   const { postInstallHint } = await import("./outdated.js");
@@ -3159,7 +3169,7 @@ async function installFromRegistry(
         : detail.trustTier === "T1" ? yellow
         : green;
       console.log(
-        `${bold("Trust:")} ${trustColor(`${detail.trustTier} (${trustLabel})`)}` +
+        `${bold("Registry trust (name only, not this folder):")} ${trustColor(`${detail.trustTier} (${trustLabel})`)}` +
           (detail.trustScore != null ? ` ${dim(`score ${detail.trustScore}/100`)}` : "")
       );
 

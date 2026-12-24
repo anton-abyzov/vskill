@@ -236,3 +236,23 @@ export function printTierDecision(name: string, d: RegistryTierDecision): void {
   const note = tierNote(name, d);
   if (note) console.log(yellow(`  ${note}`));
 }
+
+const TREE_VERDICT_TIERS: ReadonlySet<string> = new Set(["VERIFIED", "CERTIFIED"]);
+
+/**
+ * 1996: the lock tier for content written with no verdict for its exact Git
+ * tree (inline registry content, plugin and local sources): never VERIFIED
+ * or CERTIFIED, whatever the registry lists for the name.
+ */
+export function tierWithoutTreeVerdict(tier: string | null | undefined): string {
+  return !tier || TREE_VERDICT_TIERS.has(tier.toUpperCase()) ? "UNSCANNED" : tier;
+}
+
+/**
+ * 1996: the lock tier after a metadata-only bump (same content): a
+ * name-level registry tier may lower the recorded tier, never raise it to
+ * VERIFIED or CERTIFIED.
+ */
+export function tierAfterMetadataBump(entryTier: string, registryTier: string | null | undefined): string {
+  return registryTier && !TREE_VERDICT_TIERS.has(registryTier.toUpperCase()) ? registryTier : entryTier;
+}

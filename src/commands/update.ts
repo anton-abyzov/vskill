@@ -2,6 +2,7 @@
 // vskill update -- update installed skills
 // ---------------------------------------------------------------------------
 
+import { raiseExitCode } from "./exit-code.js";
 import { unlinkSync, rmdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 // 0706 T-005: `relative` + `sep` for cross-platform ghost-file cleanup guard.
 import { join, resolve, relative, isAbsolute, sep as pathSep } from "node:path";
@@ -24,7 +25,7 @@ import { isPrivateSource, unconfirmedSkipNote } from "../lib/private-source.js";
 import { fetchFromSource, fetchGitHubSourceBundle, computeSha, type FetchedBundle } from "../updater/source-fetcher.js";
 import { gateBundle, blockingSummary, bundleFacts, withoutAgentRulesFiles } from "./bundle-gate.js";
 import { isAgentRulesFile } from "../scanner/bundle-scan.js";
-import { decideRegistryTier, printTierDecision } from "../lib/registry-tier.js";
+import { decideRegistryTier, printTierDecision, tierAfterMetadataBump, tierWithoutTreeVerdict } from "../lib/registry-tier.js";
 import { collectDeprecations, deprecationNotice, readDeprecation } from "../lib/deprecation.js";
 import {
   resolveVersion,
@@ -355,7 +356,7 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
     : { state: "unverified", why: "this source has no verified-skill.com verdict" };
   const verdict = withCoverage(raw, uncoveredCommit(args.pin, args.sourceCommitSha));
   if (verdict.state === "blocked") {
-    process.exitCode = 1;
+    raiseExitCode(1);
     return false;
   }
   const settled = await settleBundle(gateArgs, verdict, gate, {
@@ -370,11 +371,11 @@ async function platformAllowsUpdate(args: BundleUpdateArgs, gate: ReturnType<typ
     // <name>` without a terminal and shows this line (classifyUpdateRun).
     console.log(
       red(
-        `  Refusing to update ${args.name}: unverified by verified-skill.com and it ships executable content; ` +
+        `  Refusing to update ${args.name}: unverified by verified-skill.com and not inert (more than markdown and media, or scan findings); ` +
           `rerun with --allow-unverified to update on the local scan alone.`,
       ),
     );
-    process.exitCode = UNVERIFIED_EXIT_CODE;
+    raiseExitCode(UNVERIFIED_EXIT_CODE);
     return false;
   }
   return true;
@@ -420,7 +421,7 @@ async function updateFromBundle(args: BundleUpdateArgs): Promise<{ entry: SkillL
     console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} bundled file(s):`));
     console.log(red(blockingSummary(gate)));
     console.log(dim("  The installed copy was left as it is. `vskill install --force` takes this version anyway (not recommended)."));
-    process.exitCode = 1;
+    raiseExitCode(1);
     return null;
   }
   if (!(await platformAllowsUpdate(args, gate))) {
@@ -643,7 +644,7 @@ async function updateTarget(
         } else console.log(dim(`${name}: already up to date (private)`));
       } catch (error) {
         console.error(`Private update failed for ${name}: ${(error as Error).message}`);
-        process.exitCode = 1;
+        raiseExitCode(1);
       }
       continue;
     }
@@ -794,7 +795,7 @@ async function updateTarget(
             version: platformResult.version,
             // Canonical (string-mode) sha — heals legacy map-mode entries.
             sha: result.sha,
-            tier: platformResult.tier || entry.tier,
+            tier: tierAfterMetadataBump(entry.tier, platformResult.tier),
             installedAt: new Date().toISOString(),
             ...commitField(result.sourceCommitSha),
           }, true);
@@ -846,13 +847,13 @@ async function updateTarget(
       const skillMdHardFail = hardFailIds(scanResult.findings);
       if (skillMdHardFail.length > 0 && gate.blocking.length === 0) {
         console.log(red(`  Refusing to update ${name}: scan FAILED (${skillMdHardFail.join(", ")})`));
-        process.exitCode = 1;
+        raiseExitCode(1);
         continue;
       }
       if (gate.blocking.length > 0) {
         console.log(red(`  Refusing to update ${name}: blocking findings in ${gate.blocking.length} file(s):`));
         console.log(red(blockingSummary(gate)));
-        process.exitCode = 1;
+        raiseExitCode(1);
         continue;
       }
       {
@@ -865,7 +866,7 @@ async function updateTarget(
         );
         if (decision === "blocked") {
           console.log(red(`  Refusing to update ${name}: unverified and not inert; rerun with --allow-unverified to update on the local scan alone.`));
-          process.exitCode = UNVERIFIED_EXIT_CODE;
+          raiseExitCode(UNVERIFIED_EXIT_CODE);
           continue;
         }
       }
@@ -957,7 +958,8 @@ async function updateTarget(
         ...entryWithoutBundle,
         version: newVersion,
         sha: result.sha,
-        tier: result.tier,
+        // 1996: none of these sources carries an exact-tree verdict.
+        tier: tierWithoutTreeVerdict(result.tier),
         installedAt: new Date().toISOString(),
         files: newFileKeys,
         // 0932: the commit the new content came from (was left stale).

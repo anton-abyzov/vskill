@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { lstatSync } from "node:fs";
+import { safeRepoPath } from "../installer/safe-segment.js";
 import type { SkillSearchResult } from "../api/client.js";
 
 /**
@@ -40,11 +41,12 @@ export function pickShortName(
  * The repo-relative folder of a marketplace plugin whose `source` is a local
  * path ("./plugins/x", "./"), or null when the source is something else (an
  * object such as `{ source: "github", repo: "..." }` pointing at another
- * repo), which a single-repo install cannot read and must skip.
+ * repo), which a single-repo install cannot read and must skip, or a path
+ * that steps out of its folder.
  */
 export function localPluginPath(source: unknown): string | null {
-  if (typeof source !== "string") return null;
-  return source.replace(/^\.\//, "").replace(/\/+$/, "");
+  // 1996: a path with a `..`, `.` or empty segment is not a folder of this repo.
+  return safeRepoPath(source);
 }
 
 /**

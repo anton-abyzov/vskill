@@ -1,0 +1,81 @@
+// ---------------------------------------------------------------------------
+// 1996: names a remote manifest or listing supplies (a marketplace plugin
+// name, a skill or command folder name) become folder names on disk and
+// lockfile keys. Each must be one plain path segment before it is joined to
+// anything, and the joined path must stay inside its base folder.
+// ---------------------------------------------------------------------------
+
+import { isAbsolute, join, relative, resolve } from "node:path";
+
+/** Longest name accepted as one folder or file name. */
+export const MAX_SEGMENT_LENGTH = 128;
+
+const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
+
+/** A name refused as a path segment. */
+export class UnsafePathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsafePathError";
+  }
+}
+
+/**
+ * Why `raw` is not one safe path segment, or null. Checked on the NFC form:
+ * no separator, no `.` or `..`, no leading dot, no control character, no
+ * colon, no trailing dot or space, not an object key like `__proto__`, and
+ * at most MAX_SEGMENT_LENGTH characters.
+ */
+export function unsafeSegment(raw: unknown): string | null {
+  if (typeof raw !== "string") return "is not a string";
+  const name = raw.normalize("NFC");
+  if (name.length === 0) return "is empty";
+  if (name.length > MAX_SEGMENT_LENGTH) return `is longer than ${MAX_SEGMENT_LENGTH} characters`;
+  if (/[/\\]/.test(name)) return "contains a path separator";
+  if (name === "." || name === "..") return "is a relative path step";
+  if (name.startsWith(".")) return "starts with a dot";
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "contains a control character";
+  if (name.includes(":")) return "contains a colon";
+  if (/[. ]$/.test(name)) return "ends with a dot or space";
+  if (RESERVED.has(name.toLowerCase())) return "is a reserved name";
+  return null;
+}
+
+/** `raw` as one NFC path segment; throws UnsafePathError naming `what` otherwise. */
+export function safeSegment(raw: unknown, what: string): string {
+  const why = unsafeSegment(raw);
+  if (why) throw new UnsafePathError(`Refusing ${what} ${JSON.stringify(String(raw)).slice(0, 80)}: it ${why}.`);
+  return (raw as string).normalize("NFC");
+}
+
+/** Throws UnsafePathError unless `target` resolves inside `base` (or is `base`). */
+export function assertInside(base: string, target: string, what = "path"): void {
+  const rel = relative(resolve(base), resolve(target));
+  if (rel === "") return;
+  if (rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
+    throw new UnsafePathError(`Refusing to write ${what} outside ${base}.`);
+  }
+}
+
+/** `join(base, name)` for one safe segment `name`, checked to stay inside `base`. */
+export function childPath(base: string, name: unknown, what: string): string {
+  const target = join(base, safeSegment(name, what));
+  assertInside(base, target, what);
+  return target;
+}
+
+/**
+ * A repository folder path from a manifest (`./plugins/x`, `plugins/x/`),
+ * without the leading `./` and trailing slashes, or null when any segment
+ * is `.`, `..`, empty, or holds a backslash or control character. "" is the
+ * repository root.
+ */
+export function safeRepoPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const path = raw.normalize("NFC").replace(/^\.\//, "").replace(/\/+$/, "");
+  if (path === "") return "";
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === "." || seg === ".." || /[\\\u0000-\u001f\u007f]/.test(seg)) return null;
+  }
+  return path;
+}

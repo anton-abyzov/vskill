@@ -173,7 +173,7 @@ describe("remove", () => {
     p.lock({ kit: { source: "registry:kit" } });
     expect(await p.exitCode(() => remove("kit", { force: true, local: true }))).toBe(1);
     expect(snapshot(p.outside)).toEqual(before);
-    if (rel.startsWith(".claude")) expect(p.lockedSkills().kit).toBeDefined();
+    expect(p.lockedSkills().kit).toBeDefined();
   });
 
   it("removes a skill and the agent's link to it", async () => {

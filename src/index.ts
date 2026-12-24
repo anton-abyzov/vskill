@@ -175,16 +175,16 @@ program
   });
 
 program
-  .command("remove <skill-name>")
-  .description("Remove an installed skill from all agents")
+  .command("remove <skill-names...>")
+  .description("Remove an installed skill from all agents (several names are removed together)")
   .option("--global", "Only remove from global agent directories")
   .option("--local", "Only remove from local agent directories")
   .option("--force", "Skip confirmation and proceed even if not in lockfile")
   // 0724 T-007: structured per-agent JSON output (matches enable/disable shape).
   .option("--json", "Emit machine-readable JSON of the per-agent action report")
-  .action(async (skillName: string, opts) => {
+  .action(async (skillNames: string[], opts) => {
     const { removeCommand } = await import("./commands/remove.js");
-    await removeCommand(skillName, opts);
+    await removeCommand(skillNames, opts);
   });
 
 // 0894: check skill folders across every agent's dirs; --fix repairs links.

@@ -5,11 +5,11 @@
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { resolveTilde } from "../utils/paths.js";
-import { detectInstalledAgents } from "../agents/agents-registry.js";
+import { detectInstalledAgents, type AgentDefinition } from "../agents/agents-registry.js";
 import { agentGlobalInstallDirs } from "../agents/global-dirs.js";
 import { readLockfile, removeSkillFromLock } from "../lockfile/index.js";
 import { resolveLocalSkillRoot } from "../lockfile/local-root.js";
-import { claimant } from "../lockfile/folder-owners.js";
+import { claimant, type FolderOwner } from "../lockfile/folder-owners.js";
 import { claudePluginUninstall } from "../utils/claude-plugin.js";
 import { isPluginEnabled } from "../settings/index.js";
 import {
@@ -40,13 +40,8 @@ async function confirm(message: string): Promise<boolean> {
   });
 }
 
-export async function removeCommand(
-  skillName: string,
-  opts: RemoveOptions,
-): Promise<void> {
-  // Read lockfile to check if skill exists
-  const globalAgentsRoot = resolveTilde("~/.agents");
-  const projectRoot = resolveLocalSkillRoot();
+/** The lock entries `skillName` has in the scopes `opts` selects. */
+function lockedEntries(skillName: string, opts: RemoveOptions, projectRoot: string, globalAgentsRoot: string) {
   const lock = readLockfile(opts.global ? globalAgentsRoot : projectRoot);
   const projectEntry = opts.global ? undefined : lock?.skills[skillName];
   const globalLock = opts.local ? null : opts.global ? lock : readLockfile(globalAgentsRoot);
@@ -57,33 +52,64 @@ export async function removeCommand(
     globalEntry = readLockfile(legacyRoot)?.skills[skillName];
     if (globalEntry) globalLockRoot = legacyRoot;
   }
-  const skillEntry = projectEntry ?? globalEntry;
+  return { projectEntry, globalEntry, globalLockRoot };
+}
 
-  if (!skillEntry && !opts.force) {
+/** Remove one skill, or several together: entries that name each other's folders can only go that way. */
+export async function removeCommand(
+  skillNames: string | readonly string[],
+  opts: RemoveOptions,
+): Promise<void> {
+  const names = [...new Set(typeof skillNames === "string" ? [skillNames] : skillNames)];
+  const globalAgentsRoot = resolveTilde("~/.agents");
+  const projectRoot = resolveLocalSkillRoot();
+
+  for (const name of opts.force ? [] : names) {
+    const { projectEntry, globalEntry } = lockedEntries(name, opts, projectRoot, globalAgentsRoot);
+    if (projectEntry ?? globalEntry) continue;
     console.error(
-      red(`Skill "${skillName}" not found in lockfile.\n`) +
+      red(`Skill "${name}" not found in lockfile.\n`) +
         dim("Use --force to attempt removal anyway."),
     );
     process.exit(1);
+    return;
   }
 
   // Detect installed agents
   const agents = await detectInstalledAgents();
 
   // 1996: every folder below is deleted, so one that another entry (a plugin
-  // that installed a skill of this name) also names is not this entry's to delete.
-  const claimed =
-    (opts.global ? null : claimant(lock?.skills, skillName, skillName, [
+  // that installed a skill of this name) also names is not this entry's to
+  // delete, unless that entry is being removed in the same run.
+  const claimedBy = (name: string, leaving: ReadonlySet<string>): FolderOwner | null =>
+    (opts.global ? null : claimant(readLockfile(projectRoot)?.skills, name, name, [
       ...agents.map((a) => join(projectRoot, a.localSkillsDir)), join(projectRoot, ".agents", "skills"),
-    ])) ??
-    (opts.local ? null : [globalAgentsRoot, dirname(globalAgentsRoot)].map((root) => claimant(readLockfile(root)?.skills, skillName, skillName, [
+    ], leaving)) ??
+    (opts.local ? null : [globalAgentsRoot, dirname(globalAgentsRoot)].map((root) => claimant(readLockfile(root)?.skills, name, name, [
       ...agents.flatMap((a) => agentGlobalInstallDirs(a, resolveTilde)), join(globalAgentsRoot, "skills"),
-    ])).find((o) => o !== null) ?? null);
-  if (claimed) {
+    ], leaving)).find((o) => o !== null) ?? null);
+  /** `keys` and every entry that has to go before them. */
+  const withBlockers = (keys: readonly string[]): Set<string> => {
+    const all = new Set(keys);
+    for (const key of all) for (let o = claimedBy(key, all); o; o = claimedBy(key, all)) all.add(o.key);
+    return all;
+  };
+  const refuse = (name: string, claimed: FolderOwner): void => {
+    const deadlock = names.some((n) => withBlockers([claimed.key]).has(n));
+    const level = opts.global ? " --global" : opts.local ? " --local" : "";
     console.error(
-      red(`Not removing ${skillName}: ${claimed.path} also belongs to ${claimed.key}, installed from ${claimed.entry.source}. Nothing was removed.\n`) +
-        dim(`Run vskill remove ${claimed.key} first, then remove ${skillName}.`),
+      red(`Not removing ${name}: ${claimed.path} also belongs to ${claimed.key}, installed from ${claimed.entry.source}. Nothing of it was removed.\n`) +
+        dim(deadlock
+          ? `Each names a folder of the other. To remove them together, run vskill remove ${[...withBlockers(names)].join(" ")}${level}`
+          : `Run vskill remove ${claimed.key} first, then remove ${name}.`),
     );
+  };
+
+  const leaving = new Set(names);
+  for (const name of names) {
+    const claimed = claimedBy(name, leaving);
+    if (!claimed) continue;
+    refuse(name, claimed);
     process.exit(1);
     return;
   }
@@ -91,7 +117,7 @@ export async function removeCommand(
   // Confirmation prompt
   if (!opts.force) {
     const yes = await confirm(
-      `Remove skill ${bold(skillName)} from all agents?`,
+      `Remove skill${names.length === 1 ? "" : "s"} ${names.map((n) => bold(n)).join(", ")} from all agents?`,
     );
     if (!yes) {
       console.log(dim("Cancelled."));
@@ -99,6 +125,29 @@ export async function removeCommand(
     }
   }
 
+  const reports: object[] = [];
+  for (const name of names) {
+    // An entry that could not be removed keeps what it names.
+    const claimed = leaving.size < names.length ? claimedBy(name, leaving) : null;
+    if (claimed) {
+      refuse(name, claimed);
+      raiseExitCode(1);
+      leaving.delete(name);
+      continue;
+    }
+    const { report, removed } = removeOne(name, opts, agents, projectRoot, globalAgentsRoot);
+    reports.push(report);
+    if (!removed) leaving.delete(name);
+  }
+  if (opts.json) console.log(JSON.stringify(typeof skillNames === "string" || names.length === 1 ? reports[0] : reports));
+}
+
+/** Delete the folders and lock entries of one skill nobody else claims, and say what was done. */
+function removeOne(
+  skillName: string, opts: RemoveOptions, agents: AgentDefinition[], projectRoot: string, globalAgentsRoot: string,
+): { report: object; removed: boolean } {
+  const { projectEntry, globalEntry, globalLockRoot } = lockedEntries(skillName, opts, projectRoot, globalAgentsRoot);
+  const skillEntry = projectEntry ?? globalEntry;
   let removedCount = 0;
   const removedFrom: string[] = [];
   // F5: track which agents actually had files deleted so the per-agent
@@ -272,20 +321,19 @@ export async function removeCommand(
     agents,
   });
 
-  if (opts.json) {
-    console.log(
-      JSON.stringify({
-        skill: skillName,
-        scope,
-        pluginId,
-        pluginUninstallOk,
-        removedCount,
-        removedFrom,
-        perAgent: perAgent.map(({ line: _line, ...rest }) => rest),
-      }),
-    );
-    return;
-  }
+  const result = {
+    report: {
+      skill: skillName,
+      scope,
+      pluginId,
+      pluginUninstallOk,
+      removedCount,
+      removedFrom,
+      perAgent: perAgent.map(({ line: _line, ...rest }) => rest),
+    },
+    removed: failed.size === 0,
+  };
+  if (opts.json) return result;
 
   // Summary (human-readable)
   if (removedCount > 0) {
@@ -314,4 +362,5 @@ export async function removeCommand(
   if (skillEntry && failed.size === 0) {
     console.log(dim("\nLockfile updated."));
   }
+  return result;
 }

@@ -136,7 +136,13 @@ function lockWithSha(sha: string) {
 }
 
 function fetchOk(text: string) {
-  return { ok: true, status: 200, text: async () => text, json: async () => ({}) };
+  return {
+    ok: true,
+    status: 200,
+    text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+    json: async () => ({}),
+  };
 }
 
 function writtenSkills() {

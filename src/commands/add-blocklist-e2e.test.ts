@@ -256,6 +256,7 @@ beforeEach(() => {
     return {
       ok: true,
       text: async () => "# Safe Skill\nNormal content",
+      arrayBuffer: async () => new TextEncoder().encode("# Safe Skill\nNormal content").buffer,
       json: async () => ({ entries: [], count: 0, lastUpdated: null }),
       headers: { get: () => null },
     };

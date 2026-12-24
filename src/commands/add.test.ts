@@ -153,7 +153,7 @@ vi.mock("./bundle-gate.js", () => ({
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);
   mockBundleFacts.mockReturnValue(INERT_FACTS);
-  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [], skipped: [] });
 });
 
 vi.mock("../scanner/index.js", () => ({
@@ -808,6 +808,7 @@ describe("addCommand with --plugin option (plugin directory support)", () => {
         files: { "hooks/deploy.sh": hookContent, "skills/SKILL.md": skillContent },
         executables: [],
         symlinks: [],
+        skipped: [],
       });
 
       // The scan should receive concatenated content from all files

@@ -110,7 +110,7 @@ vi.mock("./bundle-gate.js", () => ({
 }));
 beforeEach(() => {
   mockGateBundle.mockReturnValue(PASS_GATE);
-  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [] });
+  mockReadLocalBundle.mockReturnValue({ files: {}, executables: [], symlinks: [], skipped: [] });
 });
 
 vi.mock("../scanner/index.js", () => ({

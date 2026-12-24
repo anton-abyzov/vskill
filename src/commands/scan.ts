@@ -50,6 +50,7 @@ function scanFolder(dir: string): void {
   if (!("SKILL.md" in bundle.files)) console.log(yellow(`No SKILL.md in ${dir}; scanning every file anyway.`));
   console.log(bold(`Scanning ${dim(dir)} ${dim(`(${fileCount} file${fileCount === 1 ? "" : "s"})`)}\n`));
   for (const link of bundle.symlinks) console.log(yellow(`  Skipped: ${link} (symbolic link, never installed)`));
+  for (const name of bundle.skipped) console.log(yellow(`  Skipped: ${name} (backslash in name, never installed)`));
 
   const gate = gateBundle(bundle.files, { executables: bundle.executables });
   printSummary(gate.verdict, gate.score, `${bold("Files:")} ${gate.scan.files.length}`);

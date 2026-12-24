@@ -1571,7 +1571,7 @@ async function installPluginDir(
   // writes from this map and nothing else.
   console.log(dim("Running security scan on every plugin file..."));
   const localBundle = readLocalBundle(pluginDir);
-  for (const linkPath of localBundle.symlinks) console.log(yellow(`  Not installed: ${linkPath} (symbolic link)`));
+  for (const [p, why] of [...localBundle.symlinks.map((l) => [l, "symbolic link"]), ...localBundle.skipped.map((b) => [b, "backslash in name"])]) console.log(yellow(`  Not installed: ${p} (${why})`));
   const gate = gateBundle(localBundle.files, { force: !!opts.force, executables: localBundle.executables });
   const refusal = reportBundleGate(gate, pluginName);
   if (refusal) {

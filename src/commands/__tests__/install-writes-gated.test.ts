@@ -11,7 +11,10 @@ import { basename, dirname, join } from "node:path";
 import { createFakeNetwork, type FakeNetworkOptions, type FakeRepo } from "./helpers/fake-network.js";
 
 type Files = Record<string, string | Uint8Array>;
-const rec = vi.hoisted(() => ({ gated: [] as Array<Record<string, string | Uint8Array>> }));
+const rec = vi.hoisted(() => ({
+  gated: [] as Array<Record<string, string | Uint8Array>>,
+  registry: null as null | { content: string; version: string },
+}));
 
 vi.mock("../bundle-gate.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../bundle-gate.js")>();
@@ -21,6 +24,18 @@ vi.mock("../bundle-gate.js", async (importOriginal) => {
       rec.gated.push({ ...files });
       return real.gateBundle(files, opts);
     },
+  };
+});
+vi.mock("../../api/client.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../api/client.js")>();
+  return {
+    ...real,
+    // For the registry cases: search is down, so a bare name goes to the registry lookup.
+    searchSkills: async (...a: Parameters<typeof real.searchSkills>) => {
+      if (rec.registry) throw new Error("search unavailable");
+      return real.searchSkills(...a);
+    },
+    getSkill: async (name: string) => (rec.registry ? { ...rec.registry, name, author: "example-author" } : real.getSkill(name)),
   };
 });
 vi.mock("../../lib/keychain.js", () => ({
@@ -49,6 +64,7 @@ const project = () => join(work, "project");
 beforeEach(() => {
   vi.resetModules();
   rec.gated.length = 0;
+  rec.registry = null;
   work = mkdtempSync(join(tmpdir(), "vskill-1996-gated-"));
   mkdirSync(join(work, "home"));
   mkdirSync(project());
@@ -147,12 +163,24 @@ describe("--plugin-dir writes exactly the gated files", () => {
     expect(lock.skills.kit.bundleSha).toBe(computeBundleSha(rec.gated[0]));
   });
 
+  it("a name with a backslash is never read, so never written", async () => {
+    const base = localPlugin({ "SKILL.md": SKILL_MD, "sub/x.md": NOTES, "sub\\x.md": "# Other\n" });
+    const { addCommand } = await import("../add.js");
+    await addCommand("", { pluginDir: base, plugin: "kit", agent: ["claude-code"] } as never);
+    expect(rec.gated.flatMap((f) => Object.keys(f)).some((k) => k.includes("\\"))).toBe(false);
+    expectOnlyGatedWrites();
+    expect(readFileSync(join(project(), ".claude", "skills", "kit", "sub", "x.md"), "utf8")).toBe(NOTES);
+  });
+
   it("a markdown-only plugin still installs with no question", async () => {
     const base = localPlugin({ "SKILL.md": SKILL_MD, "references/notes.md": NOTES });
     const { addCommand } = await import("../add.js");
     await addCommand("", { pluginDir: base, plugin: "kit", agent: ["claude-code"] } as never);
     expect(process.exitCode).toBe(0);
     expectOnlyGatedWrites();
+    // The check itself fails on a file no gate saw.
+    writeFileSync(join(project(), ".claude", "skills", "kit", "stray.md"), "# Stray\n");
+    expect(() => expectOnlyGatedWrites()).toThrow(/never gated/);
   });
 });
 
@@ -191,6 +219,30 @@ describe("GitHub install paths write only gated files", () => {
     expectOnlyGatedWrites();
   });
 
+  it("an owner/repo/skill install", async () => {
+    useNetwork({ repos: [repoAt(prefixed("skills/kit", SKILL_FILES))], registryDown: true });
+    const { addCommand } = await import("../add.js");
+    await addCommand(`${OWNER}/${REPO}/kit`, { yes: true, agent: ["claude-code"], copy: true, allowUnverified: true } as never);
+    expect(existsSync(join(project(), ".claude", "skills", "kit", "sub", ".svn", "entries"))).toBe(true);
+    expectOnlyGatedWrites();
+  });
+
+  it("--repo --all", async () => {
+    const marketplace = JSON.stringify({ name: "example", plugins: [
+      { name: "tools", source: "./plugins/tools", version: "1.0.0" },
+      { name: "docs", source: "./plugins/docs", version: "1.0.0" },
+    ] });
+    const commit = {
+      ...prefixed("plugins/tools/skills/kit", SKILL_FILES),
+      ...prefixed("plugins/docs/skills/notes", { "SKILL.md": SKILL_MD.replace(/kit/g, "notes"), "references/more.md": NOTES }),
+    };
+    useNetwork({ repos: [repoAt(commit, marketplace)], registryDown: true });
+    const { addCommand } = await import("../add.js");
+    await addCommand("", { repo: `${OWNER}/${REPO}`, all: true, yes: true, agent: ["claude-code"], allowUnverified: true } as never);
+    expect(writtenSkillFiles().some((f) => f.endsWith("more.md"))).toBe(true);
+    expectOnlyGatedWrites();
+  });
+
   it("a marketplace plugin", async () => {
     const marketplace = JSON.stringify({ name: "example", plugins: [{ name: "kit", source: "./plugins/kit", version: "1.0.0" }] });
     useNetwork({ repos: [repoAt(prefixed("plugins/kit/skills/kit", SKILL_FILES), marketplace)], registryDown: true });
@@ -210,5 +262,21 @@ describe("GitHub install paths write only gated files", () => {
     await addCommand("tools", { repo: `${OWNER}/${REPO}`, plugin: "tools", yes: true, agent: ["claude-code"], allowUnverified: true } as never);
     expectOnlyGatedWrites();
     expect(writtenSkillFiles().some((f) => f.endsWith("go.md"))).toBe(true);
+  });
+});
+
+describe("registry installs and updates write only gated files", () => {
+  it("an inline registry install, then a registry update", async () => {
+    vi.stubGlobal("fetch", createFakeNetwork({ repos: [], registryDown: true }).fetch);
+    rec.registry = { content: SKILL_MD, version: "1.0.0" };
+    const { addCommand } = await import("../add.js");
+    await addCommand("kit", { yes: true, agent: ["claude-code"] } as never);
+    expectOnlyGatedWrites();
+    rec.gated.length = 0;
+    rec.registry = { content: SKILL_MD.replace("before answering", "in full"), version: "1.0.1" };
+    const { updateCommand } = await import("../update.js");
+    await updateCommand(undefined, {});
+    expect(readFileSync(join(project(), ".claude", "skills", "kit", "SKILL.md"), "utf8")).toContain("in full");
+    expectOnlyGatedWrites();
   });
 });

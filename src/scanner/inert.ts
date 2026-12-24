@@ -97,8 +97,8 @@ export function notInertByType(path: string, content: string | Uint8Array | null
 // ---- Media ---------------------------------------------------------------------------
 //
 // SVG is markup a browser runs: inert only without a script element, an
-// event-handler attribute, foreignObject, or a javascript:, vbscript: or
-// data: link. Other media is inert only when its magic number matches its
+// event-handler attribute, foreignObject (under any namespace prefix), an
+// internal DTD subset, or a javascript:, vbscript: or data: link. Other media is inert only when its magic number matches its
 // extension and its structure, walked from the header, ends exactly at the
 // end of the file: PNG at IEND, JPEG at EOI (segments and scan data walked,
 // so an embedded thumbnail's EOI does not count), GIF at its trailer (blocks
@@ -111,20 +111,30 @@ export function notInertByType(path: string, content: string | Uint8Array | null
 // are not inert. A media name that arrives as text (other than SVG), or an
 // SVG that arrives as bytes, is not inert either.
 
-const SVG_ACTIVE = /<\s*(?:svg:)?script\b|<\s*(?:svg:)?foreignObject\b|<\s*(?:svg:)?handler\b|[\s"'/]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|data)\s*:/i;
+const SVG_ACTIVE = /<\s*(?:[\w.-]+:)?(?:script|foreignObject|handler)\b|[\s"'/:]on[a-z]+\s*=|=\s*["']?\s*(?:javascript|vbscript|data)\s*:|url\(\s*["']?\s*(?:javascript|vbscript|data)\s*:/i;
+/** An internal DTD subset can define entities that build a link scheme from parts. */
+const SVG_DTD_SUBSET = /<!ENTITY\b|<!DOCTYPE[^>]*\[/i;
 
 function decodeEntities(text: string): string {
   return text
     .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
     .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(parseInt(d, 10), 0x10ffff)))
-    .replace(/&(?:tab|newline);/gi, " ")
+    .replace(/&tab;/gi, "\t")
+    .replace(/&newline;/gi, "\n")
     .replace(/&colon;/gi, ":");
 }
 
-/** True when an SVG's text holds nothing a browser runs. */
+/**
+ * True when an SVG's text holds nothing a browser runs: no script,
+ * foreignObject or handler element under any namespace prefix, no event
+ * handler attribute, no javascript:, vbscript: or data: link (checked again
+ * with tabs and line breaks removed, as URL parsers drop them inside a
+ * scheme), and no internal DTD subset.
+ */
 export function svgIsInert(text: string): boolean {
   const flat = decodeEntities(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
-  return !SVG_ACTIVE.test(flat);
+  if (SVG_DTD_SUBSET.test(flat)) return false;
+  return !SVG_ACTIVE.test(flat) && !SVG_ACTIVE.test(flat.replace(/[\t\n\r]/g, ""));
 }
 
 const u16be = (b: Uint8Array, o: number): number => (b[o] << 8) | b[o + 1];
@@ -339,7 +349,7 @@ export function mediaNotInert(path: string, content: string | Uint8Array | null)
   if (!MEDIA.test(base)) return null;
   if (/\.svg$/i.test(base)) {
     if (typeof content !== "string") return "SVG that is not text";
-    return svgIsInert(content) ? null : "SVG with a script, event handler, foreignObject or javascript:/data: link";
+    return svgIsInert(content) ? null : "SVG with a script, event handler, foreignObject, DTD subset or javascript:/data: link";
   }
   if (content === null) return "media file of unknown content";
   if (typeof content === "string") return "media name on a text file";

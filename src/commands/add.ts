@@ -59,7 +59,7 @@ import {
 } from "./install-trust.js";
 import { hardFailIds } from "../scanner/judge-guard.js";
 import { pickShortName, localPluginPath, installMethodLabel } from "../lib/install-resolution.js";
-import { childPath, safeRepoPath, safeSegment } from "../installer/safe-segment.js";
+import { childPath, safeRepoPath, safeSegment, unsafeSegment } from "../installer/safe-segment.js";
 import { exitCodeOf, raiseExitCode } from "./exit-code.js";
 import { getTrustLabel } from "../lib/trust-label.js";
 import { gatePluginCommands } from "./plugin-commands-gate.js";
@@ -3143,6 +3143,8 @@ async function installFromRegistry(
   skillName: string,
   opts: AddOptions,
 ): Promise<void> {
+  const unsafeName = unsafeSegment(skillName); // the typed name becomes the install folder
+  if (unsafeName) { console.error(red(`Refusing skill name ${JSON.stringify(skillName)}: it ${unsafeName}.`)); return process.exit(1); }
   const spin = spinner("Looking up skill in registry");
   let detail: Awaited<ReturnType<typeof getSkill>>;
 

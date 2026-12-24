@@ -185,6 +185,49 @@ describe("remove", () => {
     expect(() => lstatSync(join(p.project, ".claude", "skills", "kit"))).toThrow();
   });
 
+  it.each([[".agents"], [".claude/skills"]])("a refusal through a linked %s speaks of removing, not installing", async (rel) => {
+    p.link(rel, p.outside);
+    p.lock({ kit: { source: "registry:kit" } });
+    expect(await p.exitCode(() => remove("kit", { force: true, local: true }))).toBe(1);
+    expect(p.output.join("\n")).toContain("Refusing to remove");
+    expect(p.output.join("\n")).not.toMatch(/install again|Refusing to install/);
+  });
+
+  it("a skills folder linked to the project's shared folder: the shared copy goes, the link and other skills stay", async () => {
+    p.write(p.project, { ".agents/skills/kit/SKILL.md": SKILL_MD, ".agents/skills/other/SKILL.md": SKILL_MD });
+    p.link(".claude/skills", "../.agents/skills");
+    p.lock({ kit: { source: "registry:kit" }, other: { source: "registry:other" } });
+    expect(await p.exitCode(() => remove("kit", { force: true, local: true }))).toBe(0);
+    expect(existsSync(join(p.project, ".agents", "skills", "kit"))).toBe(false);
+    expect(existsSync(join(p.project, ".agents", "skills", "other", "SKILL.md"))).toBe(true);
+    expect(lstatSync(join(p.project, ".claude", "skills")).isSymbolicLink()).toBe(true);
+    expect(Object.keys(p.lockedSkills())).toEqual(["other"]);
+  });
+
+  it("a skills folder linked to a shared folder that is itself a link is refused", async () => {
+    p.link(".agents/skills", p.outside);
+    p.link(".claude/skills", "../.agents/skills");
+    p.lock({ kit: { source: "registry:kit" } });
+    expect(await p.exitCode(() => remove("kit", { force: true, local: true }))).toBe(1);
+    expect(snapshot(p.outside)).toEqual(before);
+    expect(p.lockedSkills().kit).toBeDefined();
+  });
+
+  it("removes a legacy three-part key, but never through a link or outside", async () => {
+    p.write(p.project, { ".claude/skills/a/b/kit/SKILL.md": SKILL_MD, ".agents/skills/a/b/kit/SKILL.md": SKILL_MD, ".claude/skills/a/keep/SKILL.md": SKILL_MD });
+    p.lock({ "a/b/kit": { source: "registry:kit" } });
+    expect(await p.exitCode(() => remove("a/b/kit", { force: true, local: true }))).toBe(0);
+    expect(existsSync(join(p.project, ".claude", "skills", "a", "b", "kit"))).toBe(false);
+    expect(existsSync(join(p.project, ".agents", "skills", "a", "b", "kit"))).toBe(false);
+    expect(existsSync(join(p.project, ".claude", "skills", "a", "keep", "SKILL.md"))).toBe(true);
+    expect(p.lockedSkills()).toEqual({});
+    p.link(".claude/skills/x", p.outside);
+    p.lock({ "x/skills/kit": { source: "registry:kit" } });
+    expect(await p.exitCode(() => remove("x/skills/kit", { force: true, local: true }))).toBe(1);
+    expect(await p.exitCode(() => remove("a/../../../../outside/kit", { force: true, local: true }))).toBe(1);
+    expect(snapshot(p.outside)).toEqual(before);
+  });
+
   it("refuses a name with a path", async () => {
     mkdirSync(join(p.project, ".claude", "skills"), { recursive: true });
     expect(await p.exitCode(() => remove("../../../outside/kit", { force: true, local: true }))).toBe(1);
@@ -195,7 +238,7 @@ describe("remove", () => {
 describe("update", () => {
   const NEXT = SKILL_MD.replace("before answering", "in full");
   const fetched = (files: Record<string, string>) => ({ content: NEXT, version: "1.1.0", sha: "new", tier: "VERIFIED", files: { "SKILL.md": NEXT, ...files } });
-  const entry = { source: `marketplace:${OWNER}/${REPO}#kit`, agents: ["cursor"], files: ["SKILL.md", "scripts/keep.txt", "scripts/old.txt"] };
+  const entry = { source: "registry:kit", agents: ["cursor"], files: ["SKILL.md", "scripts/keep.txt", "scripts/old.txt"] };
 
   it("drops files the new version no longer has, only inside the skill", async () => {
     p.write(p.project, { ".agents/skills/kit/SKILL.md": SKILL_MD, ".agents/skills/kit/scripts/old.txt": "old\n", ".agents/skills/kit/mine.txt": "mine\n" });
@@ -233,6 +276,8 @@ describe("update", () => {
     rec.source = fetched({ "../x.md": "# X\n" });
     expect(await p.exitCode(() => update())).toBe(1);
     expect(existsSync(join(p.project, ".agents", "skills", "kit", "scripts", "old.txt"))).toBe(true);
+    expect(readFileSync(join(p.project, ".agents", "skills", "kit", "SKILL.md"), "utf8")).toBe(SKILL_MD);
+    expect(p.lockedSkills().kit.sha).toBe("old");
   });
 
   it("a lockfile key with a path is ignored, and an unusable one is refused", async () => {

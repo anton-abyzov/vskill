@@ -80,7 +80,9 @@ export class LinkedProject {
       await run();
     } catch (err) {
       const m = /^exit:(\d+)/.exec((err as Error).message);
-      return m ? Number(m[1]) : 1; // index.ts turns any other error into exit 1
+      if (m) return Number(m[1]);
+      this.output.push((err as Error).message); // index.ts prints it and exits 1
+      return 1;
     }
     return Number(process.exitCode ?? 0);
   }

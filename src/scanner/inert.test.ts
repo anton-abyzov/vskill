@@ -40,7 +40,9 @@ describe("mediaTextRuns", () => {
       ...Buffer.from("short\0"), ...Buffer.from("a longer run\nnext line here\0"), 0xff,
       ...Buffer.from("wide text", "utf16le"), 0xff, 0xff,
     ]);
-    expect(mediaTextRuns(bytes).split("\n")).toEqual(["a longer run", "next line here", "wide text"]);
+    expect(mediaTextRuns(bytes).split("\n")).toEqual(["a longer run", "next line here", "wide text", "ide text"]);
+    // A line break does not end a run: short lines of a longer block are kept.
+    expect(mediaTextRuns(Uint8Array.from(Buffer.from("\xff  x |\nsh\n\xff", "latin1")))).toBe("  x |\nsh\n");
   });
 });
 

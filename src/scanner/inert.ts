@@ -49,8 +49,8 @@
 // run it") ships nothing executable. With a HIGH or CRITICAL finding that is
 // a review finding (b); without one it installs, and is left to the
 // platform judge. Data hidden inside compressed or pixel data of a media
-// file is the same residual: it needs prose telling the agent to extract
-// and run it.
+// file, or encoded in its text, is the same residual: it needs prose
+// telling the agent to extract, decode and run it.
 //
 // Keep this module free of imports and Node APIs so vskill-platform can
 // share it; its copy there predates the round 7 media and run-command rules.
@@ -381,29 +381,35 @@ function pngTextNotInert(b: Uint8Array): string | null {
 // Well-formed media can still carry text: a PNG tEXt chunk, a JPEG comment,
 // EXIF fields, font names, PDF metadata. The gate scans the printable runs
 // of every media file that passed mediaNotInert (bundle-gate.ts) and takes
-// inertness away on a HIGH or CRITICAL finding. A file over
-// MEDIA_TEXT_SCAN_MAX bytes is not scanned and so is not inert. Residual:
-// a payload hidden in compressed or pixel data (a PDF stream, image
-// samples) is not read; using it needs prose telling the agent to extract
-// and run it, the same markdown-only residual left to the platform judge.
+// inertness away on a HIGH or CRITICAL finding, except LC-004 (an opaque
+// base64 or hex literal), which skips media data by design: metadata blobs
+// and signatures are base64. A file over MEDIA_TEXT_SCAN_MAX bytes is not
+// scanned and so is not inert. Residual: a payload hidden in compressed or
+// pixel data (a PDF stream, image samples), or encoded in a way the
+// scanner's decode pass does not unwrap, is not read; using it needs prose
+// telling the agent to extract, decode and run it, the same markdown-only
+// residual left to the platform judge.
 
 /** Largest media file the strings pass reads; a larger one is not inert. */
 export const MEDIA_TEXT_SCAN_MAX = 16 * 1024 * 1024;
 const MIN_RUN = 8;
 
-const printable = (c: number): boolean => c === 0x09 || (c >= 0x20 && c <= 0x7e);
+const printable = (c: number): boolean => c === 0x09 || c === 0x0a || c === 0x0d || (c >= 0x20 && c <= 0x7e);
 
 /**
- * Printable ASCII runs of at least eight characters in `bytes`, single-byte
- * and UTF-16LE, one run per line. A line break ends a run.
+ * Printable ASCII runs of at least eight characters in `bytes` (line breaks
+ * included), single-byte and UTF-16LE, joined by line breaks. A UTF-16LE
+ * run is also given without its first character, which may be the last
+ * byte of a preceding single-byte field paired with the run's first NUL.
  */
 export function mediaTextRuns(bytes: Uint8Array): string {
   const runs: string[] = [];
-  const flush = (codes: number[]): void => {
+  const flush = (codes: number[], wide = false): void => {
     if (codes.length >= MIN_RUN) {
       let s = "";
       for (let k = 0; k < codes.length; k += 4096) s += String.fromCharCode(...codes.slice(k, k + 4096));
       runs.push(s);
+      if (wide && s.length > MIN_RUN) runs.push(s.slice(1));
     }
     codes.length = 0;
   };
@@ -417,9 +423,9 @@ export function mediaTextRuns(bytes: Uint8Array): string {
     run = [];
     for (let i = start; i + 1 < bytes.length; i += 2) {
       if (bytes[i + 1] === 0 && printable(bytes[i])) run.push(bytes[i]);
-      else flush(run);
+      else flush(run, true);
     }
-    flush(run);
+    flush(run, true);
   }
   return runs.join("\n");
 }

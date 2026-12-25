@@ -389,7 +389,7 @@ Call `jobs_wait` with the returned job id until `all_terminal`, then download th
 curl -sL -o assets/hero.png "<result_url>" && file assets/hero.png
 ```
 
-**Draft first.** `1k` is the draft; under 50 credits it needs no approval. Show it with the cost of the final from `estimate_image_cost`. No `2k` or `4k` final until the user confirms both. Then one take, with the approved draft passed in `medias` as the reference. Regenerate only what failed a named check.
+**Draft first.** `1k` is the draft; under 50 credits it needs no approval. Show it with the cost of the final from `estimate_image_cost`. No `2k` or `4k` final until the user confirms both. Then one take, with the approved draft as the reference: import its `result_url` with `media_import_url` (or a local file with `media_upload`, the PUT it returns, then `media_confirm`) and pass the `media_id` in `medias` with role `image_references`, never a raw URL or path. Regenerate only what failed a named check.
 
 ### Fallback: the Gemini API
 

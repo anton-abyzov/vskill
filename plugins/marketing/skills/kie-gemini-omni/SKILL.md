@@ -51,7 +51,7 @@ Submit concurrently for batches; Kie allows parallel tasks per account.
 ```bash
 TID=$(curl -sS -X POST https://api.kie.ai/api/v1/jobs/createTask \
   -H "Authorization: Bearer $KIE_API_KEY" -H "Content-Type: application/json" \
-  -d "$(jq -n --arg p "$PROMPT" '{model:"gpt-image-2-text-to-image",input:{prompt:$p,aspect_ratio:"16:9",resolution:"2K"}}')" \
+  -d "$(jq -n --arg p "$PROMPT" '{model:"gpt-image-2-text-to-image",input:{prompt:$p,aspect_ratio:"16:9",resolution:"1K"}}')" \
   | jq -r '.data.taskId')
 
 for i in $(seq 1 60); do   # images 30-120 s; video 90-300 s, so poll longer
@@ -87,4 +87,4 @@ Safety-filter triggers, from the 2026-05-22 JobWeave campaign:
 
 ## Sizes
 
-Drafts at the lowest resolution; the sizes here are for approved finals. 16:9 at 2K for X replies, blog heroes and YouTube thumbnails. 9:16 for TikTok, Reels and Shorts. 1:1 or 4:5 for the Instagram feed and LinkedIn documents. With GPT Image v2, request `1K`/`2K`/`4K`, never `1080p`.
+Drafts at the lowest resolution (`1K` in the submit example); the sizes here are for approved finals. 16:9 at 2K for X replies, blog heroes and YouTube thumbnails. 9:16 for TikTok, Reels and Shorts. 1:1 or 4:5 for the Instagram feed and LinkedIn documents. With GPT Image v2, request `1K`/`2K`/`4K`, never `1080p`.

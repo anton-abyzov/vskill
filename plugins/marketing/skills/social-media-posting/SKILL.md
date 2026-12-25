@@ -1,6 +1,6 @@
 ---
 name: social-media-posting
-description: "Social media content creation, posting and engagement on Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord and Telegram: AI images and AI video through the Higgsfield MCP (3 options per image), carousels, per-platform posting flows, deduplication against recent posts, content strategy (hook formulas, psychological angles, content pillars), brand context, proof screenshots and daily engagement (10 thread replies per platform). Use whenever the user wants to post to social media, create social visuals, schedule posts, engage followers, grow an audience or manage any social media activity. Also activate when the user names a social platform, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
+description: "Social media content creation, posting and engagement on Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord and Telegram: AI images and AI video through the Higgsfield MCP (3 draft options per image), carousels, per-platform posting flows, deduplication against recent posts, content strategy (hook formulas, psychological angles, content pillars), brand context, proof screenshots and daily engagement (10 thread replies per platform). Use whenever the user wants to post to social media, create social visuals, schedule posts, engage followers, grow an audience or manage any social media activity. Also activate when the user names a social platform, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
 metadata:
   version: 1.0.6
   tags: social-media, instagram, linkedin, twitter, threads, youtube, tiktok, reddit, discord, telegram, posting, engagement, automation, image-generation, content-creation, copywriting, publishing, video-generation, higgsfield
@@ -736,7 +736,7 @@ If Higgsfield video is unavailable, say so and create a Ken Burns zoom slideshow
 ffmpeg -loop 1 -t 5 -i slide.jpg -vf "zoompan=z='1+0.0006*on':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=150:s=1080x1920:fps=30" output.mp4
 ```
 
-For multi-slide videos, concatenate with crossfade transitions (same ffmpeg pattern as Step 5 above).
+For multi-slide videos, concatenate with crossfade transitions (same ffmpeg pattern as Step 6 above).
 
 ### Option C: UGC Filming Script
 

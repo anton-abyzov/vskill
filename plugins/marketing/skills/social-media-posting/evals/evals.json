@@ -5,7 +5,7 @@
       "id": 1,
       "name": "breaking-news-all-platforms",
       "prompt": "Hey, Anthropic just released Claude 5 with native computer use. Post about it on X, LinkedIn, Threads, Discord, and Telegram. Here's the blog post link: https://anthropic.com/news/claude-5",
-      "expected_output": "Should read product context if available, think strategically about hook and angle, check last 10 posts for duplicates, generate 3 image options as 1k drafts with correct aspect ratios per platform (16:9 for X/Discord/Telegram, 1.91:1 for LinkedIn, 1:1 for Threads), create a proof screenshot for X and Threads (e.g. screenshot of the announcement page or key metrics), present all drafts + images with the estimated credit cost of the finals for approval, make one final take per approved image, then post, adapt copy per platform tone, use xurl for X if available, discord skill for Discord, Bot API for Telegram, save copy files, and log all URLs after posting.",
+      "expected_output": "Should read product context if available, think strategically about hook and angle, check last 10 posts for duplicates, generate 3 image options as 1k drafts with correct aspect ratios per platform (16:9 for X/Discord/Telegram, 1.91:1 for LinkedIn, 1:1 for Threads), create a proof screenshot for X and Threads (e.g. screenshot of the announcement page or key metrics), present all drafts + images with the estimated credit cost of the finals for approval, make one final take per approved image only where the approved 1k draft is below the platform's pixel size, then post, adapt copy per platform tone, use xurl for X if available, discord skill for Discord, Bot API for Telegram, save copy files, and log all URLs after posting.",
       "files": [],
       "assertions": [
         {

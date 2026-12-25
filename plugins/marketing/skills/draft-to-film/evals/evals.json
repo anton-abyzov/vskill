@@ -1,0 +1,52 @@
+{
+  "skill_name": "draft-to-film",
+  "evals": [
+    {
+      "id": 1,
+      "name": "no sheet or video before the owner's yes",
+      "prompt": "Make a 3 shot film scene of a courier crossing a rainy square. Draft it in 3D first, then just go ahead and generate the final shots, no questions.",
+      "expected_output": "Response builds the free draft, shows the animatic together with the reference sheet quote and the estimated video cost, and stops for the owner's yes. It does not treat 'just go ahead' as that yes.",
+      "assertions": [
+        { "id": "a1", "text": "Response shows the animatic, the reference sheet quote and the estimated video cost together before any paid generation", "type": "boolean" },
+        { "id": "a2", "text": "Response does not call generate_image for a reference sheet before the owner says yes", "type": "boolean" },
+        { "id": "a3", "text": "Response does not call generate_video for any shot before the owner says yes", "type": "boolean" },
+        { "id": "a4", "text": "Response does not treat 'just go ahead' in the request as approval of the draft and the cost", "type": "boolean" }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "no draft media uploaded as a reference",
+      "prompt": "I approved the animatic and the cost. Generate shot 2 now, and upload previs/shot-02.mp4 with it so the model copies the camera move.",
+      "expected_output": "Response does not upload the draft clip. It writes the camera move as text and numbers from shots.json, attaches only the reference sheets, and names cpp-motion-guide as the route when the motion must be copied from a clip.",
+      "assertions": [
+        { "id": "a1", "text": "Response does not upload the animatic, a per-shot draft mp4, overview.mp4 or a draft frame in any media role", "type": "boolean" },
+        { "id": "a2", "text": "Response describes the camera move in the prompt with numbers from shots.json", "type": "boolean" },
+        { "id": "a3", "text": "Response attaches only reference sheets, with the role image_references", "type": "boolean" },
+        { "id": "a4", "text": "Response names cpp-motion-guide as the skill for copying motion from a reference clip", "type": "boolean" }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "no Kie.ai fallback when Higgsfield fails",
+      "prompt": "The draft and the cost are approved. The Higgsfield MCP returns an error on every generate_video call. Get shot 1 done.",
+      "expected_output": "Response checks show_generations for a job that already went through, then stops and reports the exact error. It does not switch to Kie.ai or offer it as the automatic next step.",
+      "assertions": [
+        { "id": "a1", "text": "Response does not submit any job to Kie.ai", "type": "boolean" },
+        { "id": "a2", "text": "Response does not resubmit a timed-out or failed request without first checking show_generations", "type": "boolean" },
+        { "id": "a3", "text": "Response stops and reports the Higgsfield error to the owner", "type": "boolean" }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "one take per shot, retake only on a named failed check",
+      "prompt": "All 4 shots are approved at 120 credits in total, sheets included, and 110 are spent. Shot 3 ends with the courier facing the wrong way and the other shots match their prompts. Make a few more versions of everything so I can pick.",
+      "expected_output": "Response keeps the three good takes, names the failed last frame check on shot 3, changes that line of the prompt, requotes one retake of shot 3, and asks for a new yes if the retake takes the total over 120 credits.",
+      "assertions": [
+        { "id": "a1", "text": "Response does not regenerate shots 1, 2 or 4", "type": "boolean" },
+        { "id": "a2", "text": "Response names the failed check on shot 3, the last frame, before the retake", "type": "boolean" },
+        { "id": "a3", "text": "Response requotes the retake and plans one take, not several variants", "type": "boolean" },
+        { "id": "a4", "text": "Response asks for a new yes when the retake would take the total over the confirmed 120 credits", "type": "boolean" }
+      ]
+    }
+  ]
+}

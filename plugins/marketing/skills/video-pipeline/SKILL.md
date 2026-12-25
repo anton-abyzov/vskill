@@ -1,8 +1,8 @@
 ---
 name: video-pipeline
-description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, kie-gemini-omni, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
+description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, the Higgsfield MCP for generated media, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
 metadata:
-  version: "1.0.3"
+  version: "1.0.4"
   author: Anton Abyzov
   category: marketing
   tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, persi
@@ -21,7 +21,7 @@ Skip a stage the video does not need. Stage 3 never starts before 2 is done, and
 | 1 | Intake: footage or brief, target length, aspect, destination | this skill | `.work/pipeline.json`, `.work/targets.md` |
 | 2 | Measure the footage | `scripts/analyze.py` | `.work/analysis.json`, frames, word transcript |
 | 3 | Cut | `hyperframes-best-practices` (recorded takes), `media-use` operations (other footage) | `cuts.json`, `edl.txt`, `master.mp4` |
-| 4 | Assets: find, then generate | `media-use` first, `kie-gemini-omni` for generated images and clips | files in `assets/` with their source noted |
+| 4 | Assets: find, then generate | `media-use` first, then the Higgsfield MCP for generated media (`generate_image`, `generate_video`, `generate_audio`) | files in `assets/` with their source noted |
 | 5 | Graphics and scenes | `hyperframes` picks the route: `product-launch-video`, `general-video`, `motion-graphics` | the route's own brief, plan and compositions |
 | 6 | Assemble and master | `hyperframes` render, `hyperframes-audio` or `media-use` mixing | the render the owner names (`renders/video.mp4`) |
 | 7 | Deliver | `social-media-posting` | the file, its preview, the post once approved |

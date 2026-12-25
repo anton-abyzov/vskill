@@ -22,9 +22,9 @@
     },
     {
       "name": "marketing",
-      "description": "Marketing automation — social media content creation, posting, and engagement across 11 platforms, Blotato batch scheduling (X/TikTok/IG/LinkedIn/YT/FB/Threads), Slack messaging, Kie.ai image/video generation, budgeted Apify data gathering, livestream-to-shorts production and C++ motion guides for AI video",
+      "description": "Marketing automation — social media content creation, posting, and engagement across 11 platforms, Blotato batch scheduling (X/TikTok/IG/LinkedIn/YT/FB/Threads), Slack messaging, image/video generation through the Higgsfield MCP, budgeted Apify data gathering, livestream-to-shorts production and C++ motion guides for AI video",
       "source": "./plugins/marketing",
-      "version": "1.8.0",
+      "version": "1.8.1",
       "category": "marketing"
     },
     {

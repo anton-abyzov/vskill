@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Keep these utilities available to HTML in skill previews after retiring the old workspace views. */
+@source inline("top-1 right-1 col-span-3 min-h-0 grid-cols-5 pt-1 pr-3");
+
 /* ==================================================================== */
 /* Layer 1 — Raw tokens (source values, Anthropic/Claude Labs palette)   */
 /* Light theme is the default at :root; dark overrides below.            */

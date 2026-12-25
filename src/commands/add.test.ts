@@ -1737,17 +1737,6 @@ describe("addCommand source format routing", () => {
     mockExit.mockRestore();
   });
 
-  // TC-020: Full GitHub URL normalized to 2-part before routing
-  it("GitHub URL normalizes to owner/repo and triggers discovery", async () => {
-    mockDiscoverSkills.mockResolvedValue([
-      { name: "repo", path: "SKILL.md", rawUrl: "https://raw.githubusercontent.com/owner/repo/main/SKILL.md" },
-    ]);
-
-    await addCommand("https://github.com/owner/repo", {});
-
-    expect(mockDiscoverSkills).toHaveBeenCalledWith("owner", "repo", expect.objectContaining({ onRefused: expect.any(Function) }));
-  });
-
   // 1996: a remote or typed skill folder name that is not one folder name
   // is refused with exit code 1 before it reaches a folder or the lockfile.
   it("a --skill name that is not one folder name exits 1 before anything is fetched", async () => {

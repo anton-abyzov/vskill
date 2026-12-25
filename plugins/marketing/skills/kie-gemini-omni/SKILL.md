@@ -2,7 +2,7 @@
 name: kie-gemini-omni
 description: "Last-resort submit-and-poll harness for the Kie.ai job queue (`/api/v1/jobs/createTask`). Use only when the Higgsfield MCP cannot do the job (the model is missing there, the server is unreachable, or the cycle's credits are gone) and only after telling the user so, or when the user explicitly names Kie.ai. Never a default and never a silent fallback: for any image, video or audio request use the `higgsfield` MCP tools (`generate_image`, `generate_video`, `generate_audio`) instead. Covers Kie model ids and parameters, polling, the CDN 403 on download, transient 500 errors, safety-filter rejections and video duration rounding."
 metadata:
-  version: 1.2.0
+  version: 1.2.1
   author: Anton Abyzov
 ---
 
@@ -18,12 +18,15 @@ The Higgsfield route (a harness may prefix the tool names, as in `mcp__higgsfiel
 2. **References.** Import a public file with `media_import_url`, or upload a local one with `media_upload`, the PUT it returns, then `media_confirm`. Pass the `media_id`, never a raw URL.
 3. **Wait and download.** Call `jobs_wait` until `all_terminal`, then download each `result_url`.
 4. **Check names and cost.** `models_explore` for model ids, `estimate_image_cost`, `estimate_video_cost` and `estimate_audio_cost` for the price, `balance` for the credits.
+5. **Draft first.** Images at `1k`; video as a Blender graybox or animatic with a verified script; games with placeholder art. Drafts under 50 credits need no approval. No final or high-quality generation until the user confirms the draft and its estimated credit cost. Then one take per approved shot, reusing references and existing assets, no duplicates. Regenerate only what failed a named check.
+
+The draft gate also holds for a job that has to run on Kie.ai.
 
 Never print keys.
 
 ## Kie.ai job queue
 
-All models go through one job queue: `POST https://api.kie.ai/api/v1/jobs/createTask`, then poll `GET /api/v1/jobs/recordInfo?taskId=`. **Never use Veo3.** Kie still serves it, but it is outdated and costs more than `gemini-omni-video`. Once a job has to run on Kie.ai, pick the best model, not the cheapest.
+All models go through one job queue: `POST https://api.kie.ai/api/v1/jobs/createTask`, then poll `GET /api/v1/jobs/recordInfo?taskId=`. **Never use Veo3.** Kie still serves it, but it is outdated and costs more than `gemini-omni-video`. Once a job has to run on Kie.ai, draft at the lowest resolution the model offers, and run the final once, after the user confirms the draft and its estimated cost.
 
 ## Key
 
@@ -84,4 +87,4 @@ Safety-filter triggers, from the 2026-05-22 JobWeave campaign:
 
 ## Sizes
 
-16:9 at 2K for X replies, blog heroes and YouTube thumbnails. 9:16 for TikTok, Reels and Shorts. 1:1 or 4:5 for the Instagram feed and LinkedIn documents. With GPT Image v2, request `1K`/`2K`/`4K`, never `1080p`.
+Drafts at the lowest resolution; the sizes here are for approved finals. 16:9 at 2K for X replies, blog heroes and YouTube thumbnails. 9:16 for TikTok, Reels and Shorts. 1:1 or 4:5 for the Instagram feed and LinkedIn documents. With GPT Image v2, request `1K`/`2K`/`4K`, never `1080p`.

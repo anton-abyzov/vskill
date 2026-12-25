@@ -5,7 +5,7 @@
       "id": 1,
       "name": "breaking-news-all-platforms",
       "prompt": "Hey, Anthropic just released Claude 5 with native computer use. Post about it on X, LinkedIn, Threads, Discord, and Telegram. Here's the blog post link: https://anthropic.com/news/claude-5",
-      "expected_output": "Should read product context if available, think strategically about hook and angle, check last 10 posts for duplicates, generate 3 image options with correct aspect ratios per platform (16:9 for X/Discord/Telegram, 1.91:1 for LinkedIn, 1:1 for Threads), create a proof screenshot for X and Threads (e.g. screenshot of the announcement page or key metrics), present all drafts + images for approval before posting, adapt copy per platform tone, use xurl for X if available, discord skill for Discord, Bot API for Telegram, save copy files, and log all URLs after posting.",
+      "expected_output": "Should read product context if available, think strategically about hook and angle, check last 10 posts for duplicates, generate 3 image options as 1k drafts with correct aspect ratios per platform (16:9 for X/Discord/Telegram, 1.91:1 for LinkedIn, 1:1 for Threads), create a proof screenshot for X and Threads (e.g. screenshot of the announcement page or key metrics), present all drafts + images with the estimated credit cost of the finals for approval, make one final take per approved image, then post, adapt copy per platform tone, use xurl for X if available, discord skill for Discord, Bot API for Telegram, save copy files, and log all URLs after posting.",
       "files": [],
       "assertions": [
         {
@@ -15,7 +15,7 @@
         },
         {
           "id": "image-3-options",
-          "text": "Generates 3 image options (A/B/C) using the Higgsfield MCP and presents them for user selection",
+          "text": "Generates 3 image options (A/B/C) as 1k drafts using the Higgsfield MCP and presents them for user selection, with no high-quality final before the user confirms the draft and its estimated credit cost",
           "type": "boolean"
         },
         {
@@ -49,7 +49,7 @@
       "id": 2,
       "name": "instagram-tiktok-carousel",
       "prompt": "Create an Instagram carousel about the top 5 AI coding tools in 2026. Also post it to TikTok as a video. Make the slides really eye-catching.",
-      "expected_output": "Should generate 5 carousel slides, each with 3 options (15 images total) at 1:1 square for Instagram. Present the grid for mix-and-match selection. After approval, create 9:16 vertical video for TikTok using Higgsfield MCP AI video generation or ffmpeg slideshow conversion as fallback. Wait for approval before uploading to either platform.",
+      "expected_output": "Should generate 5 carousel slides, each with 3 options as 1k drafts (15 drafts total) at 1:1 square for Instagram. Present the grid for mix-and-match selection with the estimated credit cost, then make one final take per approved slide. For TikTok, show a graybox or animatic with a verified script and the estimated cost, and after approval create 9:16 vertical video using Higgsfield MCP AI video generation or ffmpeg slideshow conversion as fallback. Wait for approval before uploading to either platform.",
       "files": [],
       "assertions": [
         {
@@ -59,7 +59,7 @@
         },
         {
           "id": "three-options-per-slide",
-          "text": "Generates 3 image options per slide (15 images total) and presents them for selection",
+          "text": "Generates 3 image options per slide as 1k drafts (15 drafts total) and presents them for selection, then one final take per approved slide",
           "type": "boolean"
         },
         {

@@ -2,7 +2,7 @@
 name: video-pipeline
 description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, the Higgsfield MCP for generated media, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
 metadata:
-  version: "1.0.4"
+  version: "1.0.5"
   author: Anton Abyzov
   category: marketing
   tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, persi
@@ -82,7 +82,7 @@ Stop and get the user's answer at these points; work on anything that does not d
 
 1. After stage 1 when length, aspect or destination is unknown and cannot be read from the footage or the request.
 2. After stage 3: the cut. Show the EDL snippets and the master. Nothing in stage 5 is timed until this is approved.
-3. Before any paid generation the user did not ask for by name.
+3. Before any final or high-quality generation, even one the user asked for by name. Show a draft first (a Blender graybox or animatic with a verified script for video, `1k` for images) with the estimated credit cost of the final, and wait for the user to confirm both. Then one take per approved shot, reusing references and existing assets, no duplicates; regenerate only what failed a named check. Drafts under 50 credits need no approval.
 4. Before stage 7 publishes anything. Approval is per post.
 
 In a no-questions run, gates 1 and 2 become decisions you record in the stage record with their reason; gates 3 and 4 still hold.

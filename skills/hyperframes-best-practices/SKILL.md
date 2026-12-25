@@ -1,9 +1,9 @@
 ---
-version: "1.0.1"
+version: "1.0.2"
 name: hyperframes-best-practices
-description: "Production-grade HyperFrames workflow for turning a raw screencast or talking-head recording into a polished product video. Covers the smart-cut pipeline (transcript + silence + scene detection with word-boundary buffers), surgical audio scrubbing (con​cat-filter rendering, adeclick, targeted transient mute), the iOS-style frosted-glass overlay card system (cards float on top of full-screen video, real brand icons, Skill Studio's tinted-card pattern), Apple-keynote hero takeovers via Gemini 3 Pro Image, sharp GSAP animations, source-time → cut-time mapping, and the Studio + lint gotchas you only learn the hard way. Use this skill any time you have an OBS recording you want to ship as a professional video — not a slideshow."
+description: "Production-grade HyperFrames workflow for turning a raw screencast or talking-head recording into a polished product video. Covers the smart-cut pipeline (transcript + silence + scene detection with word-boundary buffers), surgical audio scrubbing (con​cat-filter rendering, adeclick, targeted transient mute), the iOS-style frosted-glass overlay card system (cards float on top of full-screen video, real brand icons, Skill Studio's tinted-card pattern), Apple-keynote hero takeovers with images from the Higgsfield MCP, sharp GSAP animations, source-time → cut-time mapping, and the Studio + lint gotchas you only learn the hard way. Use this skill any time you have an OBS recording you want to ship as a professional video — not a slideshow."
 metadata:
-  tags: hyperframes, video, screencast, ffmpeg, whisper, smart-cuts, audio-scrubbing, beeps, overlays, brand-icons, gsap, animation, gemini-image, ios-card, frosted-glass
+  tags: hyperframes, video, screencast, ffmpeg, whisper, smart-cuts, audio-scrubbing, beeps, overlays, brand-icons, gsap, animation, higgsfield, ios-card, frosted-glass
 ---
 
 # /hyperframes-best-practices
@@ -53,7 +53,7 @@ If ANY of those signals are present, follow this workflow. If the user just want
 │  Phase 4  Build the smart cut list (with word-boundary buffers)   │
 │  Phase 5  Scrub transient beeps (surgical mute + adeclick)        │
 │  Phase 6  Render the master via con​cat filter (single pass)       │
-│  Phase 7  Generate hero imagery (Gemini 3 Pro Image)              │
+│  Phase 7  Generate hero imagery (Higgsfield MCP)                  │
 │  Phase 8  Author the HyperFrames composition (iOS cards)          │
 │  Phase 9  Lint + verify in Studio                                 │
 └──────────────────────────────────────────────────────────────────┘
@@ -74,7 +74,7 @@ Before starting, confirm these are available. The skill assumes macOS / Linux; o
 | `whisper` (OpenAI Python pkg) | Transcription with word timestamps | `pip install openai-whisper` |
 | `python3` | Cut list / beep scrubber scripts | system |
 | `npx hyperframes@latest` | Composition CLI (preview, render, lint) | `npx hyperframes init <project>` |
-| Gemini 3 Pro Image API | Hero images (optional) | `GEMINI_API_KEY` env var |
+| Higgsfield MCP (`higgsfield`) | Hero images (optional) | connect the MCP server, no API key |
 | `vskill` (>= 1.0) | Skill installation | `npm i -g vskill` |
 
 If Whisper isn't installed, `pip install openai-whisper` brings it in. **Do not** use `large-v3` or `large-v3-turbo` on CPU — they take 10–15 minutes for an 8-minute audio. **Use `base.en`** for English tech monologue: ~30s, plenty accurate for word boundaries.
@@ -360,7 +360,7 @@ ffmpeg -y -i master.mp4 -c:v copy -af "volume=enable='...':volume=0,adeclick" \
 
 # Phase 7 — Generate hero imagery
 
-For dramatic full-takeover scenes (the "Apple keynote moment") you want a single hero image — something the audience will remember. Don't use stock photos; generate one with Gemini 3 Pro Image.
+For dramatic full-takeover scenes (the "Apple keynote moment") you want a single hero image — something the audience will remember. Don't use stock photos; generate one with the Higgsfield MCP.
 
 ### Prompt anatomy that works
 
@@ -375,7 +375,25 @@ A reliable Apple-keynote prompt has these **6 elements**:
 
 The "no text" is critical — image-gen models love adding gibberish text. Always say no.
 
-### API call
+### Generate with the Higgsfield MCP
+
+Use the `higgsfield` server (a harness may prefix the tool names, as in `mcp__higgsfield__generate_image`). It needs no API key. Call `generate_image`; `use_case` is required:
+
+```json
+{"params": {"model": "auto", "use_case": "product", "prompt": "<your prompt>", "aspect_ratio": "16:9", "resolution": "1k"}}
+```
+
+Call `jobs_wait` with the returned job id until `all_terminal`, then download the `result_url`:
+
+```bash
+curl -sL -o assets/hero.png "<result_url>" && file assets/hero.png
+```
+
+**Draft first.** `1k` is the draft; under 50 credits it needs no approval. Show it with the cost of the final from `estimate_image_cost`. No `2k` or `4k` final until the user confirms both. Then one take, with the approved draft passed in `medias` as the reference. Regenerate only what failed a named check.
+
+### Fallback: the Gemini API
+
+Only when Higgsfield cannot do the job (the server is unreachable, the model is missing, the credits are gone), and only after telling the user so. The same draft gate applies. Use `GEMINI_API_KEY`, or `GEMINI_API_KEY_EASYCHAMP` from `~/.zshrc`; check the environment and never ask the user for a key.
 
 ```bash
 curl -s -X POST \
@@ -399,13 +417,6 @@ for p in d['candidates'][0]['content']['parts']:
     if 'inlineData' in p:
         open('hero.png','wb').write(base64.b64decode(p['inlineData']['data']))
 ```
-
-### When you can't use Gemini
-
-If `GEMINI_API_KEY` isn't available, fall back to:
-- Anton's project: paid-tier `EasyChamp` Gemini key (per `~/.zshrc`) — see `reference_gemini_api_keys.md` for the user's existing keys
-- Free fallback: Pollinations.ai (lower quality, but free)
-- Don't ask the user for an API key — check their environment first
 
 Keep the resulting PNG in `assets/`. Reference it from the composition with `<img src="assets/hero.png">`.
 
@@ -692,7 +703,7 @@ Three Python scripts handle the heavy lifting. Read them, copy them, adapt them.
 4. **Don't use the `con​cat` demuxer for re-encoded clips.** Use the `con​cat` filter — it sample-aligns audio. Boundary clicks are not OBS ticks; they're con​cat artifacts.
 5. **Don't fade-in every clip** to suppress beeps. Beeps inside silences (deep into a clip) won't be reached. Use surgical detection + targeted mute instead.
 6. **Don't write paragraphs in cards.** Headline + 3 bullets max. If you need more, you need more cards.
-7. **Don't reinvent brand marks.** Inline the official SVGs from `docs-site/src/components/ui/Icon/brands/`. Don't ask Gemini to "draw a Claude logo".
+7. **Don't reinvent brand marks.** Inline the official SVGs from `docs-site/src/components/ui/Icon/brands/`. Don't ask an image model to "draw a Claude logo".
 8. **Don't author overlays before the cut master is finalized.** Every recut shifts cut times — you'll waste hours re-resolving anchors. Lock the cut, then build overlays.
 9. **Don't trust Whisper on brand names.** "Claude Code at Anthropic" → "Cloud Code at Infropic". Read the transcript and add overlay corrections. Don't re-record.
 10. **Don't render with `large-v3-turbo` Whisper on CPU.** 15+ minutes for an 8-minute audio. `base.en` is 30 seconds and equally good for English tech monologue word-boundary work.

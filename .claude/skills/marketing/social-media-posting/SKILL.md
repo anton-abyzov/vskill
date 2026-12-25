@@ -1,6 +1,6 @@
 ---
 name: social-media-posting
-description: "Cross-platform social media content creation, posting, and engagement skill. Covers Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord, and Telegram. Handles AI image and video generation through the Higgsfield MCP (3 options per image at correct aspect ratios), carousel creation, platform-specific posting flows, deduplication against recent posts, strategic content planning (hook formulas, psychological angles, content pillars), brand context integration, proof screenshot creation for virality, and daily engagement (replying to 10 threads per platform). Use this skill whenever the user wants to post content to social media, create social media visuals, schedule posts, engage with followers, grow their audience, reply to threads, or manage any social media activity. Also activate when the user mentions any social platform by name, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
+description: "Cross-platform social media content creation, posting, and engagement skill. Covers Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord, and Telegram. Handles AI image and video generation through the Higgsfield MCP (3 draft options per image at correct aspect ratios), carousel creation, platform-specific posting flows, deduplication against recent posts, strategic content planning (hook formulas, psychological angles, content pillars), brand context integration, proof screenshot creation for virality, and daily engagement (replying to 10 threads per platform). Use this skill whenever the user wants to post content to social media, create social media visuals, schedule posts, engage with followers, grow their audience, reply to threads, or manage any social media activity. Also activate when the user mentions any social platform by name, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
 metadata:
   tags: social-media, instagram, linkedin, twitter, threads, youtube, tiktok, reddit, discord, telegram, posting, engagement, automation, image-generation, content-creation, copywriting, publishing, video-generation, higgsfield
 ---
@@ -52,7 +52,7 @@ This exists because social media is public, permanent, and tied to your reputati
 
 ### 2. Always Generate Images
 
-Every post gets AI-generated visuals. Use the Higgsfield MCP (`generate_image`) to create photo-realistic, editorial-quality images. For each image needed, generate **3 options** so the user can pick the best one. See the Image Generation section for exact dimensions per platform.
+Every post gets AI-generated visuals. Use the Higgsfield MCP (`generate_image`) to create photo-realistic, editorial-quality images. For each image needed, generate **3 options as `1k` drafts** so the user can pick one, then make one final take of the approved option (see the draft gate under Image Generation). Reuse an existing approved asset when it fits. See the Image Generation section for exact dimensions per platform.
 
 ### 3. Check for Duplicates First
 
@@ -145,10 +145,11 @@ Keep promotional under 5% of posts. If a product/brand context file exists:
 2. STRATEGIZE  -> Hook formula, psychological angle, content pillar selection
 3. ANALYZE     -> Check post analytics history, recommend optimal posting time
 4. CONTENT     -> Write platform-adapted copy + save per-platform copy files
-5. IMAGES      -> Generate 3 options per image with the Higgsfield MCP (correct aspect ratio)
+5. IMAGES      -> Generate 3 options per image as 1k drafts with the Higgsfield MCP (correct aspect ratio)
 6. PROOF       -> For X/Twitter & Threads: create proof/evidence screenshot as first image
-7. VIDEO       -> If video content: AI video with the Higgsfield MCP (or Ken Burns fallback)
-8. REVIEW      -> Present everything + timing recommendation to user, wait for approval
+7. VIDEO       -> If video content: verified script + graybox or animatic first (or Ken Burns fallback)
+8. REVIEW      -> Present drafts, estimated credit cost of the finals + timing recommendation, wait for approval;
+                  then one final take per approved asset, shown to the user before posting
 9. POST        -> Attach image FIRST, wait for preview thumbnail, THEN click Post (X/Twitter + Threads: mandatory verification)
 10. VERIFY     -> Navigate to published post URL, screenshot it, check text encoding + image/video present — see "Post-Publication Verification" section
 11. ENGAGE     -> Find 10 threads per platform, draft replies, get approval
@@ -389,11 +390,11 @@ All generated images, video and audio go through the Higgsfield MCP, server `hig
 **Generate an image** with `generate_image`:
 
 ```json
-{"params": {"model": "auto", "use_case": "ads_social", "prompt": "PROMPT_HERE", "aspect_ratio": "4:5", "resolution": "2k"}}
+{"params": {"model": "auto", "use_case": "ads_social", "prompt": "PROMPT_HERE", "aspect_ratio": "4:5", "resolution": "1k"}}
 ```
 
 - `use_case` is required on every image request: `ads_social` for posters, thumbnails and cards, `info_ui` for charts and UI, `product`, `places`, `film_story`, `other`, and so on.
-- `resolution` is `1k`, `2k` or `4k`. Use `1k` for drafts, then the best quality for the final.
+- `resolution` is `1k`, `2k` or `4k`. Use `1k` for drafts. No final or high-quality generation until the user confirms the draft and its estimated credit cost; then one take per approved asset, no duplicates.
 - When exact typography is the point, name `gpt_image_2` (`resolution` 1k/2k/4k, `quality` low/medium/high; ratios 1:1, 4:3, 3:4, 16:9, 21:9, 9:16, 3:2, 2:3). Vector logos and icons: `recraft_v4_1`.
 - Several independent prompts go in one `generate_image_batch` call.
 
@@ -405,7 +406,14 @@ curl -sL -o <file> "<result_url>" && file <file>
 
 **References** (logos, product photos, screenshots): never pass a raw URL in `medias[].value`. Import a public HTTPS file with `media_import_url` (50 MB cap), or upload a local one with `media_upload`, the PUT it returns, then `media_confirm`. Pass the returned `media_id` in `medias`; with `auto` the image role is `image_references`.
 
-**Cost.** `estimate_image_cost`, `estimate_video_cost` and `estimate_audio_cost` take the same `params` and submit nothing. `balance` reads the credits. Under 50 credits needs no approval; ask the user at 50 or more.
+**Draft gate.** Credits are limited, so every asset starts as a cheap draft:
+
+1. **Draft.** Images: `1k`. Video: a Blender graybox or animatic with a verified script. Games: placeholder art. Drafts under 50 credits need no approval; count the whole set, not each image. Ask first at 50 or more.
+2. **Confirm.** Show the draft and the estimated credit cost of the final. No final or high-quality generation until the user confirms both, whatever the final costs.
+3. **Final.** One take per approved shot or option, reusing references and existing assets, no duplicates. If the approved `1k` draft already meets the platform's pixel size, it is the final: do not generate it again.
+4. **Fix.** Regenerate only what failed a named check, and say which check.
+
+**Cost.** `estimate_image_cost`, `estimate_video_cost` and `estimate_audio_cost` take the same `params` and submit nothing. `balance` reads the credits.
 
 **Names change.** Check a model id and its ratios with `models_explore` (`action: "list"` or `"get"`) before writing it into a call.
 
@@ -413,9 +421,11 @@ curl -sL -o <file> "<result_url>" && file <file>
 
 ### Platform-Specific Dimensions
 
+The last column is for the approved final. Drafts are always `1k`.
+
 Each platform has strict aspect ratio requirements. **Always generate at the correct ratio from the start** — resizing after the fact loses quality. Include the target dimensions in your prompt so the model composes correctly.
 
-| Platform | Best Ratio | Pixels | Allowed Range | Max File Size | JPEG Quality | `resolution` |
+| Platform | Best Ratio | Pixels | Allowed Range | Max File Size | JPEG Quality | Final `resolution` |
 |----------|-----------|--------|---------------|---------------|--------------|-----------------|
 | Instagram Feed (portrait) | **4:5** | 1080x1350 | 0.8–1.91 | 8 MB | 95+ | `2k` |
 | Instagram Feed (square) | 1:1 | 1080x1080 | 0.8–1.91 | 8 MB | 95+ | `2k` |
@@ -574,26 +584,26 @@ if not valid:
 
 ### Generating 3 Options Per Image
 
-For every image, generate 3 distinct options with varied composition. Send them as one `generate_image_batch` call:
+For every image, generate 3 distinct options with varied composition, as `1k` drafts only. Send them as one `generate_image_batch` call:
 
 ```json
 {"requests": [
-  {"index": 0, "params": {"model": "auto", "use_case": "ads_social", "aspect_ratio": "1:1", "resolution": "2k",
+  {"index": 0, "params": {"model": "auto", "use_case": "ads_social", "aspect_ratio": "1:1", "resolution": "1k",
     "prompt": "photorealistic tech editorial: [topic], cinematic lighting, dark gradient, clean typography overlay"}},
-  {"index": 1, "params": {"model": "auto", "use_case": "info_ui", "aspect_ratio": "1:1", "resolution": "2k",
+  {"index": 1, "params": {"model": "auto", "use_case": "info_ui", "aspect_ratio": "1:1", "resolution": "1k",
     "prompt": "[alternative visual: data visualization, charts, key stats]"}},
-  {"index": 2, "params": {"model": "auto", "use_case": "product", "aspect_ratio": "1:1", "resolution": "2k",
+  {"index": 2, "params": {"model": "auto", "use_case": "product", "aspect_ratio": "1:1", "resolution": "1k",
     "prompt": "[third approach: device mockup, person using tech, product shot]"}}
 ]}
 ```
 
 Option A is the dramatic angle, B the data or infographic style, C the human or product focus. Wait with `jobs_wait`, then download each `result_url` as `2026-03-04-topic-option-a.png`, `-b.png` and `-c.png`.
 
-Present all 3 to the user: "Here are 3 image options. Which do you prefer? (A/B/C, or I can regenerate)"
+Present all 3 to the user with the estimated cost of the final: "Here are 3 draft options. Which one should I finish? (A/B/C; the final costs about N credits)". After the answer, make one final take of the approved option, passing the approved draft in `medias` as the reference. Do not make finals of the other two.
 
 ### Carousels (Instagram/TikTok)
 
-Generate **5 slides**, each with **3 options** (15 images total; a batch call and a `jobs_wait` call take at most 12 each, so split them). Present as a grid so the user can mix and match:
+Generate **5 slides**, each with **3 options** as `1k` drafts (15 drafts total, estimated as one set; a batch call and a `jobs_wait` call take at most 12 each, so split them). Present as a grid so the user can mix and match, then make one final take per approved slide:
 
 ```
 Slide 1 (Hook):    [A1] [B1] [C1]
@@ -649,7 +659,7 @@ For content that benefits from video (especially TikTok and Instagram Reels), us
    - For video: a scene that conveys motion/energy in a still frame (fire, speed, contrast)
 3. **Carousels (Instagram, TikTok photo mode)**: Slide 1 = hook image with the boldest headline. Slides 2-N can carry the detailed content. Never bury the most compelling visual in the middle.
 4. **Video (TikTok, Reels, Shorts)**: The first 1-2 seconds must not be a slow fade-in or black screen. Start on the strongest visual frame. If using ffmpeg, trim the opening to start on action.
-5. **Custom thumbnail for YouTube and TikTok**: Always generate a separate 1280x720 (YouTube) or 1080x1920 (TikTok) thumbnail image — do not rely on an auto-selected frame. The thumbnail is what drives clicks from search and suggested.
+5. **Custom thumbnail for YouTube and TikTok**: Always make a separate 1280x720 (YouTube) or 1080x1920 (TikTok) thumbnail image, through the draft gate — do not rely on an auto-selected frame. The thumbnail is what drives clicks from search and suggested.
 
 **Cover image checklist before attaching:**
 - [ ] Is this the strongest, most attention-grabbing visual in the set?
@@ -659,22 +669,24 @@ For content that benefits from video (especially TikTok and Instagram Reels), us
 
 ### Option A: AI Video with the Higgsfield MCP (Recommended)
 
-**Step 1: Generate video clips (one per slide)** with `generate_video`:
+**Step 1: Draft.** Verify the script (facts, wording, length), then block the shots as a Blender graybox or an animatic from stills. Show it with the `estimate_video_cost` total for the final clips and wait for the user to confirm both.
+
+**Step 2: Generate the approved clips, one take per shot,** with `generate_video`:
 
 ```json
 {"params": {"model": "auto", "prompt": "Cinematic scene description here", "duration": 6, "aspect_ratio": "9:16", "resolution": "1080p"}}
 ```
 
 - `auto` is Seedance 2.6: 4 to 30 s, 720p/1080p/4k, native audio (`generate_audio`), ratios 21:9, 16:9, 4:3, 1:1, 3:4, 9:16.
-- Cheap 480p drafts: `seedance_2_5`. Lower-cost video with native audio: `magi_2`.
+- When a graybox cannot show the motion, a cheap 480p draft: `seedance_2_5`. Lower-cost video with native audio: `magi_2`.
 - References go in `medias` as media ids with role `image`. Use `start_image` and `end_image` only when the clip must open or close on that exact frame.
 - Several independent clips go in one `generate_video_batch` call.
 
-**Step 2: Wait** with `jobs_wait` until `all_terminal`.
+**Step 3: Wait** with `jobs_wait` until `all_terminal`.
 
-**Step 3: Download** each `result_url` with `curl -sL -o clip.mp4 "<result_url>"` and check it with `file`.
+**Step 4: Download** each `result_url` with `curl -sL -o clip.mp4 "<result_url>"` and check it with `file`.
 
-**Step 4: Text overlays with ffmpeg**
+**Step 5: Text overlays with ffmpeg**
 
 Scale to exactly 1080x1920 and add text using the `drawtext` filter:
 
@@ -689,7 +701,7 @@ ffmpeg -y -i clip.mp4 -vf "
 " -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart output.mp4
 ```
 
-**Step 5: Concatenate with crossfade transitions**
+**Step 6: Concatenate with crossfade transitions**
 
 ```bash
 ffmpeg -y -i slide1.mp4 -i slide2.mp4 -i slide3.mp4 -i slide4.mp4 -i slide5.mp4 \
@@ -723,7 +735,7 @@ If Higgsfield video is unavailable, say so and create a Ken Burns zoom slideshow
 ffmpeg -loop 1 -t 5 -i slide.jpg -vf "zoompan=z='1+0.0006*on':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=150:s=1080x1920:fps=30" output.mp4
 ```
 
-For multi-slide videos, concatenate with crossfade transitions (same ffmpeg pattern as Step 5 above).
+For multi-slide videos, concatenate with crossfade transitions (same ffmpeg pattern as Step 6 above).
 
 ### Option C: UGC Filming Script
 

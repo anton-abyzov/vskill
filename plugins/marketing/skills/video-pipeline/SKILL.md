@@ -2,7 +2,7 @@
 name: video-pipeline
 description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, the Higgsfield MCP for generated media, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
 metadata:
-  version: "1.0.5"
+  version: "1.0.6"
   author: Anton Abyzov
   category: marketing
   tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, persi
@@ -26,7 +26,7 @@ Skip a stage the video does not need. Stage 3 never starts before 2 is done, and
 | 6 | Assemble and master | `hyperframes` render, `hyperframes-audio` or `media-use` mixing | the render the owner names (`renders/video.mp4`) |
 | 7 | Deliver | `social-media-posting` | the file, its preview, the post once approved |
 
-A video with no footage (a launch film, an explainer, a motion graphic) starts at 1, skips 2 and 3, and enters at 5 through `hyperframes`. A cinematic film whose shots come from an AI video model starts stage 5 with `cpp-motion-guide` when it is installed: lock cuts, lenses and camera moves in a local greybox before paying for clips.
+A video with no footage (a launch film, an explainer, a motion graphic) starts at 1, skips 2 and 3, and enters at 5 through `hyperframes`. A cinematic film whose shots come from an AI video model starts stage 5 with `draft-to-film` by default: lock cuts, lenses and camera moves in a free local 3D draft, then send the model text, numbers and reference sheets. Use `cpp-motion-guide` instead only when the motion itself must be copied from a reference clip.
 
 The take rules that stage 3 routes to cover scripted recordings with retakes. Clips cut from a live stream or other unscripted footage have no retakes: cut them with `stream-to-shorts`, where pauses and filler words are removed.
 

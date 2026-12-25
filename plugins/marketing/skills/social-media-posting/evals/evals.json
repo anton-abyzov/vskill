@@ -49,7 +49,7 @@
       "id": 2,
       "name": "instagram-tiktok-carousel",
       "prompt": "Create an Instagram carousel about the top 5 AI coding tools in 2026. Also post it to TikTok as a video. Make the slides really eye-catching.",
-      "expected_output": "Should generate 5 carousel slides, each with 3 options (15 images total) at 1:1 square for Instagram. Present the grid for mix-and-match selection. After approval, create 9:16 vertical video for TikTok using Veo 3.1 AI video generation or ffmpeg slideshow conversion as fallback. Wait for approval before uploading to either platform.",
+      "expected_output": "Should generate 5 carousel slides, each with 3 options (15 images total) at 1:1 square for Instagram. Present the grid for mix-and-match selection. After approval, create 9:16 vertical video for TikTok using Higgsfield MCP AI video generation or ffmpeg slideshow conversion as fallback. Wait for approval before uploading to either platform.",
       "files": [],
       "assertions": [
         {
@@ -69,7 +69,7 @@
         },
         {
           "id": "tiktok-vertical-video",
-          "text": "Creates 9:16 vertical video for TikTok using Veo 3.1 AI video generation or ffmpeg slideshow conversion as fallback",
+          "text": "Creates 9:16 vertical video for TikTok using Higgsfield MCP AI video generation or ffmpeg slideshow conversion as fallback",
           "type": "boolean"
         },
         {

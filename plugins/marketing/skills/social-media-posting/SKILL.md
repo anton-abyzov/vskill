@@ -1,9 +1,9 @@
 ---
 name: social-media-posting
-description: "Social media content creation, posting and engagement on Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord and Telegram: AI images (Nano Banana Pro, 3 options per image), AI video (Veo 3.1), carousels, per-platform posting flows, deduplication against recent posts, content strategy (hook formulas, psychological angles, content pillars), brand context, proof screenshots and daily engagement (10 thread replies per platform). Use whenever the user wants to post to social media, create social visuals, schedule posts, engage followers, grow an audience or manage any social media activity. Also activate when the user names a social platform, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
+description: "Social media content creation, posting and engagement on Instagram, LinkedIn, X/Twitter, Threads, YouTube, TikTok, Reddit, dev.to, Facebook, Discord and Telegram: AI images and AI video through the Higgsfield MCP (3 options per image), carousels, per-platform posting flows, deduplication against recent posts, content strategy (hook formulas, psychological angles, content pillars), brand context, proof screenshots and daily engagement (10 thread replies per platform). Use whenever the user wants to post to social media, create social visuals, schedule posts, engage followers, grow an audience or manage any social media activity. Also activate when the user names a social platform, says 'post this', 'share on social', 'engage', 'reply to threads', 'publish a post about', 'social media blast', 'cross-post this', 'announce on social', 'spread the word', 'promote this on', 'quick post', 'post with video', 'create social content for', 'repost across socials', or references content distribution."
 metadata:
-  version: 1.0.4
-  tags: social-media, instagram, linkedin, twitter, threads, youtube, tiktok, reddit, discord, telegram, posting, engagement, automation, image-generation, content-creation, copywriting, publishing, video-generation, veo
+  version: 1.0.5
+  tags: social-media, instagram, linkedin, twitter, threads, youtube, tiktok, reddit, discord, telegram, posting, engagement, automation, image-generation, content-creation, copywriting, publishing, video-generation, higgsfield
 ---
 
 # Social Media Posting & Engagement
@@ -26,7 +26,7 @@ Before writing any content, gather context:
 
 3. **Check published articles / reference material.** If the brand context file has a list of published articles, check if any cover the current topic -- use them as source material for post angles.
 
-4. **Ensure image generation is available.** This skill uses the `nano-banana-pro` skill (Gemini image generation) for AI images. Check that `GEMINI_API_KEY` is set. If not, warn the user and proceed with copy-only output.
+4. **Ensure media generation is available.** This skill generates images, video and audio with the Higgsfield MCP (server `higgsfield`). Check that its tools are in the session and read the credits with `balance`. If the tools are missing, tell the user and proceed with copy-only output. Do not switch to another generator silently.
 
 5. **Ask the user** for anything not already provided:
    - **Topic**: What is the post about?
@@ -53,7 +53,7 @@ This exists because social media is public, permanent, and tied to your reputati
 
 ### 2. Always Generate Images
 
-Every post gets AI-generated visuals. Use the `nano-banana-pro` skill (Gemini 3 Pro Image) to create photo-realistic, editorial-quality images. For each image needed, generate **3 options** so the user can pick the best one. See the Image Generation section for exact dimensions per platform.
+Every post gets AI-generated visuals. Use the Higgsfield MCP (`generate_image`) to create photo-realistic, editorial-quality images. For each image needed, generate **3 options** so the user can pick the best one. See the Image Generation section for exact dimensions per platform.
 
 ### 3. Check for Duplicates First
 
@@ -146,9 +146,9 @@ Keep promotional under 5% of posts. If a product/brand context file exists:
 2. STRATEGIZE  -> Hook formula, psychological angle, content pillar selection
 3. ANALYZE     -> Check post analytics history, recommend optimal posting time
 4. CONTENT     -> Write platform-adapted copy + save per-platform copy files
-5. IMAGES      -> Generate 3 options per image with Nano Banana Pro (correct aspect ratio)
+5. IMAGES      -> Generate 3 options per image with the Higgsfield MCP (correct aspect ratio)
 6. PROOF       -> For X/Twitter & Threads: create proof/evidence screenshot as first image
-7. VIDEO       -> If video content: Veo 3.1 AI video (or Ken Burns fallback)
+7. VIDEO       -> If video content: AI video with the Higgsfield MCP (or Ken Burns fallback)
 8. REVIEW      -> Present everything + timing recommendation to user, wait for approval
 9. POST        -> Attach image FIRST, wait for preview thumbnail, THEN click Post (X/Twitter + Threads: mandatory verification)
 10. VERIFY     -> Navigate to published post URL, screenshot it, check text encoding + image/video present — see "Post-Publication Verification" section
@@ -184,7 +184,7 @@ On X/Twitter and Threads, the **first image** in a post determines whether it ge
 ### Image Order for X/Twitter and Threads
 
 - **Image 1**: ALWAYS the proof screenshot (this appears in the timeline preview and drives clicks)
-- **Image 2+**: AI-generated visuals from Nano Banana Pro (supporting/aesthetic images)
+- **Image 2+**: AI-generated visuals from the Higgsfield MCP (supporting/aesthetic images)
 
 ### When Proof Isn't Available
 
@@ -383,59 +383,57 @@ The user pastes, attaches, reviews, and clicks publish.
 
 ---
 
-## Image Generation with Nano Banana Pro
+## Image Generation with the Higgsfield MCP
 
-Use the `nano-banana-pro` skill for all image generation. The script path is:
+All generated images, video and audio go through the Higgsfield MCP, server `higgsfield`. Tool names below are the server's own; a harness may prefix them (`mcp__higgsfield__generate_image`).
+
+**Generate an image** with `generate_image`:
+
+```json
+{"params": {"model": "auto", "use_case": "ads_social", "prompt": "PROMPT_HERE", "aspect_ratio": "4:5", "resolution": "2k"}}
 ```
-{nano-banana-pro baseDir}/scripts/generate_image.py
+
+- `use_case` is required on every image request: `ads_social` for posters, thumbnails and cards, `info_ui` for charts and UI, `product`, `places`, `film_story`, `other`, and so on.
+- `resolution` is `1k`, `2k` or `4k`. Use `1k` for drafts, then the best quality for the final.
+- When exact typography is the point, name `gpt_image_2` (`resolution` 1k/2k/4k, `quality` low/medium/high; ratios 1:1, 4:3, 3:4, 16:9, 21:9, 9:16, 3:2, 2:3). Vector logos and icons: `recraft_v4_1`.
+- Several independent prompts go in one `generate_image_batch` call.
+
+**Wait and download.** Every generate call returns a job id. Call `jobs_wait` with `jobs: [{index, job_id}]` (15 s long-poll) and repeat until `all_terminal`. Each completed job carries `result_url`:
+
+```bash
+curl -sL -o <file> "<result_url>" && file <file>
 ```
 
-**Fallback (direct Gemini API)** -- if the `nano-banana-pro` skill is not installed:
+**References** (logos, product photos, screenshots): never pass a raw URL in `medias[].value`. Import a public HTTPS file with `media_import_url` (50 MB cap), or upload a local one with `media_upload`, the PUT it returns, then `media_confirm`. Pass the returned `media_id` in `medias`; with `auto` the image role is `image_references`.
 
-```python
-import json, base64, os, urllib.request
+**Cost.** `estimate_image_cost`, `estimate_video_cost` and `estimate_audio_cost` take the same `params` and submit nothing. `balance` reads the credits. Under 50 credits needs no approval; ask the user at 50 or more.
 
-api_key = os.environ['GEMINI_API_KEY']
-model = 'gemini-3-pro-image-preview'
-url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}'
+**Names change.** Check a model id and its ratios with `models_explore` (`action: "list"` or `"get"`) before writing it into a call.
 
-payload = {
-    'contents': [{'parts': [{'text': 'PROMPT_HERE'}]}],
-    'generationConfig': {'responseModalities': ['TEXT', 'IMAGE']}
-}
-
-req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-    headers={'Content-Type': 'application/json'}, method='POST')
-
-with urllib.request.urlopen(req, timeout=120) as resp:
-    result = json.loads(resp.read())
-    for part in result['candidates'][0]['content']['parts']:
-        if 'inlineData' in part:
-            img_data = base64.b64decode(part['inlineData']['data'])
-            with open('output.png', 'wb') as f:
-                f.write(img_data)
-```
+**Kie.ai is a last resort,** not a default and not an automatic fallback. If Higgsfield cannot do the job (the model is missing, the server is unreachable, the cycle's credits are gone), say so first, then use Kie.ai only for that job through the `kie-gemini-omni` skill. If the `higgsfield` tools are missing from the session, skip the generated asset and report it.
 
 ### Platform-Specific Dimensions
 
 Each platform has strict aspect ratio requirements. **Always generate at the correct ratio from the start** — resizing after the fact loses quality. Include the target dimensions in your prompt so the model composes correctly.
 
-| Platform | Best Ratio | Pixels | Allowed Range | Max File Size | JPEG Quality | Resolution Flag |
+| Platform | Best Ratio | Pixels | Allowed Range | Max File Size | JPEG Quality | `resolution` |
 |----------|-----------|--------|---------------|---------------|--------------|-----------------|
-| Instagram Feed (portrait) | **4:5** | 1080x1350 | 0.8–1.91 | 8 MB | 95+ | `--resolution 2K` |
-| Instagram Feed (square) | 1:1 | 1080x1080 | 0.8–1.91 | 8 MB | 95+ | `--resolution 2K` |
-| Instagram Carousel | 1:1 or 4:5 | 1080x1080 or 1080x1350 | 0.8–1.91 (all slides same ratio) | 8 MB each | 95+ | `--resolution 2K` |
-| Instagram Story/Reel | 9:16 | 1080x1920 | 9:16 only | 8 MB | 95+ | `--resolution 2K` |
-| TikTok | 9:16 | 1080x1920 | 9:16 strongly preferred | 20 MB | 90+ | `--resolution 2K` |
-| X/Twitter | 16:9 | 1200x675 | any, but 16:9 crops best in preview | 5 MB | 85+ | `--resolution 1K` |
-| LinkedIn | 1.91:1 | 1200x628 | any | 8 MB | 90+ | `--resolution 1K` |
-| Facebook | 1.91:1 | 1200x628 | any | 8 MB | 90+ | `--resolution 1K` |
-| YouTube Community | 16:9 | 1280x720 | any | 8 MB | 90+ | `--resolution 1K` |
-| YouTube Thumbnail | 16:9 | 1280x720 | 16:9 only | 2 MB | 90+ | `--resolution 1K` |
-| Threads | 1:1 | 1080x1080 | 0.8–1.91 | 8 MB | 90+ | `--resolution 1K` |
-| Discord | 16:9 | 1280x720 | any | 8 MB | 85+ | `--resolution 1K` |
-| Telegram | 16:9 | 1280x720 | any | 10 MB | 85+ | `--resolution 1K` |
-| dev.to | 1000x420 | 1000x420 | any | 1 MB | 85+ | `--resolution 1K` |
+| Instagram Feed (portrait) | **4:5** | 1080x1350 | 0.8–1.91 | 8 MB | 95+ | `2k` |
+| Instagram Feed (square) | 1:1 | 1080x1080 | 0.8–1.91 | 8 MB | 95+ | `2k` |
+| Instagram Carousel | 1:1 or 4:5 | 1080x1080 or 1080x1350 | 0.8–1.91 (all slides same ratio) | 8 MB each | 95+ | `2k` |
+| Instagram Story/Reel | 9:16 | 1080x1920 | 9:16 only | 8 MB | 95+ | `2k` |
+| TikTok | 9:16 | 1080x1920 | 9:16 strongly preferred | 20 MB | 90+ | `2k` |
+| X/Twitter | 16:9 | 1200x675 | any, but 16:9 crops best in preview | 5 MB | 85+ | `1k` |
+| LinkedIn | 1.91:1 | 1200x628 | any | 8 MB | 90+ | `1k` |
+| Facebook | 1.91:1 | 1200x628 | any | 8 MB | 90+ | `1k` |
+| YouTube Community | 16:9 | 1280x720 | any | 8 MB | 90+ | `1k` |
+| YouTube Thumbnail | 16:9 | 1280x720 | 16:9 only | 2 MB | 90+ | `1k` |
+| Threads | 1:1 | 1080x1080 | 0.8–1.91 | 8 MB | 90+ | `1k` |
+| Discord | 16:9 | 1280x720 | any | 8 MB | 85+ | `1k` |
+| Telegram | 16:9 | 1280x720 | any | 10 MB | 85+ | `1k` |
+| dev.to | 1000x420 | 1000x420 | any | 1 MB | 85+ | `1k` |
+
+**Ratios to request.** `auto` accepts 4:5, 1:1, 9:16 and 16:9 directly. It has no 1.91:1: for LinkedIn and Facebook request `16:9`, keep the subject and text away from the top and bottom edges, and crop to 1200x628. For dev.to request `21:9` and crop to 1000x420.
 
 **Instagram 4:5 portrait is the recommended default** — it takes up the most vertical screen space in the feed, which increases impressions before the user scrolls past.
 
@@ -447,7 +445,7 @@ Each platform has strict aspect ratio requirements. **Always generate at the cor
 
 | Image Type | Strategy | Why |
 |------------|----------|-----|
-| AI-generated image | Regenerate with correct ratio in the prompt | Easiest — just add the ratio to the generation prompt |
+| AI-generated image | Regenerate with the correct `aspect_ratio` | Easiest — just change the parameter |
 | User screenshot / proof image | **Pad, never crop** | Cropping cuts content; padding preserves everything |
 | Logo or icon | Pad with transparent/dark background | Keeps proportions exact |
 
@@ -566,7 +564,7 @@ if not valid:
 # Now safe to upload
 ```
 
-**For AI-generated images:** don't resize — instead re-run generation with the correct ratio in the prompt. Resizing an AI image introduces quality loss. Only use `fit_to_ratio` for user-provided screenshots and assets.
+**For AI-generated images:** don't resize — instead re-run generation with the correct `aspect_ratio`. Resizing an AI image introduces quality loss; the only exception is the small 1.91:1 and dev.to crop above. Only use `fit_to_ratio` for user-provided screenshots and assets.
 
 **Quality checklist before uploading any image:**
 - [ ] Aspect ratio is within platform's allowed range (checked programmatically)
@@ -577,30 +575,26 @@ if not valid:
 
 ### Generating 3 Options Per Image
 
-For every image, generate 3 distinct options with varied composition. Include the aspect ratio in the prompt:
+For every image, generate 3 distinct options with varied composition. Send them as one `generate_image_batch` call:
 
-```bash
-# Option A -- dramatic angle
-uv run {baseDir}/scripts/generate_image.py \
-  --prompt "square 1:1 composition, photorealistic tech editorial: [topic], cinematic lighting, dark gradient, clean typography overlay" \
-  --filename "2026-03-04-topic-option-a.png" --resolution 2K
-
-# Option B -- data/infographic style
-uv run {baseDir}/scripts/generate_image.py \
-  --prompt "square 1:1 composition, [alternative visual: data visualization, charts, key stats]" \
-  --filename "2026-03-04-topic-option-b.png" --resolution 2K
-
-# Option C -- human/product focus
-uv run {baseDir}/scripts/generate_image.py \
-  --prompt "square 1:1 composition, [third approach: device mockup, person using tech, product shot]" \
-  --filename "2026-03-04-topic-option-c.png" --resolution 2K
+```json
+{"requests": [
+  {"index": 0, "params": {"model": "auto", "use_case": "ads_social", "aspect_ratio": "1:1", "resolution": "2k",
+    "prompt": "photorealistic tech editorial: [topic], cinematic lighting, dark gradient, clean typography overlay"}},
+  {"index": 1, "params": {"model": "auto", "use_case": "info_ui", "aspect_ratio": "1:1", "resolution": "2k",
+    "prompt": "[alternative visual: data visualization, charts, key stats]"}},
+  {"index": 2, "params": {"model": "auto", "use_case": "product", "aspect_ratio": "1:1", "resolution": "2k",
+    "prompt": "[third approach: device mockup, person using tech, product shot]"}}
+]}
 ```
+
+Option A is the dramatic angle, B the data or infographic style, C the human or product focus. Wait with `jobs_wait`, then download each `result_url` as `2026-03-04-topic-option-a.png`, `-b.png` and `-c.png`.
 
 Present all 3 to the user: "Here are 3 image options. Which do you prefer? (A/B/C, or I can regenerate)"
 
 ### Carousels (Instagram/TikTok)
 
-Generate **5 slides**, each with **3 options** (15 images total). Present as a grid so the user can mix and match:
+Generate **5 slides**, each with **3 options** (15 images total; a batch call and a `jobs_wait` call take at most 12 each, so split them). Present as a grid so the user can mix and match:
 
 ```
 Slide 1 (Hook):    [A1] [B1] [C1]
@@ -610,7 +604,7 @@ Slide 4 (Point 3): [A4] [B4] [C4]
 Slide 5 (CTA):     [A5] [B5] [C5]
 ```
 
-**Logo handling:** When mentioning companies, scrape and download their official logos first. Pass logos as input images (`-i logo.png`) to Nano Banana Pro so they render correctly.
+**Logo handling:** When mentioning companies, scrape and download their official logos first. Upload them (`media_upload`, the PUT, `media_confirm`) and pass their media ids in `medias` so they render correctly.
 
 **Carousel compositing with Pillow** (for text overlays on backgrounds):
 
@@ -641,7 +635,7 @@ img = Image.alpha_composite(img, overlay)
 
 ## Video Generation
 
-For content that benefits from video (especially TikTok and Instagram Reels), use **Veo 3.1** via the Gemini API for AI-generated cinematic video clips.
+For content that benefits from video (especially TikTok and Instagram Reels), use the Higgsfield MCP (`generate_video`) for AI-generated cinematic video clips.
 
 ### First Frame / Cover: The Most Important Asset
 
@@ -664,59 +658,29 @@ For content that benefits from video (especially TikTok and Instagram Reels), us
 - [ ] If user provided a screenshot/image, is it this one?
 - [ ] For video: does it show action from the first second (not a fade or black)?
 
-### Option A: AI Video with Veo 3.1 (Recommended)
+### Option A: AI Video with the Higgsfield MCP (Recommended)
 
-**Model**: `veo-3.1-generate-preview`
-**Endpoint**: `POST https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-generate-preview:predictLongRunning`
-**Auth**: Same `GEMINI_API_KEY` used for image generation
+**Step 1: Generate video clips (one per slide)** with `generate_video`:
 
-**Step 1: Generate video clips (one per slide)**
-
-```python
-import json, os, urllib.request
-
-api_key = os.environ['GEMINI_API_KEY']
-endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-generate-preview:predictLongRunning'
-
-payload = {
-    "instances": [{"prompt": "Cinematic scene description here"}],
-    "parameters": {
-        "aspectRatio": "9:16",    # 9:16 for TikTok/Reels, 16:9 for landscape
-        "resolution": "720p",      # 720p or 1080p
-        "durationSeconds": 6       # 4, 6, or 8 seconds (MUST be number, not string)
-    }
-}
-
-req = urllib.request.Request(
-    f'{endpoint}?key={api_key}',
-    data=json.dumps(payload).encode(),
-    headers={'Content-Type': 'application/json'}, method='POST')
-
-with urllib.request.urlopen(req, timeout=60) as resp:
-    result = json.loads(resp.read())
-    operation_name = result['name']  # e.g. "models/veo-3.1-generate-preview/operations/xxxxx"
+```json
+{"params": {"model": "auto", "prompt": "Cinematic scene description here", "duration": 6, "aspect_ratio": "9:16", "resolution": "1080p"}}
 ```
 
-**Step 2: Poll for completion (2-5 minutes)**
+- `auto` is Seedance 2.6: 4 to 30 s, 720p/1080p/4k, native audio (`generate_audio`), ratios 21:9, 16:9, 4:3, 1:1, 3:4, 9:16.
+- Cheap 480p drafts: `seedance_2_5`. Lower-cost video with native audio: `magi_2`.
+- References go in `medias` as media ids with role `image`. Use `start_image` and `end_image` only when the clip must open or close on that exact frame.
+- Several independent clips go in one `generate_video_batch` call.
 
-```python
-poll_url = f'https://generativelanguage.googleapis.com/v1beta/{operation_name}?key={api_key}'
-# GET request, check result['done'] == True
-# Video URI at: result['response']['generateVideoResponse']['generatedSamples'][0]['video']['uri']
-```
+**Step 2: Wait** with `jobs_wait` until `all_terminal`.
 
-**Step 3: Download video**
+**Step 3: Download** each `result_url` with `curl -sL -o clip.mp4 "<result_url>"` and check it with `file`.
 
-```python
-download_url = f"{video_uri}&key={api_key}"  # Append API key to download URL
-```
+**Step 4: Text overlays with ffmpeg**
 
-**Step 4: Scale up + text overlays with ffmpeg**
-
-Veo outputs 720x1280. Upscale to 1080x1920 and add text using `drawtext` filter:
+Scale to exactly 1080x1920 and add text using the `drawtext` filter:
 
 ```bash
-ffmpeg -y -i veo-clip.mp4 -vf "
+ffmpeg -y -i clip.mp4 -vf "
   scale=1080:1920:flags=lanczos,
   drawbox=x=0:y=ih*0.55:w=iw:h=ih*0.45:color=black@0.55:t=fill,
   drawbox=x=60:y=ih*0.60:w=4:h=80:color=0xD4A04A@0.9:t=fill,
@@ -744,24 +708,17 @@ ffmpeg -y -i slide1.mp4 -i slide2.mp4 -i slide3.mp4 -i slide4.mp4 -i slide5.mp4 
   -movflags +faststart final-video.mp4
 ```
 
-**Key Veo 3.1 details:**
-- Generates native audio (ambient soundscape) automatically
-- Output: h264 + AAC, 24fps
-- 720x1280 (9:16) or 1280x720 (16:9) native resolution
-- Fire all 5 clip generations in parallel (async API), poll all at once
-- Typical generation time: 2-5 minutes per clip
-- `durationSeconds` MUST be a number (not string) or you get 400 error
-- Download URLs require `&key=API_KEY` appended
+**Audio.** Clips come with native audio. For a separate track use `generate_audio`, which needs a named model: music `elevenlabs_music_v2_5` (`duration` required, `force_instrumental` for no vocals), sound effects `mirelo_text_to_sfx_2` (`duration` required), speech `seed_audio` or `elevenlabs_v4` (voices from `list_voices`).
 
 **Prompt tips for cinematic results:**
 - Describe camera movement: "slow aerial drift", "dolly forward", "push-in", "camera drift backward"
 - Include atmosphere: "moody storm clouds", "warm Edison lights", "volumetric lighting"
 - Specify color grading: "teal and amber", "cold desaturated", "golden hour"
-- Keep prompts specific and visual -- Veo excels at photorealistic scenes
+- Keep prompts specific and visual
 
 ### Option B: Ken Burns Slideshow (Fallback)
 
-If Veo is unavailable, create a Ken Burns zoom slideshow from still images using ffmpeg:
+If Higgsfield video is unavailable, say so and create a Ken Burns zoom slideshow from still images using ffmpeg:
 
 ```bash
 ffmpeg -loop 1 -t 5 -i slide.jpg -vf "zoompan=z='1+0.0006*on':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=150:s=1080x1920:fps=30" output.mp4
@@ -1021,7 +978,7 @@ Also show all copy in the conversation so the user can review without opening fi
 
 ### TikTok Video
 
-TikTok web only accepts video. Use the Video Generation section (Veo 3.1 recommended) to create 9:16 vertical content. Quick fallback via ffmpeg slideshow:
+TikTok web only accepts video. Use the Video Generation section (Higgsfield MCP recommended) to create 9:16 vertical content. Quick fallback via ffmpeg slideshow:
 
 ```bash
 ffmpeg -framerate 1/4 -i slide-%d.png \
@@ -1446,11 +1403,11 @@ If any check fails, provide the screenshot and specific fix instructions before 
 
 | Problem | What to do |
 |---------|-----------|
-| No `GEMINI_API_KEY` | Deliver copy only, skip images/video, tell user how to set the key |
+| `higgsfield` tools missing from the session | Deliver copy only, skip images/video, and report it. Never switch to Kie.ai silently |
+| Higgsfield cannot do the job (model missing, server unreachable, credits gone) | Say so first, then use Kie.ai (`kie-gemini-omni`) for that job only |
 | Image generation fails | Retry with alternative prompt, or ask user to create images manually |
-| Veo generation fails or times out | Fall back to Ken Burns slideshow (Option B) or UGC script (Option C) |
-| Veo returns 400 on durationSeconds | Ensure value is a number (6) not a string ("6") |
-| Veo download returns 403 | Append `&key=API_KEY` to the download URI |
+| Video generation fails | Fall back to Ken Burns slideshow (Option B) or UGC script (Option C) |
+| A generate call times out | The job may exist: look it up before submitting again |
 | Browser won't open / Puppeteer fails | Try Peekaboo, then Chrome-open fallback, then print URLs for manual posting |
 | A platform is down or needs re-auth | Skip it, note it, user handles auth |
 | No product context file | Ask user for basic brand/audience info, or proceed with generic tone |
@@ -1542,4 +1499,4 @@ When you need deeper strategy, invoke the relevant skill:
 - **marketing-psychology** -- cognitive biases, persuasion principles, behavioral triggers
 - **copy-editing** -- polish, conciseness, tone consistency
 - **content-strategy** -- pillar planning, calendar structure, audience mapping
-- **nano-banana-pro** -- AI image generation via Gemini (used directly by this skill)
+- **kie-gemini-omni** -- last-resort Kie.ai harness, only when the Higgsfield MCP cannot do the job and the user was told

@@ -4,7 +4,7 @@ This guide explains how to add test cases, run benchmarks, and measure whether y
 
 ## How Evals Work
 
-**Evals test the skill's plan, not its execution.** The system doesn't actually post to social media, generate images with Nano Banana, or call any external APIs.
+**Evals test the skill's plan, not its execution.** The system doesn't actually post to social media, generate images with Higgsfield, or call any external APIs.
 
 Here's what happens:
 
@@ -61,7 +61,7 @@ Or use the UI — click **+ Add Eval Case** on the skill detail page.
 - "Use the skill" (not how a real user talks)
 
 **Good assertions** are specific and objectively checkable:
-- "Generates 3 image options using Nano Banana Pro"
+- "Generates 3 image options using the Higgsfield MCP"
 - "Waits for explicit user approval before posting"
 - "Respects Reddit anti-spam rules: max 3 comments per thread per hour"
 

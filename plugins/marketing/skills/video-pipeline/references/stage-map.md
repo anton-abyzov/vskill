@@ -16,7 +16,7 @@ What is taken from that source: the idea of writing the whole edit down as one o
 | 4 Analyze | ffmpeg, a local transcriber, a video-understanding model, face tracking, scene detection, a reference-video skill | stage 2, `scripts/analyze.py` | adopt, as a fixed first step with one output file |
 | 5 Cut | connectors to timeline and text-based editors | stage 3, `hyperframes-best-practices` | keep ours; see below |
 | 6 Scrape assets | web scrapers, a video downloader | stage 4, `media-use` resolve | keep ours; references are measured, not reused |
-| 7 Generate assets | image, video and voice models | stage 4, `kie-gemini-omni`, `media-use` voice | keep ours |
+| 7 Generate assets | image, video and voice models | stage 4, the Higgsfield MCP (`generate_image`, `generate_video`, `generate_audio`), `media-use` voice | keep ours |
 | 8 HyperFrames | the HyperFrames skills | stage 5 | same |
 | 9 Motion graphics | motion-graphics and related skills | stage 5 | same |
 | 10 Explainer styles | style skills | stage 5, the `hyperframes` explainer route | keep ours; style is chosen per video |

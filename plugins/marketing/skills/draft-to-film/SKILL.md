@@ -23,7 +23,7 @@ Read this before spending anything.
 1. Draft first, with a verified script and shot list. To verify the script, read it aloud or synthesise it with a free local voice, time each line against the shot list, and check every claim against a source.
 2. Run no paid final until the owner has seen the draft and the quoted cost and said yes. There is no exception: a request that says to go ahead, or to ask no questions, is not that yes.
 3. Reference sheets and shot takes are finals for this gate, even when they cost less than 50 credits. Only drafts under 50 credits need no approval.
-4. Make one take per approved shot. Regenerate only a shot that failed a named check, and say which check. Requote every retake. Get a new yes when it takes the total over the confirmed estimate.
+4. Make one take per approved shot. Regenerate only a shot or sheet that failed a named check, and say which check. Requote every retake. Get a new yes when it takes the total over the confirmed estimate.
 5. Check existing assets and running jobs before generating, so nothing is paid for twice.
 6. Report the credits spent and the remaining balance.
 
@@ -75,30 +75,28 @@ window.frameAt = (shotId, t) => {
 ```
 
 ```js
-// render.mjs, once per shot; `page` is a headless Chromium page with the scene loaded
-import { spawn } from "node:child_process";
+// render.mjs <shotId>: writes JPEG frames to stdout; `page` is a headless Chromium page with the scene loaded
 import { once } from "node:events";
 
-export async function renderShot(page, shot, fps, out) {
-  const ff = spawn("ffmpeg", ["-v", "error", "-y", "-f", "image2pipe", "-c:v", "mjpeg",
-    "-framerate", String(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", out],
-    { stdio: ["pipe", "inherit", "inherit"] });
-  const closed = once(ff, "close");
+export async function writeShot(page, shot, fps) {
   const frames = Math.round((shot.end_s - shot.start_s) * fps);
   for (let i = 0; i < frames; i++) {
     const b64 = await page.evaluate(([id, t]) => window.frameAt(id, t), [shot.id, i / fps]);
-    if (!ff.stdin.write(Buffer.from(b64, "base64"))) await once(ff.stdin, "drain");
+    if (!process.stdout.write(Buffer.from(b64, "base64"))) await once(process.stdout, "drain");
   }
-  ff.stdin.end();
-  const [code] = await closed;
-  if (code !== 0) throw new Error(`ffmpeg exited ${code} for ${out}`);
 }
+```
+
+Pipe the frames into ffmpeg in the shell, and log only to stderr so stdout stays clean:
+
+```bash
+node draft/render.mjs 1 | ffmpeg -v error -y -f image2pipe -c:v mjpeg -framerate 24 -i - -c:v libx264 -pix_fmt yuv420p previs/shot-01.mp4
 ```
 
 Set the renderer to 1280x720 with a pixel ratio of 1. Serve the page from a local server, because module imports fail from `file://`. Start it from the film folder and note the PID it prints:
 
 ```bash
-python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 & echo $!
+python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 & echo $!   # pick another port if 8123 is taken
 ```
 
 Open `http://127.0.0.1:8123/draft/` in the headless page. When the render is done, run `kill <PID>`. Stop it by PID, never by name.
@@ -145,7 +143,7 @@ Make these stills once and reuse the same files in every shot:
 - **Props:** each from several angles.
 - **Environment:** one empty plate per location, in the light set by `style.md`.
 
-Look for existing sheets before generating new ones. Sheets are finals: generate them only after the yes at the end of section 1, and only the ones quoted there. Save reusable sheets and their `style.md` to a `references/<style>/` folder in the project's own repository. The next film starts from there.
+Look for existing sheets before generating new ones. Never attach a draft frame to a sheet or plate request. Sheets are finals: generate them only after the yes at the end of section 1, and only the ones quoted there. Save reusable sheets and their `style.md` to a `references/<style>/` folder in the project's own repository. The next film starts from there.
 
 ## 4. Shot as text and numbers
 

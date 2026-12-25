@@ -199,20 +199,4 @@ describe("GET /api/skills/updates", () => {
     await handler(fakeReq, fakeRes);
     expect(mocks.getOutdatedJson).toHaveBeenCalledWith({ root: "/root" });
   });
-
-  // SKIP REASON: 0740 retired execSync(`vskill outdated --json`) — the
-  // handler now calls getOutdatedJson() in-process, so the "exit code 1
-  // with stdout on err" execSync semantics no longer exist. The
-  // equivalent in-process error path is covered by the
-  // "returns empty array when getOutdatedJson throws" case above.
-  it.skip("returns update data from e.stdout when vskill outdated exits 1 (updates exist)", async () => {
-    // intentionally empty — see SKIP REASON above
-  });
-
-  // SKIP REASON: 0740 retired execSync. There is no shell-out, so PATH
-  // in env is no longer relevant — the helper is invoked directly via
-  // dynamic import.
-  it.skip("passes PATH in env to execSync so vskill binary can be found", async () => {
-    // intentionally empty — see SKIP REASON above
-  });
 });

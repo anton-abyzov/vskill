@@ -41,7 +41,7 @@ Lowercase letters, digits and dashes, starting with a letter, at most 64 charact
 ## 4. Write the two files
 
 - `mod.json`: `name`, `version` (`0.1.0`), one-line `description` (up to 200 characters), `"main": "./register.js"`, `permissions`.
-- `register.js`: `export function register(on) { ... }`. One file, no imports, at most 256 KB, no top-level `await`, no `document`, `window`, `fetch`, `XMLHttpRequest` or `WebSocket`, no storage. Timers work. Build UI with the global `h(type, props, ...children)`.
+- `register.js`: `export function register(on) { ... }`, a named export and never `export default`. One file, no imports, at most 256 KB, no top-level `await`, no `document`, `window`, `fetch`, `XMLHttpRequest` or `WebSocket`, no storage. Timers work. Build UI with the global `h(type, props, ...children)`.
 - Follow the data events (`threads.changed`, `specweave.changed`, `usage.changed`, `git.changed`, `artifacts.changed`): keep the latest summary in a variable and draw from it. Open panes redraw after every event and every press. Say something useful before any data arrives.
 - Stay inside the limits: 400 nodes and 12 levels per tree, 8,000 characters of text per tree, 4 panes, 16 commands, 8 stats, 40-character status, 3 toasts per 10 seconds, 12 table columns. A tree over a limit, or with an unknown element, is not drawn at all: the pane shows "Nothing to show yet." Slice every list, clip every text yourself and add an "N more" line. Budget for the longest data a summary can carry, not for a typical day.
 - Start from the closest of the 21 example mods listed in `references/api.md`.

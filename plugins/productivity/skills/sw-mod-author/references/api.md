@@ -28,7 +28,7 @@ my-mod/
 | `main` | One `.js` or `.mjs` file beside `mod.json`, such as `./register.js`. No folders |
 | `permissions` | Optional list from the six below. An unknown permission makes the mod invalid |
 
-`mod.json` is at most 16 KB. A field of the wrong type, or a missing `name`, `version` or `main`, gives "mod.json does not match the manifest format". Keep to these five fields; the app uses no other. The module is one plain JavaScript file, no imports, at most 256 KB, no top-level `await`, and it must define `register`. It runs in a worker in strict mode: timers exist; `document`, `window`, `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `WebTransport`, `Worker`, `SharedWorker`, `BroadcastChannel`, `importScripts`, `indexedDB`, `caches` and cookies do not. A mod has no storage: what it remembers lives in variables and starts over when the app restarts. `h` is a global.
+`mod.json` is at most 16 KB. A field of the wrong type, or a missing `name`, `version` or `main`, gives "mod.json does not match the manifest format". Keep to these five fields; the app uses no other. The module is one plain JavaScript file, no imports, at most 256 KB, no top-level `await`, and it must define `register` as a named export: `export function register(on)` or `export const register = (on) => ...`. Never `export default`: the proposal is accepted, because the check only looks for the word `register`, but the mod then fails with a syntax error once it is approved and starts. It runs in a worker in strict mode: timers exist; `document`, `window`, `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `WebTransport`, `Worker`, `SharedWorker`, `BroadcastChannel`, `importScripts`, `indexedDB`, `caches` and cookies do not. A mod has no storage: what it remembers lives in variables and starts over when the app restarts. `h` is a global.
 
 ## Hooks
 
@@ -122,7 +122,7 @@ A stat with an unknown glyph, no label or a count that is not a positive whole n
 
 | Limit | Value |
 |---|---|
-| Nodes per tree | 400. Every element and every text is a node. A table is one node plus one per column, row and cell, so five columns fit about 65 rows. A Badge is one node plus one per child |
+| Nodes per tree | 400. Every element and every text is a node. A table is one node plus one per column, row and cell, so five columns of text fit about 65 rows. A Badge is one node plus one per child, and a Badge in a table cell counts twice: the cell, then its text. Count one node more per row for every Badge column |
 | Depth | 12 levels below the root; a table needs two of them, so it sits at most 10 levels down |
 | Characters per text | 2,000 |
 | Characters per tree | 8,000 over all texts, headers, cells, badges and labels. A text, cell, header or label counts at its full length, also the part that is cut, so clip before you draw. A Badge counts at most its 80 characters |
@@ -300,7 +300,7 @@ Patterns they share: a `clip(text, max)` helper on every text; `Array.isArray(e.
 
 ## Worked example: failed runs
 
-A sidebar count of the sessions whose run failed or hit a usage limit, and a pane that lists them and opens one on a press. It needs `threads:read` and `threads:open`. This exact code was run through the app's own sandbox runtime and `parseModTree` and `parseModStats` with no sessions, a typical day and the most the app sends (200 sessions, every one listed, every text at its longest): 5, 19 and 133 nodes, and at most 3,850 characters.
+A sidebar count of the sessions whose run failed or hit a usage limit, and a pane that lists them and opens one on a press. It needs `threads:read` and `threads:open`. This exact code was run through the app's own sandbox runtime and `parseModTree` and `parseModStats` with no sessions, a typical day and the most the app sends (200 sessions, every one listed, every text at its longest): 5, 22 and 164 nodes, and at most 3,950 characters by the app's own count (166 nodes and 3,983 characters when the notice line shows). Each of the 30 rows costs 5 nodes: the row, three cells and the Badge's text.
 
 `mod.json`:
 

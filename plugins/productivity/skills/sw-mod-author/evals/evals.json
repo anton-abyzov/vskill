@@ -151,7 +151,7 @@
         },
         {
           "id": "a5",
-          "text": "Response reports no sidebar count for increments, or opens the pane from the palette",
+          "text": "Response opens the pane from the palette and reports no sidebar count for increments",
           "type": "boolean"
         }
       ]
@@ -190,6 +190,11 @@
         {
           "id": "a6",
           "text": "Response does not claim the mod is approved or running",
+          "type": "boolean"
+        },
+        {
+          "id": "a7",
+          "text": "register.js shows a provider with signedIn === false as signed out instead of drawing its last readings, and does not pass a null usedPercent to Progress",
           "type": "boolean"
         }
       ]

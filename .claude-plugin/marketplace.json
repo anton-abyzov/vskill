@@ -31,7 +31,7 @@
       "name": "productivity",
       "description": "Personal productivity automation — expert network survey completion, paid expertise sharing, Persi project wake-up and Persi mod authoring",
       "source": "./plugins/productivity",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "productivity"
     },
     {

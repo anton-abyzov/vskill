@@ -1,0 +1,4 @@
+interface:
+  display_name: "Persi mod author"
+  short_description: "Write a Persi mod and propose it for approval"
+  default_prompt: "Use $sw-mod-author to build a pane that lists the sessions whose run failed."

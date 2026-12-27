@@ -1,7 +1,7 @@
 {
   "name": "productivity",
-  "description": "Personal productivity automation skills — expert network survey completion, and project-wake for resuming Persi project threads after an update or restart",
-  "version": "1.0.0",
+  "description": "Personal productivity automation skills — expert network survey completion, project-wake for resuming Persi project threads after an update or restart, and sw-mod-author for writing Persi mods from chat",
+  "version": "1.1.0",
   "author": {
     "name": "Anton Abyzov",
     "email": "anton.abyzov@gmail.com",
@@ -22,6 +22,8 @@
     "persi",
     "project-wake",
     "resume",
-    "restart"
+    "restart",
+    "mods",
+    "sw-mod-author"
   ]
 }

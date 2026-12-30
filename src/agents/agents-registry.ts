@@ -1201,16 +1201,6 @@ export interface SupportedAgent {
 }
 
 /**
- * Resolve the global skills dir for a single agent, honoring env overrides.
- * The Antigravity entry supports `VSKILL_ANTIGRAVITY_SKILLS_DIR` so test
- * harnesses (and power users) can redirect installs without forking the
- * registry. See AC-US3-03.
- */
-function resolveGlobalDirForAgent(agent: AgentDefinition): string {
-  return resolveAgentGlobalSkillsDir(agent);
-}
-
-/**
  * 0894: Antigravity's global skills dir. Order: `VSKILL_ANTIGRAVITY_SKILLS_DIR`
  * env override, then the legacy IDE dir `~/.gemini/antigravity/skills` when it
  * already exists on disk (so existing setups keep loading their skills), else
@@ -1301,7 +1291,7 @@ export async function getSupportedAgents(): Promise<SupportedAgent[]> {
       detected,
       tier: (a.tier ?? 1) as 1 | 2 | 3,
       installMode: a.installMode ?? "filesystem",
-      resolvedGlobalDir: resolveGlobalDirForAgent(a),
+      resolvedGlobalDir: resolveAgentGlobalSkillsDir(a),
       resolvedLocalDir: a.localSkillsDir,
     };
     if (a.pasteInstructionsUrl) result.pasteInstructionsUrl = a.pasteInstructionsUrl;

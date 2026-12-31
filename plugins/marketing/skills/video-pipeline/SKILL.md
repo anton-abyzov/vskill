@@ -2,7 +2,7 @@
 name: video-pipeline
 description: "Run a video end to end as one ordered pipeline: intake, measure the footage, cut, assets, graphics, master, deliver. Routes each stage to the skill that owns it (hyperframes and its sub-skills, hyperframes-best-practices, media-use, the Higgsfield MCP for generated media, social-media-posting), keeps a per-video stage record so work resumes after a dropped session, and ships a script that measures footage or a reference video (shots, pacing, silences, loudness, frames, word timestamps). Use when a request spans several stages ('take this recording to a finished, posted video'), or asks to 'analyze this footage', 'match the pacing of this video' or 'what is my video workflow'. Not for one stage alone: a recut goes to hyperframes-best-practices, a new composition to hyperframes, a motion graphic to motion-graphics, posting to social-media-posting."
 metadata:
-  version: "1.0.6"
+  version: "1.1.1"
   author: Anton Abyzov
   category: marketing
   tags: video, editing, pipeline, ffmpeg, whisper, hyperframes, pacing, footage-analysis, persi
@@ -30,6 +30,8 @@ A video with no footage (a launch film, an explainer, a motion graphic) starts a
 
 The take rules that stage 3 routes to cover scripted recordings with retakes. Clips cut from a live stream or other unscripted footage have no retakes: cut them with `stream-to-shorts`, where pauses and filler words are removed.
 
+Before stage 3, search this project's threads and reports for the exact source video id (the 11-character YouTube id). If a thread already owns that id, use its approved masters and scheduler receipts. Do not cut or schedule a second post for a master that is already queued or live. In `.work/targets.md`, write what the shot proves: the machine, the thread, and the recording date. A later take of the same action is not the livestream.
+
 `BRIEF.md` belongs to the HyperFrames skills: it has a set format, they treat an existing one as settled, and `hyperframes init` refuses a folder that already has files. So this skill never writes it. Its own notes (length, aspect, destination, pacing targets) go in `.work/targets.md`. When the video will have graphics, let `/hyperframes` create the project folder first, then add `.work/` inside it; the owner copies what it needs from `.work/targets.md` into its brief.
 
 ## Stage record
@@ -52,7 +54,7 @@ python3 <SKILL_DIR>/scripts/analyze.py <footage> --out .work --frames 24 --trans
 python3 <SKILL_DIR>/scripts/analyze.py <footage> --out .work --screencast --transcribe   # screen recording
 ```
 
-It needs `ffmpeg` and `ffprobe`; `--transcribe` needs the `whisper` CLI and is skipped with a note when it is missing. It writes `.work/analysis.json`: stream facts, integrated loudness and true peak, silences and speech spans, shots, pacing numbers, and the paths of the saved frames and the word transcript.
+It needs `ffmpeg` and `ffprobe`; `--transcribe` needs the `whisper` CLI and is skipped with a note when it is missing. When the model cache is on a drive that is not mounted, the note says so: mount the drive, or pass `--model-dir <folder>`. It writes `.work/analysis.json`: stream facts, integrated loudness and true peak, silences and speech spans, shots, pacing numbers, and the paths of the saved frames and the word transcript.
 
 Silences shorter than 1.2 s are ignored by default, the same threshold the take rules use, so a pause inside a take does not split it. Then read the file, and look at the frames with your own eyes before proposing anything:
 

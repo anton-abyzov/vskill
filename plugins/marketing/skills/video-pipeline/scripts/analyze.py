@@ -118,11 +118,16 @@ def frames(src, out_dir, count, duration, width, notes):
     return made
 
 
-def transcribe(src, out_dir, model, language):
+def transcribe(src, out_dir, model, language, model_dir=None):
     if not shutil.which("whisper"):
         return {"skipped": "whisper CLI not found; install openai-whisper or transcribe another way"}
     if language and language.lower() not in ("en", "english") and model.endswith(".en"):
         model = model[:-3]  # an English-only model would transcribe other languages as English
+    cache = model_dir or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "whisper")
+    if os.path.islink(cache) and not os.path.exists(cache):
+        return {"skipped": f"whisper model cache {cache} links to {os.readlink(cache)}, which is "
+                           "not available; mount that drive or pass --model-dir"}
     wav = os.path.join(out_dir, "source.wav")
     code, _, err = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src,
                         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
@@ -130,6 +135,8 @@ def transcribe(src, out_dir, model, language):
         return {"skipped": f"audio extract failed: {err.strip()[-200:]}"}
     cmd = ["whisper", wav, "--model", model, "--word_timestamps", "True",
            "--output_format", "json", "--output_dir", out_dir]
+    if model_dir:
+        cmd += ["--model_dir", model_dir]
     if language:
         cmd += ["--language", language]
     code, _, err = run(cmd)
@@ -178,6 +185,8 @@ def main():
     ap.add_argument("--transcribe", action="store_true", help="word timestamps via whisper")
     ap.add_argument("--model", default="base.en")
     ap.add_argument("--language", default=None)
+    ap.add_argument("--model-dir", default=None,
+                    help="folder with whisper models (default: whisper's own cache)")
     args = ap.parse_args()
 
     need("ffmpeg")
@@ -213,7 +222,8 @@ def main():
                     notes.append(f"audio and video streams differ by {abs(vdur - adur):.2f} s")
             else:
                 notes.append("container gives no per-stream durations; audio/video length not compared")
-        if result["loudness"]["integrated_lufs"] is None:
+        lufs = result["loudness"]["integrated_lufs"]
+        if lufs is None or lufs <= -70:  # ebur128 reports -70 when nothing passes its gate
             notes.append("loudness not measurable (silent or too short)")
     else:
         result["silences"], result["speech_spans"] = [], []
@@ -224,7 +234,8 @@ def main():
     result["frames"] = frames(args.source, args.out, args.frames, duration,
                               args.frame_width, notes) \
         if args.frames > 0 and info["video"] else []
-    result["transcript"] = transcribe(args.source, args.out, args.model, args.language) \
+    result["transcript"] = transcribe(args.source, args.out, args.model, args.language,
+                                      args.model_dir) \
         if args.transcribe and info["audio"] else None
     if result["transcript"] and result["transcript"].get("skipped"):
         notes.append("transcript: " + result["transcript"]["skipped"])

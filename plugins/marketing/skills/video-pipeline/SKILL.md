@@ -30,7 +30,7 @@ A video with no footage (a launch film, an explainer, a motion graphic) starts a
 
 The take rules that stage 3 routes to cover scripted recordings with retakes. Clips cut from a live stream or other unscripted footage have no retakes: cut them with `stream-to-shorts`, where pauses and filler words are removed.
 
-Before stage 3, search this project's threads and reports for the exact source video id (the 11-character YouTube id). If a thread already owns that id, use its approved masters and scheduler receipts. Do not cut or schedule a second post for a master that is already queued or live. In `.work/targets.md`, write what the shot proves: the machine, the thread, and the recording date. A later take of the same action is not the livestream.
+When the footage comes from a published video or a livestream, check during stage 1 whether it was already cut: look for its exact source id (on YouTube, the 11-character video id) in earlier stage records and cut lists. If an approved master covers the same time range, reuse it: set `measure` to `skipped` and `cut` to `approved` with that master as the artifact, and do not schedule a second post for one that is already queued or live. A different time range of the same source is new work. Note in `.work/targets.md` what each shot proves: its source, where it was recorded and when. A later recording of the same action does not count as the livestream. Local recordings with no source id skip this check.
 
 `BRIEF.md` belongs to the HyperFrames skills: it has a set format, they treat an existing one as settled, and `hyperframes init` refuses a folder that already has files. So this skill never writes it. Its own notes (length, aspect, destination, pacing targets) go in `.work/targets.md`. When the video will have graphics, let `/hyperframes` create the project folder first, then add `.work/` inside it; the owner copies what it needs from `.work/targets.md` into its brief.
 
@@ -101,6 +101,7 @@ These are the pipeline's gates only. Each owner keeps its own, and they still ap
 
 These apply when the `studio-code` tools are present; elsewhere the stages run the same way without them.
 
+- The check for an already cut source covers this project's threads and reports: search them for the exact source id with `studio_thread_search` and `studio_project_knowledge_search`. If a thread already owns it, use that thread's approved masters and scheduler receipts, and add the machine and thread to the note in `.work/targets.md`.
 - One thread per video, titled after the video. The stage record is what lets another thread, model or machine pick it up.
 - Plan on the strongest model, execute on a cheaper one. Intake, the cut decision and the storyboard deserve the best model the project allows. Rendering, transcription, frame checks and re-renders do not: hand them to a cheaper model with `delegate_task`, or switch the thread with `studio_thread_configure` and `continueWith`.
 - Heavy work goes to the machine that suits it. Launch render or transcription threads on another machine with `studio_thread_launch` and `machine`, and move footage there with `studio_file_transfer`. Keep the stage record and the cut files in the project folder so the result comes back the same way.

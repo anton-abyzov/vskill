@@ -123,8 +123,8 @@ def transcribe(src, out_dir, model, language, model_dir=None):
         return {"skipped": "whisper CLI not found; install openai-whisper or transcribe another way"}
     if language and language.lower() not in ("en", "english") and model.endswith(".en"):
         model = model[:-3]  # an English-only model would transcribe other languages as English
-    cache = model_dir or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "whisper")
+    cache = os.path.normpath(model_dir or os.path.join(  # islink() misses a trailing slash
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "whisper"))
     if os.path.islink(cache) and not os.path.exists(cache):
         return {"skipped": f"whisper model cache {cache} links to {os.readlink(cache)}, which is "
                            "not available; mount that drive or pass --model-dir"}
@@ -162,7 +162,7 @@ def pacing(info, shot_list, silence_list, transcript):
            "shot_min_s": round(min(lengths), 2) if lengths else None,
            "shot_max_s": round(max(lengths), 2) if lengths else None,
            "first_cut_s": shot_list[0]["end"] if len(shot_list) > 1 else None,
-           "silence_ratio": round(silent / duration, 3) if duration else None}
+           "silence_ratio": round(silent / duration, 3) if duration and info["audio"] else None}
     words = (transcript or {}).get("words")
     spoken = duration - silent
     if words and spoken > 0:
